@@ -76,6 +76,7 @@ coreutils
 creativecommons
 crio
 crunchydata
+customrun
 datastorage
 dbhostname
 dbname
@@ -122,6 +123,7 @@ ingressgateway
 installplan
 ipfilter
 istag
+issubset
 istiocnis
 istiorevisions
 istios
