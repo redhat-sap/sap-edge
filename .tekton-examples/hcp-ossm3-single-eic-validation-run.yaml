@@ -83,8 +83,9 @@ spec:
       value: "stable-3.2"
     - name: obcName
       value: "sap-eic-restricted-cluster-config-resources"
-    # One folder per cluster (elm/ and edge-icell/ below it); earlier zips stay
-    # (latest version per folder wins)
+    # One folder per cluster (elm/ and edge-icell/ below it); earlier zips are
+    # archived at start and EIC zips are archived after Round 1 apply so
+    # edge-icell/ is empty for any Round 2 EIC upgrade bundle.
     - name: s3Prefix
       value: "restricted-resources/hcp-eic-single-pr{{ pull_request_number }}/"
 

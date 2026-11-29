@@ -11,7 +11,7 @@ metadata:
   annotations:
     pipelinesascode.tekton.dev/on-event: "[pull_request]"   # only PRs
     pipelinesascode.tekton.dev/on-target-branch: "[main]"
-    pipelinesascode.tekton.dev/task: "[./.tekton/tasks/git-clone.yaml, ./.tekton/tasks/ossm3-preflight-check-task.yaml, ./.tekton/tasks/ossm3-verify-operators-task.yaml, ./.tekton/tasks/ossm3-download-and-apply-rbac-task.yaml, ./.tekton/tasks/ossm3-prepare-namespaces-task.yaml, ./.tekton/tasks/ossm3-configure-mesh-task.yaml, ./.tekton/tasks/ossm3-generate-sa-based-kubeconfig-task.yaml]"
+    pipelinesascode.tekton.dev/task: "[./.tekton/tasks/git-clone.yaml, ./.tekton/tasks/ossm3-preflight-check-task.yaml, ./.tekton/tasks/ossm3-verify-operators-task.yaml, ./.tekton/tasks/ossm3-download-and-apply-rbac-task.yaml, ./.tekton/tasks/ossm3-prepare-namespaces-task.yaml, ./.tekton/tasks/ossm3-configure-mesh-task.yaml, ./.tekton/tasks/ossm3-generate-sa-based-kubeconfig-task.yaml, ./.tekton/tasks/ossm3-watch-eic-upgrade-resources-task.yaml]"
     pipelinesascode.tekton.dev/max-keep-runs: "1"
     pipelinesascode.tekton.dev/cancel-in-progress: "true"
 spec:
@@ -74,9 +74,10 @@ spec:
       value: "stable-3.2"
     - name: obcName
       value: "sap-eic-restricted-cluster-config-resources"
-    # One folder per cluster: the pipeline creates elm/ and edge-icell/ below it
-    # and waits for the ELM zip, then (after registration and EIC deployment in
-    # ELM) for the EIC zip; earlier zips stay (latest version per folder wins)
+    # One folder per cluster: the pipeline archives earlier zips into archive/,
+    # creates elm/ and edge-icell/, waits for the ELM zip, then (after
+    # registration and EIC deployment in ELM) applies & archives the EIC zip so
+    # edge-icell/ is empty for any Round 2 EIC upgrade bundle.
     - name: s3Prefix
       value: "restricted-resources/eic-on-ocp-demo/"
   workspaces:

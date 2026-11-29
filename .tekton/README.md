@@ -91,6 +91,7 @@ zips to upload.
 - `ossm3-apply-rbac-task`: Apply RBAC permissions from SAP Note 3618713 resources
 - `ossm3-generate-sa-based-kubeconfig-task`: Generate SA-based restricted kubeconfig for ELM registration
 - `ossm3-wait-for-restricted-resources-task`: Wait until every given component folder under the run's S3 prefix holds a restricted-resources `.zip` (every OSSM3 pipeline: `wait-elm-zip` and `wait-eic-zip`, see [Two-pass apply](#two-pass-apply-all-ossm3-pipelines)); prints the instructions with the upload plan once, retries failed listings
+- `ossm3-watch-eic-upgrade-resources-task`: Watch the EIC component folders under the run's S3 prefix in parallel with `approval-second-test-round`; whenever an upgrade `.zip` appears, apply it with `apply-restricted-resources.sh --yes`, write `.applied/<zip>` for `sap-browser` automation, move it to `archive/`, and exit cleanly once the gate is approved or rejected
 
 ### Common Tasks
 - `endpoint-tests`: Test EIC API endpoints
@@ -323,12 +324,14 @@ restricted-resources/hcp-eli-multi-node-pr<N>/
      `prepare-namespaces-multi-stack-eic`). Confirm the EIC resources in ELM
      once `approval-elm-eic-iflow-deployed` is waiting.
 
-  The waits are tasks, not approvals; their logs show the upload plan. Zips
-  from an earlier run of the same PR stay in the folders, so a folder that
-  already holds a zip does not wait.
+  The waits are tasks, not approvals; their logs show the upload plan. Earlier
+  zips in the folders are archived into `<s3Prefix>archive/` at pipeline start
+  (`archiveExisting: "true"`), so each run starts with empty folders.
 - `apply-elm-resources` and `apply-eic-resources`
   (`ossm3-download-and-apply-rbac`, parameter `requiredComponents`) download
   only the listed folders; other folders below the prefix are never applied.
+  `apply-eic-resources` also sets `archiveAfterApply: "true"` so the EIC
+  folders are empty after Round 1, ready for any Round 2 upgrade bundle.
 - `ossm3-download-and-apply-rbac` still supports an empty
   `requiredComponents` (a flat prefix: only the zips directly under `s3Prefix`,
   as one component), but no pipeline uses it any more.
@@ -340,25 +343,35 @@ registered with the restricted kubeconfig the pipeline generates, so every OSSM3
 pipeline applies the bundles in two passes, in the shape of the ROKS pipeline:
 
 ```text
-wait-elm-zip -> apply-elm-resources -> ELM namespace labels, mesh -> restricted kubeconfig
+prepare-restricted-resources-prefix (archiveExisting: "true")
+  -> wait-elm-zip -> apply-elm-resources -> ELM namespace labels, mesh -> restricted kubeconfig
   -> (register the Edge Node, deploy EIC in ELM, upload the EIC zip)
-  -> wait-eic-zip -> apply-eic-resources -> EIC namespace labels, mesh
+  -> wait-eic-zip -> apply-eic-resources (archiveAfterApply: "true") -> EIC namespace labels, mesh
   -> approval-elm-eic-iflow-deployed (confirm the EIC resources in ELM here)
+  -> Round 1 tests
+  -> approval-second-test-round || watch-eic-upgrade-resources (optional EIC upgrade zips)
+  -> Round 2 tests
 ```
 
 | Pipeline | S3 folders | Notes |
 |---|---|---|
-| `roks-ossm3-single-eic-validation` | `restricted-resources/<clusterName>/elm/`, `edge-icell/` | earlier zips are archived (new cluster each run) |
-| `hcp-ossm3-single-eic-validation` | `restricted-resources/<hostedClusterName>/elm/`, `edge-icell/` | EIC wait after PostgreSQL/Redis; the optional `sap-browser-deploy` uploads both zips |
+| `roks-ossm3-single-eic-validation` | `restricted-resources/<clusterName>/elm/`, `edge-icell/` | archives earlier zips at start and EIC zips after Round 1; `watch-eic-upgrade-resources` handles Round 2 upgrades |
+| `hcp-ossm3-single-eic-validation` | `restricted-resources/<hostedClusterName>/elm/`, `edge-icell/` | EIC wait after PostgreSQL/Redis; the optional `sap-browser-deploy` uploads both zips; Round 2 upgrades watched in parallel |
 | `hcp-ossm3-multi-eic-validation` | `restricted-resources/<hostedClusterName>/elm/`, `edge-icell-N/` | see the topology A notes above |
 | `hcp-ossm3-multi-edge-node-validation` | `restricted-resources/<hostedClusterName>/elm-N/`, `edge-icell-N/` | see the topology B notes above |
-| `aro-ossm3-single-eic-validation`, `rosa-ossm3-single-eic-validation` | `restricted-resources/<cluster name>/elm/`, `edge-icell/` | EIC wait after the Quay registry; `skipEicValidation: "true"` skips the whole second pass |
+| `aro-ossm3-single-eic-validation`, `rosa-ossm3-single-eic-validation` | `restricted-resources/<cluster name>/elm/`, `edge-icell/` | EIC wait after the Quay registry; `skipEicValidation: "true"` skips the second pass and Round 2 watcher |
 
-Every HCP, ARO and ROSA run keeps the zips already in its folders (a re-run
-reuses them; the latest version per folder wins), so a folder that already
-holds a zip does not wait. The HCP pipelines enable user workload monitoring
-after the EIC pass, because its NetworkPolicies go only into namespaces that
-exist.
+Every OSSM3 pipeline archives earlier zips into `<s3Prefix>archive/` at pipeline
+start (`archiveExisting: "true"`) and archives applied EIC zips after Round 1
+(`archiveAfterApply: "true"`), keeping the EIC folders empty for any optional EIC
+upgrade before Round 2. During `approval-second-test-round`,
+`watch-eic-upgrade-resources` polls the EIC folders in parallel: any newly
+uploaded zip is applied via `apply-restricted-resources.sh --yes`, marked under
+`<s3Prefix>.applied/<zip>` (for `sap-browser` automation), and moved to
+`archive/`. If no upgrade zip is uploaded, approving `approval-second-test-round`
+exits the watcher cleanly without blocking. The HCP pipelines enable user
+workload monitoring after the EIC pass, because its NetworkPolicies go only into
+namespaces that exist.
 
 ### Apply order
 

@@ -497,6 +497,8 @@ spec:
           value: "edge-icell"
         - name: useWorkspaceKubeconfig
           value: "true"
+        - name: archiveAfterApply
+          value: "true"
       workspaces:
         - name: source
           workspace: source
@@ -786,6 +788,10 @@ spec:
             Cluster: $(params.clusterName) (ROKS, IBM Cloud resource group $(params.ibmcloudResourceGroup))
             Automated EIC endpoint tests skipped: $(params.skipAutomatedTests)
 
+            If upgrading EIC before Round 2: edge-icell/ was archived after Round 1 and is empty;
+            watch-eic-upgrade-resources runs in parallel with this gate and automatically applies,
+            marks (.applied/), and archives any EIC upgrade zip uploaded there before approval.
+
             APPROVE: Run second round of endpoint tests
             REJECT: Stop the pipeline; the cluster and its IBM Cloud resources stay (billable) until removed with: make roks-destroy CLUSTER=$(params.clusterName)
         - name: numberOfApprovalsRequired
@@ -793,9 +799,43 @@ spec:
         - name: timeout
           value: '336h'
 
+    # Watch edge-icell/ in parallel with approval-second-test-round for optional
+    # EIC upgrade restricted-resources zips; applies, marks, and archives any
+    # uploaded zip and exits cleanly once the gate is approved/rejected.
+    - name: watch-eic-upgrade-resources
+      runAfter:
+        - test-httpbinipfilter
+        - test-http-test1
+        - test-http-testelster
+        - test-slvredis
+        - test-ratelimit-slvredis
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+      taskRef: { name: ossm3-watch-eic-upgrade-resources }
+      params:
+        - name: hostedClusterName
+          value: $(params.clusterName)
+        - name: useWorkspaceKubeconfig
+          value: "true"
+        - name: obcName
+          value: $(params.obcName)
+        - name: s3Prefix
+          value: restricted-resources/$(params.clusterName)/
+        - name: components
+          value: "edge-icell"
+        - name: pipelineRun
+          value: $(context.pipelineRun.name)
+        - name: approvalTaskName
+          value: approval-second-test-round
+      workspaces:
+        - name: source
+          workspace: source
+
     # Second round of endpoint tests
     - name: test-httpbinipfilter-round2
-      runAfter: [approval-second-test-round]
+      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
       when:
         - input: $(params.skipEicValidation)
           operator: in
@@ -818,7 +858,7 @@ spec:
           workspace: source
 
     - name: test-http-test1-round2
-      runAfter: [approval-second-test-round]
+      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
       when:
         - input: $(params.skipEicValidation)
           operator: in
@@ -841,7 +881,7 @@ spec:
           workspace: source
 
     - name: test-http-testelster-round2
-      runAfter: [approval-second-test-round]
+      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
       when:
         - input: $(params.skipEicValidation)
           operator: in
@@ -864,7 +904,7 @@ spec:
           workspace: source
 
     - name: test-slvredis-round2
-      runAfter: [approval-second-test-round]
+      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
       when:
         - input: $(params.skipEicValidation)
           operator: in
