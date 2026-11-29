@@ -169,8 +169,8 @@ spec:
     # Step 0.1: Create the per-component S3 folders (elm/, edge-icell-N/) under
     #           s3Prefix and render upload instructions. Runs in parallel with
     #           cluster creation so the upload overlaps the cluster build.
-    #           Earlier zips stay (no archive): a re-run of the same PR reuses
-    #           them, the latest version per folder wins.
+    #           Earlier zips are archived into archive/ before creating the
+    #           folder markers (each run needs fresh uploads).
     - name: prepare-restricted-resources-prefix
       runAfter: [preflight-check]
       taskRef: { name: ossm3-prepare-restricted-resources-prefix }
@@ -181,6 +181,8 @@ spec:
           value: $(params.s3Prefix)
         - name: components
           value: "$(params.elmZipFolders) $(params.eicZipFolders)"
+        - name: archiveExisting
+          value: "true"
 
     # Step 0.2: Wait for the ELM zip of the Edge Node (first pass; the EIC zips
     #           can only be downloaded after the Edge Node is registered with
@@ -200,9 +202,8 @@ spec:
           value: |
             Dedicated mesh, cluster $(params.hostedClusterName), first pass: in Edge Lifecycle Management,
             add ONE Edge Node with restricted access (ELM namespace edgelm) and upload its ELM
-            restricted-resources zip as downloaded to the elm/ folder (latest version wins).
-            The EIC zips (edge-icell-N/ folders) come later, after the Edge Node is registered
-            (wait-eic-zip); zips already in those folders are applied in the second pass.
+            restricted-resources zip as downloaded to the elm/ folder.
+            The EIC zips (edge-icell-N/ folders) come later, after the Edge Node is registered (wait-eic-zip).
             $(tasks.prepare-restricted-resources-prefix.results.uploadPlan)
 
     # Step 1: Clone repository
@@ -615,6 +616,8 @@ spec:
           value: $(params.s3Prefix)
         - name: requiredComponents
           value: $(params.eicZipFolders)
+        - name: archiveAfterApply
+          value: "true"
       workspaces:
         - name: source
           workspace: source
@@ -1205,6 +1208,10 @@ spec:
             Cell 1 (edge-icell-1): eic-1 via istio-gateways-1, ConfigMap cluster-info-hcp-$(params.hostedClusterName)-1
             Cell 2 (edge-icell-2): eic-2 via istio-gateways-2, ConfigMap cluster-info-hcp-$(params.hostedClusterName)-2 (skipped when cellCount=1)
 
+            If upgrading EIC before Round 2: edge-icell-N/ folders were archived after Round 1 and are empty;
+            watch-eic-upgrade-resources runs in parallel with this gate and automatically applies,
+            marks (.applied/), and archives any EIC upgrade zip uploaded there before approval.
+
             ✅ APPROVE: Run second round of endpoint tests (both cells)
             ❌ REJECT: Skip second round and proceed
         - name: numberOfApprovalsRequired
@@ -1212,10 +1219,47 @@ spec:
         - name: timeout
           value: '336h'
 
+    # Watch EIC folder(s) in parallel with approval-second-test-round for optional
+    # EIC upgrade restricted-resources zips; applies, marks, and archives any
+    # uploaded zip and exits cleanly once the gate is approved/rejected.
+    - name: watch-eic-upgrade-resources
+      runAfter:
+        - cell1-test-httpbinipfilter
+        - cell1-test-http-test1
+        - cell1-test-http-testelster
+        - cell1-test-slvredis
+        - cell1-cooldown-after-round1
+        - cell2-test-httpbinipfilter
+        - cell2-test-http-test1
+        - cell2-test-http-testelster
+        - cell2-test-slvredis
+        - cell2-cooldown-after-round1
+      taskRef: { name: ossm3-watch-eic-upgrade-resources }
+      params:
+        - name: hostedClusterName
+          value: $(params.hostedClusterName)
+        - name: hostedClusterNamespace
+          value: $(params.hostedClusterNamespace)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: obcName
+          value: $(params.obcName)
+        - name: s3Prefix
+          value: $(params.s3Prefix)
+        - name: components
+          value: $(params.eicZipFolders)
+        - name: pipelineRun
+          value: $(context.pipelineRun.name)
+        - name: approvalTaskName
+          value: approval-second-test-round
+      workspaces:
+        - name: source
+          workspace: source
+
     # Step 19: Second round of endpoint tests, per cell (staggered)
     # --- Round 2, cell 1 (cluster-info-hcp-<cluster>-1) ---
     - name: cell1-test-httpbinipfilter-round2
-      runAfter: [approval-second-test-round]
+      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
       when:
         - input: "$(params.testHttpbinipfilter)"
           operator: in
@@ -1239,7 +1283,7 @@ spec:
           workspace: source
 
     - name: cell1-test-http-test1-round2
-      runAfter: [approval-second-test-round]
+      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
       taskRef: { name: endpoint-tests }
       params:
         - name: endpointPath
@@ -1259,7 +1303,7 @@ spec:
           workspace: source
 
     - name: cell1-test-http-testelster-round2
-      runAfter: [approval-second-test-round]
+      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
       taskRef: { name: endpoint-tests }
       params:
         - name: endpointPath
@@ -1279,7 +1323,7 @@ spec:
           workspace: source
 
     - name: cell1-test-slvredis-round2
-      runAfter: [approval-second-test-round]
+      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
       when:
         - input: "$(params.testSlvredis)"
           operator: in
@@ -1340,7 +1384,7 @@ spec:
 
     # --- Round 2, cell 2 (cluster-info-hcp-<cluster>-2) ---
     - name: cell2-test-httpbinipfilter-round2
-      runAfter: [approval-second-test-round]
+      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
       when:
         - input: "$(params.testHttpbinipfilter)"
           operator: in
@@ -1367,7 +1411,7 @@ spec:
           workspace: source
 
     - name: cell2-test-http-test1-round2
-      runAfter: [approval-second-test-round]
+      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
       when:
         - input: "$(params.cellCount)"
           operator: in
@@ -1391,7 +1435,7 @@ spec:
           workspace: source
 
     - name: cell2-test-http-testelster-round2
-      runAfter: [approval-second-test-round]
+      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
       when:
         - input: "$(params.cellCount)"
           operator: in
@@ -1415,7 +1459,7 @@ spec:
           workspace: source
 
     - name: cell2-test-slvredis-round2
-      runAfter: [approval-second-test-round]
+      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
       when:
         - input: "$(params.testSlvredis)"
           operator: in

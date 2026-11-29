@@ -1,0 +1,450 @@
+# SPDX-FileCopyrightText: 2026 SAP edge team
+# SPDX-FileContributor: Manjun Jiao (@mjiao)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: ossm3-watch-eic-upgrade-resources
+spec:
+  description: >-
+    Watch EIC component folders under s3Prefix in parallel with
+    approval-second-test-round during an optional EIC upgrade window. Whenever
+    new restricted-resources *.zip bundle(s) appear, apply them in priority
+    order using apply-restricted-resources.sh --yes, write a .applied/<zip>
+    marker for sap-browser automation, move the processed zips into
+    <s3Prefix>archive/, and recreate the empty folder markers. Exits cleanly
+    once approval-second-test-round is approved (after one final drain) or
+    rejected/skipped/stopping.
+  params:
+    - name: hostedClusterName
+      type: string
+      description: "Name of the target cluster"
+    - name: hostedClusterNamespace
+      type: string
+      description: "Namespace for HostedCluster resources"
+      default: "clusters"
+    - name: hubKubeconfigSecretName
+      type: string
+      description: "Name of the Secret containing kubeconfig for hub cluster (optional, uses in-cluster config if empty)"
+      default: ""
+    - name: useWorkspaceKubeconfig
+      type: string
+      description: "Use kubeconfig from workspace instead of HCP extraction (for ARO/ROSA/ROKS direct cluster access)"
+      default: "false"
+    - name: obcName
+      type: string
+      description: "Name of the ObjectBucketClaim (OBC) — used to look up the S3 credentials Secret and endpoint ConfigMap"
+      default: "sap-eic-restricted-cluster-config-resources"
+    - name: s3Prefix
+      type: string
+      description: "S3 key prefix of the deployment (e.g. restricted-resources/<clusterName>/)"
+    - name: components
+      type: string
+      description: "Space-separated EIC component folders to watch under the prefix (e.g. 'edge-icell' or 'edge-icell-1 edge-icell-2'). Must be non-empty."
+    - name: pipelineRun
+      type: string
+      description: "Name of the enclosing PipelineRun (usually $(context.pipelineRun.name))"
+    - name: approvalTaskName
+      type: string
+      description: "PipelineTask name of the ApprovalTask running in parallel"
+      default: "approval-second-test-round"
+    - name: pollSeconds
+      type: string
+      description: "Seconds to wait between polls"
+      default: "15"
+  workspaces:
+    - name: source
+  steps:
+    - name: watch-eic-upgrade-resources
+      image: registry.access.redhat.com/ubi9/ubi
+      timeout: "336h"
+      workingDir: $(workspaces.source.path)
+      env:
+        - name: AWS_ACCESS_KEY_ID
+          valueFrom:
+            secretKeyRef:
+              name: $(params.obcName)
+              key: AWS_ACCESS_KEY_ID
+        - name: AWS_SECRET_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              name: $(params.obcName)
+              key: AWS_SECRET_ACCESS_KEY
+        - name: BUCKET_HOST
+          valueFrom:
+            configMapKeyRef:
+              name: $(params.obcName)
+              key: BUCKET_HOST
+        - name: BUCKET_PORT
+          valueFrom:
+            configMapKeyRef:
+              name: $(params.obcName)
+              key: BUCKET_PORT
+        - name: BUCKET_NAME
+          valueFrom:
+            configMapKeyRef:
+              name: $(params.obcName)
+              key: BUCKET_NAME
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+
+        CLUSTER_NAME="$(params.hostedClusterName)"
+        CLUSTER_NS="$(params.hostedClusterNamespace)"
+        HUB_KUBECONFIG_SECRET="$(params.hubKubeconfigSecretName)"
+        USE_WORKSPACE_KC="$(params.useWorkspaceKubeconfig)"
+        S3_PREFIX="$(params.s3Prefix)"
+        COMPONENTS="$(params.components)"
+        PIPELINE_RUN="$(params.pipelineRun)"
+        APPROVAL_TASK_NAME="$(params.approvalTaskName)"
+        POLL_SECONDS="$(params.pollSeconds)"
+        PIPELINE_NS="$(context.taskRun.namespace)"
+        PREFIX="${S3_PREFIX%/}/"
+
+        echo "=========================================="
+        echo "OSSM3 Watch EIC Upgrade Resources Task"
+        echo "=========================================="
+        echo "Cluster: ${CLUSTER_NAME}"
+        echo "S3 Bucket: ${BUCKET_NAME}"
+        echo "S3 Prefix: ${PREFIX}"
+        echo "Components: ${COMPONENTS}"
+        echo "PipelineRun: ${PIPELINE_RUN} (namespace: ${PIPELINE_NS})"
+        echo "Approval Task: ${APPROVAL_TASK_NAME}"
+        echo "=========================================="
+
+        if [[ -z "${COMPONENTS}" ]]; then
+          echo "❌ Error: components parameter must be non-empty"
+          exit 1
+        fi
+        if [[ -z "${PIPELINE_RUN}" ]]; then
+          echo "❌ Error: pipelineRun parameter must be non-empty"
+          exit 1
+        fi
+
+        # Install required tools
+        echo "📦 Installing required packages..."
+        dnf install -y unzip jq > /dev/null 2>&1
+
+        echo "📦 Installing OpenShift CLI..."
+        curl -sL https://mirror.openshift.com/pub/openshift-v4/clients/ocp/stable/openshift-client-linux.tar.gz -o /tmp/oc.tar.gz
+        tar xzf /tmp/oc.tar.gz -C /tmp
+        mv /tmp/oc /usr/local/bin/
+        cp /usr/local/bin/oc /usr/local/bin/kubectl
+        rm -f /tmp/oc.tar.gz
+        oc version --client
+
+        echo "📦 Installing AWS CLI..."
+        curl -sL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o /tmp/awscliv2.zip
+        unzip -q /tmp/awscliv2.zip -d /tmp
+        /tmp/aws/install --bin-dir /usr/local/bin --install-dir /usr/local/aws-cli
+        rm -rf /tmp/awscliv2.zip /tmp/aws
+        aws --version
+
+        # ========================================
+        # Step 1: Connect to target cluster
+        # ========================================
+        # Never export KUBECONFIG globally: PipelineRun/ApprovalTask polling
+        # uses in-cluster oc in PIPELINE_NS, while bundle apply uses
+        # KUBECONFIG="${TARGET_KUBECONFIG}".
+        TARGET_KUBECONFIG=""
+        if [[ "${USE_WORKSPACE_KC}" == "true" ]]; then
+          echo "📋 Using kubeconfig from workspace (direct cluster access mode)"
+          if [[ ! -f "$(workspaces.source.path)/kubeconfig" ]]; then
+            echo "❌ useWorkspaceKubeconfig=true but no kubeconfig found in workspace"
+            exit 1
+          fi
+          TARGET_KUBECONFIG="$(workspaces.source.path)/kubeconfig"
+          echo "🔍 Verifying access to cluster..."
+          KUBECONFIG="${TARGET_KUBECONFIG}" oc get nodes
+          echo "✅ Successfully connected to cluster"
+        else
+          if [[ -n "${HUB_KUBECONFIG_SECRET}" ]]; then
+            echo "🔐 Extracting hub cluster kubeconfig from secret: ${HUB_KUBECONFIG_SECRET}..."
+            HUB_KUBECONFIG="/tmp/hub-kubeconfig"
+            if kubectl -n "${PIPELINE_NS}" get secret "${HUB_KUBECONFIG_SECRET}" -o jsonpath='{.data.kubeconfig}' 2>/dev/null | base64 -d > "${HUB_KUBECONFIG}" 2>/dev/null && [[ -s "${HUB_KUBECONFIG}" ]]; then
+              echo "✅ Kubeconfig extracted (key: kubeconfig)"
+            elif kubectl -n "${PIPELINE_NS}" get secret "${HUB_KUBECONFIG_SECRET}" -o jsonpath='{.data.config}' 2>/dev/null | base64 -d > "${HUB_KUBECONFIG}" 2>/dev/null && [[ -s "${HUB_KUBECONFIG}" ]]; then
+              echo "✅ Kubeconfig extracted (key: config)"
+            elif kubectl -n "${PIPELINE_NS}" get secret "${HUB_KUBECONFIG_SECRET}" -o jsonpath='{.data.value}' 2>/dev/null | base64 -d > "${HUB_KUBECONFIG}" 2>/dev/null && [[ -s "${HUB_KUBECONFIG}" ]]; then
+              echo "✅ Kubeconfig extracted (key: value)"
+            else
+              echo "❌ Failed to extract kubeconfig from secret '${HUB_KUBECONFIG_SECRET}'"
+              exit 1
+            fi
+            chmod 600 "${HUB_KUBECONFIG}"
+            echo "✅ Using hub kubeconfig for hosted cluster secret lookup"
+          else
+            echo "ℹ️  No hub kubeconfig secret provided, using in-cluster service account"
+          fi
+
+          echo "🔐 Extracting kubeconfig for hosted cluster..."
+          KUBECONFIG_SECRET="${CLUSTER_NAME}-admin-kubeconfig"
+          HOSTED_KUBECONFIG="/tmp/hosted-kubeconfig"
+          if [[ -n "${HUB_KUBECONFIG_SECRET}" ]]; then
+            if ! KUBECONFIG="${HUB_KUBECONFIG}" oc get secret "${KUBECONFIG_SECRET}" -n "${CLUSTER_NS}" > /dev/null 2>&1; then
+              echo "❌ Kubeconfig secret '${KUBECONFIG_SECRET}' not found in namespace '${CLUSTER_NS}'"
+              exit 1
+            fi
+            KUBECONFIG="${HUB_KUBECONFIG}" oc get secret "${KUBECONFIG_SECRET}" -n "${CLUSTER_NS}" \
+              -o jsonpath='{.data.kubeconfig}' | base64 -d > "${HOSTED_KUBECONFIG}"
+          else
+            if ! oc get secret "${KUBECONFIG_SECRET}" -n "${CLUSTER_NS}" > /dev/null 2>&1; then
+              echo "❌ Kubeconfig secret '${KUBECONFIG_SECRET}' not found in namespace '${CLUSTER_NS}'"
+              exit 1
+            fi
+            oc get secret "${KUBECONFIG_SECRET}" -n "${CLUSTER_NS}" \
+              -o jsonpath='{.data.kubeconfig}' | base64 -d > "${HOSTED_KUBECONFIG}"
+          fi
+          chmod 600 "${HOSTED_KUBECONFIG}"
+
+          [[ -f "$(workspaces.source.path)/.kubeconfig-rewrite.sh" ]] && source "$(workspaces.source.path)/.kubeconfig-rewrite.sh" "${HOSTED_KUBECONFIG}"
+          TARGET_KUBECONFIG="${HOSTED_KUBECONFIG}"
+
+          echo "🔍 Verifying access to hosted cluster..."
+          KUBECONFIG="${TARGET_KUBECONFIG}" oc get nodes
+          echo "✅ Successfully connected to hosted cluster"
+        fi
+
+        # ========================================
+        # Step 2: S3 & approval helpers
+        # ========================================
+        S3_ENDPOINT="https://${BUCKET_HOST}:${BUCKET_PORT}"
+        s3() { aws "$@" --endpoint-url "${S3_ENDPOINT}" --no-verify-ssl; }
+
+        LIST_ERR=$(mktemp)
+        OC_ERR=$(mktemp)
+        trap 'rm -f "${LIST_ERR}" "${OC_ERR}"' EXIT
+
+        list_zips() {
+          local LISTING LIST_RC=0
+          LISTING=$(s3 s3 ls "s3://${BUCKET_NAME}/${PREFIX}$1/" --recursive 2>"${LIST_ERR}") || LIST_RC=$?
+          LIST_FAILED=false
+          if [[ "${LIST_RC}" -ne 0 ]] && { [[ "${LIST_RC}" -ne 1 ]] || [[ -n "${LISTING}" ]] || [[ -s "${LIST_ERR}" ]]; }; then
+            LIST_FAILED=true
+          fi
+          ZIP_KEYS=$(printf '%s\n' "${LISTING}" | awk '/\.zip$/ { sub(/^[^ ]+ +[^ ]+ +[^ ]+ +/, ""); print }')
+        }
+
+        select_latest_bundles() {
+          local zip base type version
+          for zip in "$1"/*.zip; do
+            [[ -f "${zip}" ]] || continue
+            base=$(basename "${zip}" .zip)
+            type=$(sed -E 's/^(restricted-resources-[A-Za-z_]+)-[0-9].*$/\1/' <<< "${base}")
+            version="${base#"${type}"}"
+            version="${version#-}"
+            printf '%s\t%s\t%s\n' "${type}" "${version:-0}" "${zip}"
+          done | sort -t $'\t' -k1,1 -k2,2V \
+            | awk -F '\t' 'NR > 1 && $1 != type { print type "\t" zip } { type = $1; zip = $3 } END { if (NR > 0) print type "\t" zip }'
+        }
+
+        bundle_priority() {
+          case "$1" in
+            *Edge_Lifecycle_Management*) echo "00" ;;
+            *IstioGateways*) echo "10" ;;
+            *Edge_Integration_Cell*) echo "20" ;;
+            *) echo "90" ;;
+          esac
+        }
+
+        read -r -a COMPONENT_LIST <<< "${COMPONENTS}"
+        APPLIED_COUNT=0
+        FAILED_LISTINGS=0
+        OC_FAILURES=0
+
+        process_pending_zips() {
+          local PENDING_COMPONENTS=()
+          local PENDING_KEYS=()
+          local TOUCHED_COMPONENTS=()
+          local C KEY
+
+          for C in "${COMPONENT_LIST[@]}"; do
+            list_zips "${C}"
+            if [[ "${LIST_FAILED}" == "true" ]]; then
+              FAILED_LISTINGS=$((FAILED_LISTINGS + 1))
+              if [[ $((FAILED_LISTINGS % 10)) -eq 1 ]]; then
+                echo "⚠️  listing ${C} failed; retrying"
+              fi
+              continue
+            fi
+            if [[ -n "${ZIP_KEYS}" ]]; then
+              TOUCHED_COMPONENTS+=("${C}")
+              while IFS= read -r KEY; do
+                [[ -n "${KEY}" ]] || continue
+                PENDING_COMPONENTS+=("${C}")
+                PENDING_KEYS+=("${KEY}")
+              done <<< "${ZIP_KEYS}"
+            fi
+          done
+
+          if [[ ${#PENDING_KEYS[@]} -eq 0 ]]; then
+            return 0
+          fi
+
+          local ROUND_DIR RBAC_DIR
+          ROUND_DIR=$(mktemp -d)
+          RBAC_DIR="${ROUND_DIR}/rbac"
+          mkdir -p "${RBAC_DIR}"
+
+          echo ""
+          echo "📥 Downloading EIC upgrade restricted-resources from S3..."
+          local i
+          for i in "${!PENDING_KEYS[@]}"; do
+            C="${PENDING_COMPONENTS[$i]}"
+            KEY="${PENDING_KEYS[$i]}"
+            mkdir -p "${ROUND_DIR}/download/${C}"
+            s3 s3 cp "s3://${BUCKET_NAME}/${KEY}" "${ROUND_DIR}/download/${C}/$(basename "${KEY}")"
+          done
+
+          local APPLIED_ZIPS=()
+          local COMPONENT_DIR RESOURCE_TYPE ZIP_FILE EXTRACT_DIR
+          for C in "${TOUCHED_COMPONENTS[@]}"; do
+            COMPONENT_DIR="${ROUND_DIR}/download/${C}"
+            while IFS=$'\t' read -r RESOURCE_TYPE ZIP_FILE; do
+              [[ -n "${ZIP_FILE}" ]] || continue
+              EXTRACT_DIR="${RBAC_DIR}/$(bundle_priority "${RESOURCE_TYPE}")_${C}_${RESOURCE_TYPE#restricted-resources-}"
+              mkdir -p "${EXTRACT_DIR}"
+              echo "   $(basename "${ZIP_FILE}") → $(basename "${EXTRACT_DIR}")/"
+              unzip -q -o "${ZIP_FILE}" -d "${EXTRACT_DIR}"
+              APPLIED_ZIPS+=("$(basename "${ZIP_FILE}")")
+            done < <(select_latest_bundles "${COMPONENT_DIR}")
+          done
+
+          local ROUND_APPLIED=0 BUNDLE APPLY_SCRIPT CANDIDATE
+          while IFS= read -r EXTRACT_DIR; do
+            [[ -n "${EXTRACT_DIR}" ]] || continue
+            BUNDLE="$(basename "${EXTRACT_DIR}")"
+            APPLY_SCRIPT=""
+            while IFS= read -r CANDIDATE; do
+              APPLY_SCRIPT="${CANDIDATE}"
+              break
+            done < <(find "${EXTRACT_DIR}" -type f -name 'apply-restricted-resources.sh' | sort)
+
+            if [[ -z "${APPLY_SCRIPT}" ]]; then
+              echo "❌ Bundle '${BUNDLE}' has no apply-restricted-resources.sh"
+              echo "   Only new-format SAP bundles are supported. Aborting."
+              rm -rf "${ROUND_DIR}"
+              exit 1
+            fi
+
+            echo "📦 Applying bundle: ${BUNDLE}"
+            echo "   Using: ${APPLY_SCRIPT}"
+            KUBECONFIG="${TARGET_KUBECONFIG}" bash "${APPLY_SCRIPT}" --yes
+            echo "✅ ${BUNDLE} applied"
+            ROUND_APPLIED=$((ROUND_APPLIED + 1))
+          done < <(find "${RBAC_DIR}" -mindepth 1 -maxdepth 1 -type d | sort -V)
+
+          if [[ "${ROUND_APPLIED}" -eq 0 ]]; then
+            echo "❌ No extracted bundles found under ${RBAC_DIR}"
+            rm -rf "${ROUND_DIR}"
+            exit 1
+          fi
+
+          if [[ ${#APPLIED_ZIPS[@]} -gt 0 ]]; then
+            local ZIP_NAME
+            for ZIP_NAME in "${APPLIED_ZIPS[@]}"; do
+              s3 s3api put-object --bucket "${BUCKET_NAME}" --key "${PREFIX}.applied/${ZIP_NAME}" > /dev/null
+              echo "   ✅ Marked applied: ${PREFIX}.applied/${ZIP_NAME}"
+            done
+          fi
+
+          for KEY in "${PENDING_KEYS[@]}"; do
+            s3 s3 mv "s3://${BUCKET_NAME}/${KEY}" "s3://${BUCKET_NAME}/${PREFIX}archive/$(basename "${KEY}")"
+            echo "   📦 Archived ${KEY} → ${PREFIX}archive/$(basename "${KEY}")"
+          done
+
+          for C in "${TOUCHED_COMPONENTS[@]}"; do
+            s3 s3api put-object --bucket "${BUCKET_NAME}" --key "${PREFIX}${C}/" > /dev/null
+          done
+
+          APPLIED_COUNT=$((APPLIED_COUNT + ROUND_APPLIED))
+          rm -rf "${ROUND_DIR}"
+        }
+
+        APPROVAL_STATE="pending"
+        check_approval_state() {
+          APPROVAL_STATE="pending"
+          local PR_JSON PR_STATUS PR_REASON IS_SKIPPED CHILD_INFO CHILD_KIND CHILD_NAME CHILD_KIND_LOWER CHILD_JSON CHILD_STATUS
+
+          PR_JSON=$(oc -n "${PIPELINE_NS}" get pipelinerun "${PIPELINE_RUN}" -o json 2>"${OC_ERR}" || true)
+          if [[ -z "${PR_JSON}" ]]; then
+            OC_FAILURES=$((OC_FAILURES + 1))
+            if [[ $((OC_FAILURES % 10)) -eq 1 ]]; then
+              echo "⚠️  reading PipelineRun ${PIPELINE_RUN} failed; retrying"
+            fi
+            return 0
+          fi
+
+          PR_STATUS=$(printf '%s' "${PR_JSON}" | jq -r '([.status.conditions[]? | select(.type == "Succeeded") | .status] | first) // ""')
+          if [[ "${PR_STATUS}" == "True" || "${PR_STATUS}" == "False" ]]; then
+            APPROVAL_STATE="pipeline-finished"
+            return 0
+          fi
+
+          PR_REASON=$(printf '%s' "${PR_JSON}" | jq -r '([.status.conditions[]? | select(.type == "Succeeded") | .reason] | first) // ""')
+          case "${PR_REASON}" in
+            PipelineRunStopping|CancelledRunningFinally|StoppedRunningFinally|Cancelled)
+              APPROVAL_STATE="pipeline-stopping"
+              return 0
+              ;;
+          esac
+
+          IS_SKIPPED=$(printf '%s' "${PR_JSON}" | jq -r --arg name "${APPROVAL_TASK_NAME}" '([.status.skippedTasks[]? | select(.name == $name)] | length) > 0')
+          if [[ "${IS_SKIPPED}" == "true" ]]; then
+            APPROVAL_STATE="skipped"
+            return 0
+          fi
+
+          CHILD_INFO=$(printf '%s' "${PR_JSON}" | jq -r --arg name "${APPROVAL_TASK_NAME}" '([.status.childReferences[]? | select(.pipelineTaskName == $name)] | first) | if . then "\(.kind)\t\(.name)" else "" end')
+          if [[ -n "${CHILD_INFO}" ]]; then
+            CHILD_KIND="${CHILD_INFO%%	*}"
+            CHILD_NAME="${CHILD_INFO#*	}"
+            CHILD_KIND_LOWER=$(printf '%s' "${CHILD_KIND}" | tr '[:upper:]' '[:lower:]')
+            CHILD_JSON=$(oc -n "${PIPELINE_NS}" get "${CHILD_KIND_LOWER}" "${CHILD_NAME}" -o json 2>"${OC_ERR}" || true)
+            if [[ -n "${CHILD_JSON}" ]]; then
+              CHILD_STATUS=$(printf '%s' "${CHILD_JSON}" | jq -r '([.status.conditions[]? | select(.type == "Succeeded") | .status] | first) // ""')
+              if [[ "${CHILD_STATUS}" == "True" ]]; then
+                APPROVAL_STATE="approved"
+                return 0
+              elif [[ "${CHILD_STATUS}" == "False" ]]; then
+                APPROVAL_STATE="rejected"
+                return 0
+              fi
+            fi
+          fi
+        }
+
+        # ========================================
+        # Step 3: Watch loop
+        # ========================================
+        echo ""
+        echo "👀 Watching EIC upgrade folder(s) while ${APPROVAL_TASK_NAME} is pending..."
+        POLL_COUNT=0
+        while true; do
+          process_pending_zips
+          check_approval_state
+          case "${APPROVAL_STATE}" in
+            approved)
+              echo "✅ ${APPROVAL_TASK_NAME} approved; running final drain check..."
+              process_pending_zips
+              break
+              ;;
+            rejected|skipped|pipeline-finished|pipeline-stopping)
+              echo "ℹ️  ${APPROVAL_TASK_NAME} ended with state '${APPROVAL_STATE}'; stopping watcher."
+              break
+              ;;
+          esac
+
+          POLL_COUNT=$((POLL_COUNT + 1))
+          if [[ $((POLL_COUNT % 20)) -eq 0 ]]; then
+            echo "⏳ Still watching for optional EIC upgrade zips (poll ${POLL_COUNT}, applied ${APPLIED_COUNT})..."
+          fi
+          sleep "${POLL_SECONDS}"
+        done
+
+        echo ""
+        echo "=========================================="
+        echo "✅ Watch finished (${APPROVAL_STATE}; applied ${APPLIED_COUNT} bundle(s))"
+        echo "=========================================="

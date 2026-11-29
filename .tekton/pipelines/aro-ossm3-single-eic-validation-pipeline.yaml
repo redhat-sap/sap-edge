@@ -207,7 +207,8 @@ spec:
 
     # Create the S3 folders elm/ and edge-icell/ under s3Prefix and render the
     # upload instructions (parallel with the cluster deployment). Earlier zips
-    # stay (no archive): a re-run reuses them, the latest version per folder wins.
+    # are archived into archive/ before creating the folder markers (each run
+    # needs fresh uploads).
     - name: prepare-restricted-resources-prefix
       runAfter: [preflight-check]
       taskRef: { name: ossm3-prepare-restricted-resources-prefix }
@@ -218,6 +219,8 @@ spec:
           value: $(params.s3Prefix)
         - name: components
           value: "$(params.elmZipFolders) $(params.eicZipFolders)"
+        - name: archiveExisting
+          value: "true"
 
     # Wait for the ELM zip (first pass; the EIC zip can only be downloaded after
     # the Edge Node is registered with the restricted kubeconfig, see
@@ -236,8 +239,7 @@ spec:
           value: |
             ARO cluster $(params.aroClusterName), first pass: in Edge Lifecycle Management, add the Edge Node
             with restricted access and upload its ELM restricted-resources zip as downloaded to the elm/
-            folder (latest version wins). The EIC zip (edge-icell/) comes later, after the Edge Node is
-            registered (wait-eic-zip); a zip already in that folder is applied in the second pass.
+            folder. The EIC zip (edge-icell/) comes later, after the Edge Node is registered (wait-eic-zip).
             $(tasks.prepare-restricted-resources-prefix.results.uploadPlan)
 
     # Install Service Mesh 3.x operator on target cluster
@@ -365,6 +367,8 @@ spec:
         - name: requiredComponents
           value: $(params.eicZipFolders)
         - name: useWorkspaceKubeconfig
+          value: "true"
+        - name: archiveAfterApply
           value: "true"
       workspaces:
         - name: source
@@ -604,6 +608,10 @@ spec:
 
             Cluster: $(params.aroClusterName)
 
+            If upgrading EIC before Round 2: edge-icell/ was archived after Round 1 and is empty;
+            watch-eic-upgrade-resources runs in parallel with this gate and automatically applies,
+            marks (.applied/), and archives any EIC upgrade zip uploaded there before approval.
+
             ✅ APPROVE: Run second round of endpoint tests
             ❌ REJECT: Skip second round and proceed
         - name: numberOfApprovalsRequired
@@ -611,9 +619,43 @@ spec:
         - name: timeout
           value: '336h'
 
+    # Watch EIC folder(s) in parallel with approval-second-test-round for optional
+    # EIC upgrade restricted-resources zips; applies, marks, and archives any
+    # uploaded zip and exits cleanly once the gate is approved/rejected.
+    - name: watch-eic-upgrade-resources
+      runAfter:
+        - test-httpbinipfilter
+        - test-http-test1
+        - test-http-testelster
+        - test-slvredis
+        - test-ratelimit-slvredis
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+      taskRef: { name: ossm3-watch-eic-upgrade-resources }
+      params:
+        - name: hostedClusterName
+          value: $(params.aroClusterName)
+        - name: useWorkspaceKubeconfig
+          value: "true"
+        - name: obcName
+          value: $(params.obcName)
+        - name: s3Prefix
+          value: $(params.s3Prefix)
+        - name: components
+          value: $(params.eicZipFolders)
+        - name: pipelineRun
+          value: $(context.pipelineRun.name)
+        - name: approvalTaskName
+          value: approval-second-test-round
+      workspaces:
+        - name: source
+          workspace: source
+
     # Second round of endpoint tests
     - name: test-httpbinipfilter-round2
-      runAfter: [approval-second-test-round]
+      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
       when:
         - input: $(params.skipEicValidation)
           operator: in
@@ -636,7 +678,7 @@ spec:
           workspace: source
 
     - name: test-http-test1-round2
-      runAfter: [approval-second-test-round]
+      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
       when:
         - input: $(params.skipEicValidation)
           operator: in
@@ -656,7 +698,7 @@ spec:
           workspace: source
 
     - name: test-http-testelster-round2
-      runAfter: [approval-second-test-round]
+      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
       when:
         - input: $(params.skipEicValidation)
           operator: in
@@ -676,7 +718,7 @@ spec:
           workspace: source
 
     - name: test-slvredis-round2
-      runAfter: [approval-second-test-round]
+      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
       when:
         - input: $(params.skipEicValidation)
           operator: in

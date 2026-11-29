@@ -95,6 +95,8 @@ if elm_apply:
           "ROKS: apply-elm-resources requiredComponents must be \"elm\"")
     check(task_param(elm_apply, "s3Prefix") == "restricted-resources/$(params.clusterName)/",
           "ROKS: apply-elm-resources s3Prefix must be restricted-resources/$(params.clusterName)/")
+    check(task_param(elm_apply, "archiveAfterApply") is None,
+          "ROKS: apply-elm-resources must not set archiveAfterApply")
 
 # prepare-namespaces depends on apply-elm-resources
 prep_ns = tasks.get("prepare-namespaces")
@@ -143,6 +145,8 @@ if eic_apply:
           "ROKS: apply-eic-resources requiredComponents must be \"edge-icell\"")
     check(task_param(eic_apply, "s3Prefix") == "restricted-resources/$(params.clusterName)/",
           "ROKS: apply-eic-resources s3Prefix must be restricted-resources/$(params.clusterName)/")
+    check(task_param(eic_apply, "archiveAfterApply") == "true",
+          "ROKS: apply-eic-resources must set archiveAfterApply: \"true\"")
 
 # prepare-namespaces-eic
 prep_ns_eic = tasks.get("prepare-namespaces-eic")
@@ -169,13 +173,36 @@ if approval:
     check(description and "registration and EIC deployment" in description,
           "ROKS: approval-elm-eic-iflow-deployed description must mention registration and EIC deployment")
 
-# HCP pipelines must not set archiveExisting
+# watch-eic-upgrade-resources runs in parallel with approval-second-test-round
+watcher = tasks.get("watch-eic-upgrade-resources")
+approval_round2 = tasks.get("approval-second-test-round")
+check(watcher is not None, "ROKS: watch-eic-upgrade-resources must exist")
+if watcher and approval_round2:
+    check(watcher.get("taskRef", {}).get("name") == "ossm3-watch-eic-upgrade-resources",
+          "ROKS: watch-eic-upgrade-resources must use ossm3-watch-eic-upgrade-resources")
+    check(run_after_set(watcher) == run_after_set(approval_round2),
+          f"ROKS: watch-eic-upgrade-resources runAfter must match approval-second-test-round, got {run_after_set(watcher)}")
+    whens = watcher.get("when", [])
+    check(any(w.get("input") == "$(params.skipEicValidation)" and w.get("operator") == "in" and w.get("values") == ["false"]
+              for w in whens),
+          "ROKS: watch-eic-upgrade-resources must be gated by skipEicValidation in [false]")
+    check(task_param(watcher, "components") == "edge-icell",
+          "ROKS: watch-eic-upgrade-resources components must be \"edge-icell\"")
+    check(task_param(watcher, "s3Prefix") == "restricted-resources/$(params.clusterName)/",
+          "ROKS: watch-eic-upgrade-resources s3Prefix must be restricted-resources/$(params.clusterName)/")
+    check(task_param(watcher, "pipelineRun") == "$(context.pipelineRun.name)",
+          "ROKS: watch-eic-upgrade-resources pipelineRun must be $(context.pipelineRun.name)")
+    for round2_task in ("test-httpbinipfilter-round2", "test-http-test1-round2", "test-http-testelster-round2", "test-slvredis-round2"):
+        check({"approval-second-test-round", "watch-eic-upgrade-resources"}.issubset(run_after_set(tasks.get(round2_task, {}))),
+              f"ROKS: {round2_task} must runAfter approval-second-test-round and watch-eic-upgrade-resources")
+
+# HCP OSSM3 pipelines with prepare-restricted-resources-prefix must set archiveExisting: "true"
 for hcp_path in sys.argv[2:]:
     name, params, tasks = load(hcp_path)
-    for task_name, task in tasks.items():
-        archive_param = task_param(task, "archiveExisting")
-        check(archive_param is None,
-              f"{name}: {task_name} must not set archiveExisting (got {archive_param})")
+    if "prepare-restricted-resources-prefix" in tasks:
+        archive_param = task_param(tasks["prepare-restricted-resources-prefix"], "archiveExisting")
+        check(archive_param == "true",
+              f"{name}: prepare-restricted-resources-prefix must set archiveExisting: \"true\" (got {archive_param})")
 
 if failures:
     for f in failures:

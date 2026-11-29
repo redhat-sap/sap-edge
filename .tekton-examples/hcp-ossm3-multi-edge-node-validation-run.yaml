@@ -93,7 +93,8 @@ spec:
     #      namespace labels, one restricted kubeconfig per Edge Node
     #   2. register the Edge Nodes and deploy EIC in ELM, upload the EIC zips:
     #      wait-eic-zip -> apply-eic-resources (EIC folders only) -> EIC namespace labels
-    # Earlier zips stay in the folders (latest version per folder wins).
+    # Earlier zips are archived into archive/ at start and EIC zips are archived
+    # after Round 1 apply so edge-icell-N/ folders are empty for Round 2 upgrades.
     # Same as the pipeline defaults (fixed at two Edge Nodes); kept for visibility.
     - name: elmZipFolders
       value: "elm-1 elm-2"

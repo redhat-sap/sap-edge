@@ -309,5 +309,86 @@ fi
 [[ -z "$(extracted_dirs "${RBAC_OUT}")" ]] || fail "nothing may be extracted from subfolders of a flat prefix"
 echo "✅ PASS: flat_prefix_without_top_level_zips_fails"
 
+# ----------------------------------------------------------------------------
+# Step 5: archiveAfterApply
+# ----------------------------------------------------------------------------
+run_archive_step() {
+  local S3_PREFIX="$1" REQUIRED_COMPONENTS="$2" ARCHIVE_AFTER_APPLY="$3"
+  local ARCHIVE_BIN ARCHIVE_LOG SCRIPT
+  ARCHIVE_BIN=$(tmp_dir)
+  ARCHIVE_LOG=$(tmp_file)
+  SCRIPT=$(tmp_file)
+
+  cat > "${ARCHIVE_BIN}/aws" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${ARCHIVE_LOG}"
+EOF
+  chmod +x "${ARCHIVE_BIN}/aws"
+
+  {
+    echo "#!/usr/bin/env bash"
+    echo "set -euo pipefail"
+    echo "BUCKET_NAME=test-bucket"
+    echo "S3_ENDPOINT=https://s3.example.test:443"
+    echo "S3_PREFIX='${S3_PREFIX}'"
+    echo "ARCHIVE_AFTER_APPLY='${ARCHIVE_AFTER_APPLY}'"
+    echo "BUNDLE_COUNT=1"
+    echo "REQUIRED_LIST=()"
+    echo "if [[ -n '${REQUIRED_COMPONENTS}' ]]; then read -r -a REQUIRED_LIST <<< '${REQUIRED_COMPONENTS}'; fi"
+    python3 -I extract_task_script.py "${TASK_YAML}" \
+      --param hostedClusterName=test-cluster \
+      --param s3Prefix="${S3_PREFIX}" \
+      --param requiredComponents="${REQUIRED_COMPONENTS}" \
+      --param archiveAfterApply="${ARCHIVE_AFTER_APPLY}" \
+      --from '# Step 5:'
+  } > "${SCRIPT}"
+
+  ARCHIVE_OUT=$(PATH="${ARCHIVE_BIN}:${PATH}" ARCHIVE_LOG="${ARCHIVE_LOG}" bash "${SCRIPT}" 2>&1)
+  ARCHIVE_RC=$?
+  LAST_ARCHIVE_LOG="${ARCHIVE_LOG}"
+}
+
+echo ""
+echo "Test: archive_after_apply_moves_zips_and_recreates_folders"
+echo "--------------------------------------------"
+
+run_archive_step "restricted-resources/c1/" "edge-icell-1 edge-icell-2" "true"
+if [[ "${ARCHIVE_RC}" -ne 0 ]]; then
+  echo "${ARCHIVE_OUT}"
+  fail "archiveAfterApply=true step failed (rc ${ARCHIVE_RC})"
+fi
+if ! grep -qF 's3 mv s3://test-bucket/restricted-resources/c1/edge-icell-1/ s3://test-bucket/restricted-resources/c1/archive/ ' "${LAST_ARCHIVE_LOG}"; then
+  cat "${LAST_ARCHIVE_LOG}"
+  fail "missing aws s3 mv for edge-icell-1"
+fi
+if ! grep -qF 's3 mv s3://test-bucket/restricted-resources/c1/edge-icell-2/ s3://test-bucket/restricted-resources/c1/archive/ ' "${LAST_ARCHIVE_LOG}"; then
+  cat "${LAST_ARCHIVE_LOG}"
+  fail "missing aws s3 mv for edge-icell-2"
+fi
+if ! grep -qF 's3api put-object --bucket test-bucket --key restricted-resources/c1/edge-icell-1/' "${LAST_ARCHIVE_LOG}"; then
+  cat "${LAST_ARCHIVE_LOG}"
+  fail "missing folder marker put-object for edge-icell-1"
+fi
+if ! grep -qF 's3api put-object --bucket test-bucket --key restricted-resources/c1/edge-icell-2/' "${LAST_ARCHIVE_LOG}"; then
+  cat "${LAST_ARCHIVE_LOG}"
+  fail "missing folder marker put-object for edge-icell-2"
+fi
+echo "✅ PASS: archive_after_apply_moves_zips_and_recreates_folders"
+
+echo ""
+echo "Test: archive_after_apply_off_by_default"
+echo "--------------------------------------------"
+
+run_archive_step "restricted-resources/c1/" "edge-icell" "false"
+if [[ "${ARCHIVE_RC}" -ne 0 ]]; then
+  echo "${ARCHIVE_OUT}"
+  fail "archiveAfterApply=false step failed (rc ${ARCHIVE_RC})"
+fi
+if [[ -s "${LAST_ARCHIVE_LOG}" ]]; then
+  cat "${LAST_ARCHIVE_LOG}"
+  fail "aws should not be called when archiveAfterApply is false"
+fi
+echo "✅ PASS: archive_after_apply_off_by_default"
+
 echo ""
 echo "✅ ALL TESTS PASSED"

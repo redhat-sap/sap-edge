@@ -242,13 +242,13 @@ for name, spec in SPECS.items():
     for gone in ("approval-upload-restricted-resources", "apply-rbac"):
         check(gone not in tasks, f"{label}: {gone} must be replaced by the two passes")
 
-    # The prefix task creates the folders of both passes and never archives
-    # (a re-run reuses the zips already uploaded).
+    # The prefix task creates the folders of both passes and archives earlier
+    # zips into archive/ before creating the folder markers.
     prefix = tasks.get("prepare-restricted-resources-prefix", {})
     check(task_param(prefix, "components") == f"{ELM} {EIC}",
           f"{label}: prepare-restricted-resources-prefix must create the ELM and the EIC folders")
-    check(task_param(prefix, "archiveExisting") is None,
-          f"{label}: prepare-restricted-resources-prefix must not archive earlier zips")
+    check(task_param(prefix, "archiveExisting") == "true",
+          f"{label}: prepare-restricted-resources-prefix must archive earlier zips (archiveExisting: \"true\")")
 
     for task_name, (components, folders, secrets) in spec["waits"].items():
         task = tasks.get(task_name, {})
@@ -268,6 +268,33 @@ for name, spec in SPECS.items():
         check(task_param(task, "requiredComponents") == components,
               f"{label}: {task_name} requiredComponents must be {components}")
 
+    check(task_param(tasks.get("apply-elm-resources", {}), "archiveAfterApply") is None,
+          f"{label}: apply-elm-resources must not set archiveAfterApply")
+    check(task_param(tasks.get("apply-eic-resources", {}), "archiveAfterApply") == "true",
+          f"{label}: apply-eic-resources must set archiveAfterApply: \"true\"")
+
+    # Parallel Round 2 EIC upgrade watcher
+    watcher = tasks.get("watch-eic-upgrade-resources")
+    approval_round2 = tasks.get("approval-second-test-round")
+    check(watcher is not None, f"{label}: watch-eic-upgrade-resources must exist")
+    if watcher is not None and approval_round2 is not None:
+        check(watcher.get("taskRef", {}).get("name") == "ossm3-watch-eic-upgrade-resources",
+              f"{label}: watch-eic-upgrade-resources must use ossm3-watch-eic-upgrade-resources")
+        check(set(watcher.get("runAfter", [])) == set(approval_round2.get("runAfter", [])),
+              f"{label}: watch-eic-upgrade-resources runAfter must match approval-second-test-round")
+        check(task_param(watcher, "s3Prefix") == "$(params.s3Prefix)",
+              f"{label}: watch-eic-upgrade-resources s3Prefix must be $(params.s3Prefix)")
+        check(task_param(watcher, "components") == EIC,
+              f"{label}: watch-eic-upgrade-resources components must be {EIC}")
+        check(task_param(watcher, "pipelineRun") == "$(context.pipelineRun.name)",
+              f"{label}: watch-eic-upgrade-resources pipelineRun must be $(context.pipelineRun.name)")
+
+    round2_entries = [n for n, t in tasks.items() if "approval-second-test-round" in t.get("runAfter", [])]
+    check(bool(round2_entries), f"{label}: expected Round 2 tasks after approval-second-test-round")
+    for task_name in round2_entries:
+        check("watch-eic-upgrade-resources" in tasks[task_name].get("runAfter", []),
+              f"{label}: {task_name} must runAfter watch-eic-upgrade-resources")
+
     for task_name, run_after in spec["run_after"].items():
         task = tasks.get(task_name)
         check(task is not None, f"{label}: {task_name} must exist")
@@ -278,7 +305,7 @@ for name, spec in SPECS.items():
     gate = spec.get("eic_pass_gate")
     if gate:
         param, value = gate
-        for task_name in ("wait-eic-zip", "apply-eic-resources", "prepare-namespaces-eic", "configure-mesh-eic"):
+        for task_name in ("wait-eic-zip", "apply-eic-resources", "prepare-namespaces-eic", "configure-mesh-eic", "watch-eic-upgrade-resources"):
             whens = tasks.get(task_name, {}).get("when", [])
             check(any(w.get("input") == f"$(params.{param})" and w.get("operator") == "in" and w.get("values") == [value]
                       for w in whens),
@@ -296,11 +323,16 @@ for name, spec in SPECS.items():
         if os.path.exists(active):
             with open(active, "rb") as a, open(example, "rb") as e:
                 check(a.read() == e.read(), f"{active} and {example} must be identical")
-        run_params = {p["name"]: p["value"] for p in load(example)["spec"]["params"]}
+        run_doc = load(example)
+        run_params = {p["name"]: p["value"] for p in run_doc["spec"]["params"]}
         for param, value in expected.items():
             check(run_params.get(param) == value, f"{run_file}: {param} must be {value!r}")
         check("restrictedResourcesComponents" not in run_params,
               f"{run_file}: restrictedResourcesComponents is no longer a pipeline param")
+        if gate:
+            listed_tasks = [t.strip() for t in run_doc["metadata"]["annotations"]["pipelinesascode.tekton.dev/task"].strip("[]").split(",")]
+            check("./.tekton/tasks/ossm3-watch-eic-upgrade-resources-task.yaml" in listed_tasks,
+                  f"{run_file}: pipelinesascode.tekton.dev/task must include ossm3-watch-eic-upgrade-resources-task.yaml")
 
 # No pipeline may still apply restricted resources in one pass
 for name, pipeline in pipelines.items():

@@ -19,7 +19,8 @@ spec:
     bundle's own apply-restricted-resources.sh --yes. That SAP script creates the
     namespaces, validates namespace ownership via the edgelm.sap.com/edge-node-id
     labels, and applies its numbered manifests (000001-*.yaml …) in order. Only
-    the new SAP bundle format is supported.
+    the new SAP bundle format is supported. Optionally, when archiveAfterApply
+    is 'true', applied zips are moved into <s3Prefix>archive/ after applying.
   params:
     - name: hostedClusterName
       type: string
@@ -47,6 +48,10 @@ spec:
     - name: useWorkspaceKubeconfig
       type: string
       description: "Use kubeconfig from workspace instead of HCP extraction (for ARO/ROSA direct cluster access)"
+      default: "false"
+    - name: archiveAfterApply
+      type: string
+      description: "When 'true' and requiredComponents is non-empty, move applied *.zip files of each required component folder into <s3Prefix>archive/ after all bundles apply successfully, keeping the folder empty for subsequent upgrades"
       default: "false"
   workspaces:
     - name: source
@@ -91,6 +96,7 @@ spec:
         S3_PREFIX="$(params.s3Prefix)"
         REQUIRED_COMPONENTS="$(params.requiredComponents)"
         USE_WORKSPACE_KC="$(params.useWorkspaceKubeconfig)"
+        ARCHIVE_AFTER_APPLY="$(params.archiveAfterApply)"
 
         echo "=========================================="
         echo "OSSM3 Download & Apply RBAC Task"
@@ -374,6 +380,24 @@ spec:
         if [[ "${BUNDLE_COUNT}" -eq 0 ]]; then
           echo "❌ No extracted bundles found under ${RBAC_DIR}"
           exit 1
+        fi
+
+        # ========================================
+        # Step 5: Archive applied zips (opt-in)
+        # ========================================
+        if [[ "${ARCHIVE_AFTER_APPLY}" == "true" ]] && [[ ${#REQUIRED_LIST[@]} -gt 0 ]]; then
+          echo ""
+          echo "📦 Archiving applied zips..."
+          for C in "${REQUIRED_LIST[@]}"; do
+            aws s3 mv "s3://${BUCKET_NAME}/${S3_PREFIX}${C}/" "s3://${BUCKET_NAME}/${S3_PREFIX}archive/" \
+              --endpoint-url "${S3_ENDPOINT}" \
+              --no-verify-ssl \
+              --recursive --exclude '*' --include '*.zip'
+            aws s3api put-object --bucket "${BUCKET_NAME}" --key "${S3_PREFIX}${C}/" \
+              --endpoint-url "${S3_ENDPOINT}" \
+              --no-verify-ssl > /dev/null
+            echo "   📦 Archived applied zips of ${C}/ to archive/ (folder kept empty)"
+          done
         fi
 
         echo ""
