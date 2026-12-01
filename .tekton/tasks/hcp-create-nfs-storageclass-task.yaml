@@ -27,7 +27,7 @@ spec:
     - name: nfsPersistenceSize
       type: string
       description: "PVC pool size for the NFS server provisioner"
-      default: "20Gi"
+      default: "60Gi"
   workspaces:
     - name: source
   steps:
