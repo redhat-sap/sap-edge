@@ -67,7 +67,7 @@ spec:
       default: ""
     - name: hubClusterName
       type: string
-      description: "Name of the hub cluster (used to derive kubeconfig secret name: {hubClusterName}-kubeconfig)"
+      description: "Hub for the hosted cluster and endpoint test pods. The pipeline reads {hubClusterName}-kubeconfig from its own namespace."
     - name: nfsPersistenceSize
       type: string
       description: "NFS server provisioner PVC pool size"
@@ -897,6 +897,7 @@ spec:
           workspace: source
 
     # Step 18: Endpoint Tests (sequential to avoid MetalLB flakiness on bare-metal KubeVirt)
+    # Run LoadBalancer tests on the target hub so the gateway IP is reached from its network.
     # NOTE: httpbinipfilter has an IP filter policy. The hub and managed cluster
     # pod CIDRs must be whitelisted in the iFlow's IP filter settings.
     - name: test-httpbinipfilter
@@ -911,6 +912,8 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
@@ -927,6 +930,8 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
@@ -943,6 +948,8 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
@@ -959,6 +966,8 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
@@ -975,6 +984,8 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
@@ -1067,6 +1078,8 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
@@ -1083,6 +1096,8 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
@@ -1099,6 +1114,8 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
@@ -1115,6 +1132,8 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
@@ -1131,6 +1150,8 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
@@ -1168,6 +1189,7 @@ spec:
           value: '336h'
 
     # Step 22: Route-based Endpoint Tests (round 3, via OpenShift Route)
+    # Resolve the Route hostname from a test pod on the target hub.
     - name: test-httpbinipfilter-route
       runAfter: [test-http-testelster-route]
       taskRef: { name: endpoint-tests-expected-status }
@@ -1182,6 +1204,8 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: "true"
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
@@ -1198,6 +1222,8 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: "true"
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
@@ -1214,6 +1240,8 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: "true"
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
@@ -1230,6 +1258,8 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: "true"
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
@@ -1246,6 +1276,8 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: "true"
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
