@@ -28,6 +28,10 @@ spec:
       type: string
       description: "PVC pool size for the NFS server provisioner"
       default: "60Gi"
+    - name: growExistingPool
+      type: string
+      description: "When 'true' and the NFS provisioner already exists with a smaller pool, grow the backing PVC online (no pod restart, no StatefulSet change; requires the backing StorageClass to allow volume expansion). Default 'false': an existing deployment is left completely untouched."
+      default: "false"
   workspaces:
     - name: source
   steps:
@@ -43,6 +47,7 @@ spec:
         CLUSTER_NS="$(params.hostedClusterNamespace)"
         HUB_KUBECONFIG_SECRET="$(params.hubKubeconfigSecretName)"
         NFS_PERSISTENCE_SIZE="$(params.nfsPersistenceSize)"
+        GROW_EXISTING_POOL="$(params.growExistingPool)"
 
         echo "=========================================="
         echo "HCP Create NFS StorageClass"
@@ -137,6 +142,64 @@ spec:
         echo "🔧 Step 2: Deploying NFS Server Provisioner via Helm..."
         helm repo add kvaps https://kvaps.github.io/charts
         helm repo update
+
+        # An existing deployment is left completely untouched: the NFS server
+        # may be serving live workloads, so we never modify or recreate the
+        # StatefulSet (its volumeClaimTemplates are immutable anyway — a
+        # changed persistence.size makes helm upgrade fail) and never touch
+        # the pod or PVC. Growing the backing PVC is opt-in via
+        # growExistingPool and happens online (no pod restart) when the
+        # backing StorageClass allows volume expansion.
+        size_to_bytes() {
+          local s="$1" num unit
+          num="${s%%[A-Za-z]*}"
+          unit="${s:${#num}}"
+          case "${unit}" in
+            Ki) echo $((num * 1024)) ;;
+            Mi) echo $((num * 1024 * 1024)) ;;
+            Gi) echo $((num * 1024 * 1024 * 1024)) ;;
+            Ti) echo $((num * 1024 * 1024 * 1024 * 1024)) ;;
+            K|k) echo $((num * 1000)) ;;
+            M|m) echo $((num * 1000 * 1000)) ;;
+            G|g) echo $((num * 1000 * 1000 * 1000)) ;;
+            T|t) echo $((num * 1000 * 1000 * 1000 * 1000)) ;;
+            "")  echo "${num}" ;;
+            *)   echo 0 ;;
+          esac
+        }
+        STS_NAME=nfs-server-nfs-server-provisioner
+        STS_SIZE=$(oc get sts "${STS_NAME}" -n nfs-system \
+          -o jsonpath='{.spec.volumeClaimTemplates[0].spec.resources.requests.storage}' 2>/dev/null || true)
+        PVC_SIZE=$(oc get pvc -n nfs-system \
+          -o jsonpath='{.items[0].spec.resources.requests.storage}' 2>/dev/null || true)
+        if [[ -n "${STS_SIZE}" || -n "${PVC_SIZE}" ]]; then
+          # Effective pool capacity: the PVC may have been grown beyond the
+          # (immutable) StatefulSet template, e.g. manually or online; take
+          # the larger of the two.
+          CURRENT_SIZE="${STS_SIZE:-0}"
+          if [[ "$(size_to_bytes "${PVC_SIZE:-0}")" -gt "$(size_to_bytes "${CURRENT_SIZE}")" ]]; then
+            CURRENT_SIZE="${PVC_SIZE}"
+          fi
+          if [[ "$(size_to_bytes "${NFS_PERSISTENCE_SIZE}")" -gt "$(size_to_bytes "${CURRENT_SIZE}")" ]]; then
+            if [[ "${GROW_EXISTING_POOL}" == "true" ]] && \
+               [[ "$(oc get sc kubevirt-csi-infra-default -o jsonpath='{.allowVolumeExpansion}')" == "true" ]]; then
+              NFS_PVC_NAME=$(oc get pvc -n nfs-system -o jsonpath='{.items[0].metadata.name}')
+              echo "🔧 Growing NFS pool PVC ${NFS_PVC_NAME} online: ${CURRENT_SIZE} → ${NFS_PERSISTENCE_SIZE}"
+              oc patch pvc "${NFS_PVC_NAME}" -n nfs-system \
+                --patch "{\"spec\":{\"resources\":{\"requests\":{\"storage\":\"${NFS_PERSISTENCE_SIZE}\"}}}}"
+              echo "   ✅ PVC expansion requested (online, no pod restart; the StatefulSet is left as is)"
+            else
+              echo "   ⚠️  NFS provisioner already deployed with a ${CURRENT_SIZE} pool; leaving it untouched"
+              echo "      (set growExistingPool=true to grow the PVC online when the backing"
+              echo "       StorageClass supports volume expansion)"
+            fi
+          else
+            echo "   ℹ️  NFS pool is already ${CURRENT_SIZE}; nothing to do"
+          fi
+          # Always keep helm's persistence.size at the StatefulSet's own
+          # template size so the upgrade never touches volumeClaimTemplates.
+          NFS_PERSISTENCE_SIZE="${STS_SIZE:-${PVC_SIZE}}"
+        fi
 
         helm upgrade --install nfs-server kvaps/nfs-server-provisioner \
           --namespace nfs-system \
