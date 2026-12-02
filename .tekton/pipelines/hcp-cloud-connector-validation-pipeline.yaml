@@ -94,7 +94,7 @@ spec:
       default: "false"
     - name: hubClusterName
       type: string
-      description: "Name of the hub cluster (used to derive kubeconfig secret name: {hubClusterName}-kubeconfig)"
+      description: "Hub for the hosted cluster and endpoint test pods. The pipeline reads {hubClusterName}-kubeconfig from its own namespace."
   workspaces:
     - name: source
 
@@ -382,6 +382,8 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
@@ -398,6 +400,8 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
@@ -414,6 +418,8 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
@@ -430,6 +436,8 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
@@ -446,6 +454,8 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
@@ -496,6 +506,8 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
@@ -512,6 +524,8 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
@@ -528,6 +542,8 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
@@ -544,6 +560,8 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
@@ -560,6 +578,8 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
@@ -616,6 +636,8 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: "true"
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
@@ -632,6 +654,8 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: "true"
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
@@ -648,6 +672,8 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: "true"
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
@@ -664,6 +690,8 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: "true"
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
@@ -680,6 +708,8 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: "true"
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
