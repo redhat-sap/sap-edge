@@ -66,7 +66,7 @@ spec:
     - name: nfsPersistenceSize
       type: string
       description: "NFS server provisioner PVC pool size"
-      default: "20Gi"
+      default: "60Gi"
 
     # --- OSSM3 parameters ---
     - name: ossm3Channel

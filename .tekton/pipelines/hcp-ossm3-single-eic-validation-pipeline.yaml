@@ -67,11 +67,11 @@ spec:
       default: ""
     - name: hubClusterName
       type: string
-      description: "Name of the hub cluster (used to derive kubeconfig secret name: {hubClusterName}-kubeconfig)"
+      description: "Hub for the hosted cluster and endpoint test pods. The pipeline reads {hubClusterName}-kubeconfig from its own namespace."
     - name: nfsPersistenceSize
       type: string
       description: "NFS server provisioner PVC pool size"
-      default: "20Gi"
+      default: "60Gi"
 
     # --- OSSM3 parameters ---
     - name: ossm3Channel
@@ -130,6 +130,20 @@ spec:
       type: string
       description: "Jira issue key to update with deployment results"
       default: ""
+
+    # --- Observability (optional, off by default) ---
+    - name: deployLogging
+      type: string
+      description: "Deploy LokiStack logging on the hosted cluster (true/false)"
+      default: "false"
+    - name: deployTracing
+      type: string
+      description: "Deploy distributed tracing (Tempo, OTel, Kiali) on the hosted cluster (true/false)"
+      default: "false"
+    - name: deployDashboards
+      type: string
+      description: "Deploy Perses dashboards on the hosted cluster (true/false)"
+      default: "false"
 
     # --- Logging parameters ---
     - name: lokiSize
@@ -616,9 +630,13 @@ spec:
         - name: source
           workspace: source
 
-    # Step 12a: Deploy LokiStack logging on hosted cluster (parallel with DB deployment)
+    # Step 12a: Deploy LokiStack logging on hosted cluster (optional, parallel with DB deployment)
     - name: deploy-logging
       runAfter: [generate-sa-based-kubeconfig]
+      when:
+        - input: "$(params.deployLogging)"
+          operator: in
+          values: ["true"]
       taskRef: { name: hcp-deploy-logging }
       params:
         - name: hostedClusterName
@@ -633,9 +651,13 @@ spec:
         - name: source
           workspace: source
 
-    # Step 12b: Deploy distributed tracing on hosted cluster (parallel with DB deployment)
+    # Step 12b: Deploy distributed tracing on hosted cluster (optional, parallel with DB deployment)
     - name: deploy-tracing
       runAfter: [generate-sa-based-kubeconfig]
+      when:
+        - input: "$(params.deployTracing)"
+          operator: in
+          values: ["true"]
       taskRef: { name: hcp-deploy-tracing }
       params:
         - name: hostedClusterName
@@ -652,9 +674,13 @@ spec:
         - name: source
           workspace: source
 
-    # Step 12c: Deploy Perses dashboards on hosted cluster (parallel with DB deployment)
+    # Step 12c: Deploy Perses dashboards on hosted cluster (optional, parallel with DB deployment)
     - name: deploy-dashboards
       runAfter: [generate-sa-based-kubeconfig]
+      when:
+        - input: "$(params.deployDashboards)"
+          operator: in
+          values: ["true"]
       taskRef: { name: hcp-deploy-dashboards }
       params:
         - name: hostedClusterName
@@ -896,11 +922,12 @@ spec:
         - name: source
           workspace: source
 
-    # Step 18: Endpoint Tests (sequential to avoid MetalLB flakiness on bare-metal KubeVirt)
+    # Step 18: Endpoint Tests (run in parallel after EndpointSlice fix and Route creation)
+    # Run LoadBalancer tests on the target hub so the gateway IP is reached from its network.
     # NOTE: httpbinipfilter has an IP filter policy. The hub and managed cluster
     # pod CIDRs must be whitelisted in the iFlow's IP filter settings.
     - name: test-httpbinipfilter
-      runAfter: [test-http-testelster]
+      runAfter: [fix-endpointslice, create-eic-route]
       taskRef: { name: endpoint-tests }
       params:
         - name: endpointPath
@@ -911,6 +938,8 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
@@ -927,12 +956,14 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
 
     - name: test-http-testelster
-      runAfter: [test-http-test1]
+      runAfter: [fix-endpointslice, create-eic-route]
       taskRef: { name: endpoint-tests }
       params:
         - name: endpointPath
@@ -943,12 +974,14 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
 
     - name: test-slvredis
-      runAfter: [test-httpbinipfilter]
+      runAfter: [fix-endpointslice, create-eic-route]
       taskRef: { name: endpoint-tests }
       params:
         - name: endpointPath
@@ -959,6 +992,8 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
@@ -975,13 +1010,20 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
 
     # Step 19: Manual approval before second round of tests
     - name: approval-second-test-round
-      runAfter: [test-ratelimit-slvredis]
+      runAfter:
+        - test-httpbinipfilter
+        - test-http-test1
+        - test-http-testelster
+        - test-slvredis
+        - test-ratelimit-slvredis
       taskRef:
         apiVersion: openshift-pipelines.org/v1alpha1
         kind: ApprovalTask
@@ -1015,7 +1057,12 @@ spec:
     # EIC upgrade restricted-resources zips; applies, marks, and archives any
     # uploaded zip and exits cleanly once the gate is approved/rejected.
     - name: watch-eic-upgrade-resources
-      runAfter: [test-ratelimit-slvredis]
+      runAfter:
+        - test-httpbinipfilter
+        - test-http-test1
+        - test-http-testelster
+        - test-slvredis
+        - test-ratelimit-slvredis
       taskRef: { name: ossm3-watch-eic-upgrade-resources }
       params:
         - name: hostedClusterName
@@ -1056,7 +1103,7 @@ spec:
 
     # Second round of endpoint tests (LoadBalancer)
     - name: test-httpbinipfilter-round2
-      runAfter: [test-http-testelster-round2]
+      runAfter: [fix-endpointslice-round2]
       taskRef: { name: endpoint-tests }
       params:
         - name: endpointPath
@@ -1067,6 +1114,8 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
@@ -1083,12 +1132,14 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
 
     - name: test-http-testelster-round2
-      runAfter: [test-http-test1-round2]
+      runAfter: [fix-endpointslice-round2]
       taskRef: { name: endpoint-tests }
       params:
         - name: endpointPath
@@ -1099,12 +1150,14 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
 
     - name: test-slvredis-round2
-      runAfter: [test-httpbinipfilter-round2]
+      runAfter: [fix-endpointslice-round2]
       taskRef: { name: endpoint-tests }
       params:
         - name: endpointPath
@@ -1115,6 +1168,8 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
@@ -1131,13 +1186,20 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
 
     # Step 21: Manual approval before Route-based tests (round 3)
     - name: approval-route-test-round
-      runAfter: [test-ratelimit-slvredis-round2]
+      runAfter:
+        - test-httpbinipfilter-round2
+        - test-http-test1-round2
+        - test-http-testelster-round2
+        - test-slvredis-round2
+        - test-ratelimit-slvredis-round2
       taskRef:
         apiVersion: openshift-pipelines.org/v1alpha1
         kind: ApprovalTask
@@ -1168,8 +1230,9 @@ spec:
           value: '336h'
 
     # Step 22: Route-based Endpoint Tests (round 3, via OpenShift Route)
+    # Resolve the Route hostname from a test pod on the target hub.
     - name: test-httpbinipfilter-route
-      runAfter: [test-http-testelster-route]
+      runAfter: [approval-route-test-round]
       taskRef: { name: endpoint-tests-expected-status }
       params:
         - name: endpointPath
@@ -1182,6 +1245,8 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: "true"
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
@@ -1198,12 +1263,14 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: "true"
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
 
     - name: test-http-testelster-route
-      runAfter: [test-http-test1-route]
+      runAfter: [approval-route-test-round]
       taskRef: { name: endpoint-tests }
       params:
         - name: endpointPath
@@ -1214,12 +1281,14 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: "true"
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
 
     - name: test-slvredis-route
-      runAfter: [test-httpbinipfilter-route]
+      runAfter: [approval-route-test-round]
       taskRef: { name: endpoint-tests }
       params:
         - name: endpointPath
@@ -1230,6 +1299,8 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: "true"
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
@@ -1246,13 +1317,20 @@ spec:
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: "true"
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
 
     # Step 23: Update Jira with test results
     - name: update-jira-test-results
-      runAfter: [test-ratelimit-slvredis-route]
+      runAfter:
+        - test-httpbinipfilter-route
+        - test-http-test1-route
+        - test-http-testelster-route
+        - test-slvredis-route
+        - test-ratelimit-slvredis-route
       when:
         - input: "$(params.jiraIssueKey)"
           operator: notin

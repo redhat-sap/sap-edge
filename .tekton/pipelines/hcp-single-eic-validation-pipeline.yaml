@@ -60,7 +60,7 @@ spec:
     - name: nfsPersistenceSize
       type: string
       description: "NFS server provisioner PVC pool size"
-      default: "20Gi"
+      default: "60Gi"
     - name: postgresVersion
       type: string
       description: "PostgreSQL version (v15/v16/v17)"
