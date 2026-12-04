@@ -131,6 +131,20 @@ spec:
       description: "Jira issue key to update with deployment results"
       default: ""
 
+    # --- Observability (optional, off by default) ---
+    - name: deployLogging
+      type: string
+      description: "Deploy LokiStack logging on the hosted cluster (true/false)"
+      default: "false"
+    - name: deployTracing
+      type: string
+      description: "Deploy distributed tracing (Tempo, OTel, Kiali) on the hosted cluster (true/false)"
+      default: "false"
+    - name: deployDashboards
+      type: string
+      description: "Deploy Perses dashboards on the hosted cluster (true/false)"
+      default: "false"
+
     # --- Logging parameters ---
     - name: lokiSize
       type: string
@@ -616,9 +630,13 @@ spec:
         - name: source
           workspace: source
 
-    # Step 12a: Deploy LokiStack logging on hosted cluster (parallel with DB deployment)
+    # Step 12a: Deploy LokiStack logging on hosted cluster (optional, parallel with DB deployment)
     - name: deploy-logging
       runAfter: [generate-sa-based-kubeconfig]
+      when:
+        - input: "$(params.deployLogging)"
+          operator: in
+          values: ["true"]
       taskRef: { name: hcp-deploy-logging }
       params:
         - name: hostedClusterName
@@ -633,9 +651,13 @@ spec:
         - name: source
           workspace: source
 
-    # Step 12b: Deploy distributed tracing on hosted cluster (parallel with DB deployment)
+    # Step 12b: Deploy distributed tracing on hosted cluster (optional, parallel with DB deployment)
     - name: deploy-tracing
       runAfter: [generate-sa-based-kubeconfig]
+      when:
+        - input: "$(params.deployTracing)"
+          operator: in
+          values: ["true"]
       taskRef: { name: hcp-deploy-tracing }
       params:
         - name: hostedClusterName
@@ -652,9 +674,13 @@ spec:
         - name: source
           workspace: source
 
-    # Step 12c: Deploy Perses dashboards on hosted cluster (parallel with DB deployment)
+    # Step 12c: Deploy Perses dashboards on hosted cluster (optional, parallel with DB deployment)
     - name: deploy-dashboards
       runAfter: [generate-sa-based-kubeconfig]
+      when:
+        - input: "$(params.deployDashboards)"
+          operator: in
+          values: ["true"]
       taskRef: { name: hcp-deploy-dashboards }
       params:
         - name: hostedClusterName
