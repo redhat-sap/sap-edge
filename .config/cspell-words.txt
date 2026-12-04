@@ -259,3 +259,16 @@ xklaieniej
 xlarge
 istiogateways
 pipelinesascode
+componentstatuses
+customresourcedefinition
+helmrelease
+helmreleases
+horizontalpodautoscalers
+persistentvolumeclaims
+poddisruptionbudgets
+replicasets
+sapcc
+sapcloudconnectors
+subaccount
+systemmappings
+systemmapping
