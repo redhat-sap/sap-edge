@@ -896,12 +896,12 @@ spec:
         - name: source
           workspace: source
 
-    # Step 18: Endpoint Tests (sequential to avoid MetalLB flakiness on bare-metal KubeVirt)
+    # Step 18: Endpoint Tests (run in parallel after EndpointSlice fix and Route creation)
     # Run LoadBalancer tests on the target hub so the gateway IP is reached from its network.
     # NOTE: httpbinipfilter has an IP filter policy. The hub and managed cluster
     # pod CIDRs must be whitelisted in the iFlow's IP filter settings.
     - name: test-httpbinipfilter
-      runAfter: [test-http-testelster]
+      runAfter: [fix-endpointslice, create-eic-route]
       taskRef: { name: endpoint-tests }
       params:
         - name: endpointPath
@@ -937,7 +937,7 @@ spec:
           workspace: source
 
     - name: test-http-testelster
-      runAfter: [test-http-test1]
+      runAfter: [fix-endpointslice, create-eic-route]
       taskRef: { name: endpoint-tests }
       params:
         - name: endpointPath
@@ -955,7 +955,7 @@ spec:
           workspace: source
 
     - name: test-slvredis
-      runAfter: [test-httpbinipfilter]
+      runAfter: [fix-endpointslice, create-eic-route]
       taskRef: { name: endpoint-tests }
       params:
         - name: endpointPath
@@ -992,7 +992,12 @@ spec:
 
     # Step 19: Manual approval before second round of tests
     - name: approval-second-test-round
-      runAfter: [test-ratelimit-slvredis]
+      runAfter:
+        - test-httpbinipfilter
+        - test-http-test1
+        - test-http-testelster
+        - test-slvredis
+        - test-ratelimit-slvredis
       taskRef:
         apiVersion: openshift-pipelines.org/v1alpha1
         kind: ApprovalTask
@@ -1026,7 +1031,12 @@ spec:
     # EIC upgrade restricted-resources zips; applies, marks, and archives any
     # uploaded zip and exits cleanly once the gate is approved/rejected.
     - name: watch-eic-upgrade-resources
-      runAfter: [test-ratelimit-slvredis]
+      runAfter:
+        - test-httpbinipfilter
+        - test-http-test1
+        - test-http-testelster
+        - test-slvredis
+        - test-ratelimit-slvredis
       taskRef: { name: ossm3-watch-eic-upgrade-resources }
       params:
         - name: hostedClusterName
@@ -1067,7 +1077,7 @@ spec:
 
     # Second round of endpoint tests (LoadBalancer)
     - name: test-httpbinipfilter-round2
-      runAfter: [test-http-testelster-round2]
+      runAfter: [fix-endpointslice-round2]
       taskRef: { name: endpoint-tests }
       params:
         - name: endpointPath
@@ -1103,7 +1113,7 @@ spec:
           workspace: source
 
     - name: test-http-testelster-round2
-      runAfter: [test-http-test1-round2]
+      runAfter: [fix-endpointslice-round2]
       taskRef: { name: endpoint-tests }
       params:
         - name: endpointPath
@@ -1121,7 +1131,7 @@ spec:
           workspace: source
 
     - name: test-slvredis-round2
-      runAfter: [test-httpbinipfilter-round2]
+      runAfter: [fix-endpointslice-round2]
       taskRef: { name: endpoint-tests }
       params:
         - name: endpointPath
@@ -1158,7 +1168,12 @@ spec:
 
     # Step 21: Manual approval before Route-based tests (round 3)
     - name: approval-route-test-round
-      runAfter: [test-ratelimit-slvredis-round2]
+      runAfter:
+        - test-httpbinipfilter-round2
+        - test-http-test1-round2
+        - test-http-testelster-round2
+        - test-slvredis-round2
+        - test-ratelimit-slvredis-round2
       taskRef:
         apiVersion: openshift-pipelines.org/v1alpha1
         kind: ApprovalTask
@@ -1191,7 +1206,7 @@ spec:
     # Step 22: Route-based Endpoint Tests (round 3, via OpenShift Route)
     # Resolve the Route hostname from a test pod on the target hub.
     - name: test-httpbinipfilter-route
-      runAfter: [test-http-testelster-route]
+      runAfter: [approval-route-test-round]
       taskRef: { name: endpoint-tests-expected-status }
       params:
         - name: endpointPath
@@ -1229,7 +1244,7 @@ spec:
           workspace: source
 
     - name: test-http-testelster-route
-      runAfter: [test-http-test1-route]
+      runAfter: [approval-route-test-round]
       taskRef: { name: endpoint-tests }
       params:
         - name: endpointPath
@@ -1247,7 +1262,7 @@ spec:
           workspace: source
 
     - name: test-slvredis-route
-      runAfter: [test-httpbinipfilter-route]
+      runAfter: [approval-route-test-round]
       taskRef: { name: endpoint-tests }
       params:
         - name: endpointPath
@@ -1284,7 +1299,12 @@ spec:
 
     # Step 23: Update Jira with test results
     - name: update-jira-test-results
-      runAfter: [test-ratelimit-slvredis-route]
+      runAfter:
+        - test-httpbinipfilter-route
+        - test-http-test1-route
+        - test-http-testelster-route
+        - test-slvredis-route
+        - test-ratelimit-slvredis-route
       when:
         - input: "$(params.jiraIssueKey)"
           operator: notin
