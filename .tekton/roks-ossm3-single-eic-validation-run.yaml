@@ -143,9 +143,9 @@ spec:
     - name: publicDNS
       value: "false"
     - name: skipEicValidation
-      value: "true"
+      value: "false"
     - name: skipAutomatedTests
-      value: "true"
+      value: "false"
     - name: jiraSecretName
       value: "jira-secret-mj"
     - name: jiraIssueKey
