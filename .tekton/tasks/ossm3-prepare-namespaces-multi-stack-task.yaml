@@ -131,7 +131,7 @@ spec:
             names[++count] = $1
             ids[count] = $2
           }
-          /^edgelm-[0-9]+ / {
+          $1 ~ /^edgelm-[0-9]+$/ {
             if ($2 in elm) {
               err(elm[$2] " and " $1 " share edgelm.sap.com/edge-node-id " $2)
             } else {
