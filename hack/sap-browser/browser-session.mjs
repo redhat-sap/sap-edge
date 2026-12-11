@@ -240,7 +240,7 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
     pollMs = POLL_MS,
     finishInterval,
     keepAliveMs: keepAliveMsOverride,
-    keepAliveCheckTimeoutMs = 15000,
+    keepAliveCheckTimeoutMs = 60000,
     heartbeatMs = 3600000,
     loginPollMs,
   } = deps;
@@ -515,6 +515,7 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
     });
     const context = await browser.newContext({ viewport: null });
     context.setDefaultTimeout(30000);
+    context.setDefaultNavigationTimeout?.(90000);
     const page = await context.newPage();
     await writeStatus(directory, 'waiting-for-login', metadata);
     await waitForLogin(page, options);
