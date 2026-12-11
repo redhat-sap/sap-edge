@@ -21,17 +21,19 @@ in `.tekton/README.md`. The rest of this page describes the HCP pipeline.
 ```text
 fetch-repository -> sap-browser-image (runner image; empty when disabled)
 wait-cluster-ready -> sap-browser-access (per-run Secret access, proxy check, Edge Node ID)
-  -> sap-browser-deploy (session 1): Edge Node, elm/ zip, Embedded Cloud Connector,
-       EIC deployment, edge-icell/ zip, resume after configure-mesh-eic, keystore and iFlows
-  -> approval-elm-eic-iflow-deployed -> endpoint tests -> approval-teardown
-  -> sap-browser-teardown (session 2): EIC deployment and Edge Node deleted
-  -> teardown-hosted-cluster (also deletes the per-run Role)
+  -> sap-browser-session (one login): deploy part -> <s3Prefix>.browser/deploy-outcome.json
+       -> wait-sap-browser-deploy -> approval-elm-eic-iflow-deployed -> endpoint tests
+       -> (optional upgrade during approval-second-test-round) -> approval-teardown
+       -> teardown part (same browser session) -> teardown-hosted-cluster (also deletes per-run Role)
 ```
 
 The pipeline's own tasks do not wait for the session: `wait-elm-zip` and
-`wait-eic-zip` wait for the zips whoever uploads them, and the session waits for
-the pipeline (restricted kubeconfig, credentials, mesh) before each step that
-needs it.
+`wait-eic-zip` wait for the zips whoever uploads them, and `sap-browser-session`
+waits for the pipeline (restricted kubeconfig, credentials, mesh) before each
+step that needs it. `wait-sap-browser-deploy` runs in parallel and waits for the
+session's deploy marker `<s3Prefix>.browser/deploy-outcome.json` (matching the
+run UID) or for `sap-browser-session` to finish before opening
+`approval-elm-eic-iflow-deployed`.
 
 ## Modes
 
@@ -48,10 +50,16 @@ needs it.
 
 ## Phases
 
-The task `hcp-sap-browser` runs one phase per session:
+The task `hcp-sap-browser` supports single-phase runs (`deploy`, `upgrade`,
+`teardown`) and the chained `run` phase used by
+`hcp-ossm3-single-eic-validation-pipeline` (`sap-browser-session`):
 
-- `deploy` (`sap-browser-deploy`, starts after `wait-cluster-ready`, so you log
-  in while the cluster is set up): add the Edge Node `<hostedClusterName>` with
+- `run` (`sap-browser-session`, starts after `sap-browser-access`, so you log in
+  once while the cluster is set up): chains the deploy part, optional upgrade
+  part (only when `sapEicUpgradeVersion` is set), and teardown part (when
+  `approval-teardown` is approved and `skipTeardown` is `"false"`) in a single
+  browser session with no second login.
+- `deploy` (and the deploy part of `run`): add the Edge Node `<hostedClusterName>` with
   restricted access and the registry of the Secret `<hubClusterName>-quay-robot`
   and record it as created by this run, put the ELM zip into `elm/`, wait for
   the restricted kubeconfig, set up the Embedded Cloud Connector, deploy EIC
@@ -59,13 +67,20 @@ The task `hcp-sap-browser` runs one phase per session:
   preselects), put the EIC zip into `edge-icell/`, wait for
   `configure-mesh-eic`, resume the deployment, wait until it is successful, then
   deploy the keystore and the test iFlows in Integration Suite and wait until
-  they are started.
-- `upgrade`: upgrade EIC to `sapEicUpgradeVersion` (empty: nothing to upgrade).
-  The single-EIC pipeline does not run this phase yet.
-- `teardown` (`sap-browser-teardown`, after `approval-teardown`, second login):
-  delete the EIC deployment and remove the Edge Node, but only an Edge Node
-  this run created; any other is handed over, never deleted. Skipped with
-  `skipTeardown: "true"`: the cluster stays, and so do its ELM entries.
+  they are started. In `run`, writes `<s3Prefix>.browser/deploy-outcome.json`
+  when finished (`deployed` or `handed-over`).
+- `upgrade` (and the upgrade part of `run` when `sapEicUpgradeVersion` is set):
+  waits for `approval-second-test-round` to open (after Round 1 tests), navigates
+  back to ELM, upgrades EIC to `sapEicUpgradeVersion`, uploads the new EIC zip,
+  and waits for `watch-eic-upgrade-resources` to write `.applied/<zip>` before
+  resuming. Skipped immediately without waiting when `sapEicUpgradeVersion` is
+  empty.
+- `teardown` (and the teardown part of `run` after `approval-teardown` is
+  approved): navigates back to ELM, deletes the EIC deployment and removes the
+  Edge Node, but only an Edge Node this run created; any other is handed over,
+  never deleted. Skipped with `skipTeardown: "true"` or if `approval-teardown` is
+  rejected/skipped: the cluster stays (when `skipTeardown: "true"`), and so do
+  its ELM entries.
 
 This pipeline uses no proxy: the hub's `<hubClusterName>-proxy-config` Secret
 (it exists on `eic` for the proxy test runs) is not consulted. A pipeline with
@@ -101,12 +116,14 @@ In the pipeline namespace (`sap-elm-eic-validation` on `eic`):
    (`username`, `password`, `ca.crt`). How to create the robot accounts, the
    runner repository and the Secrets: [Quay setup](#quay-setup).
 3. **RBAC:** `oc -n sap-elm-eic-validation apply -f hack/sap-browser/hcp-runner-rbac.yaml`.
-   It creates the ServiceAccount `hcp-sap-browser-runner` (gets PipelineRuns and
-   TaskRuns, creates and deletes its Route and Service, gets no Secrets
-   namespace-wide) and lets the `pipeline` ServiceAccount manage Roles and
-   RoleBindings. `sap-browser-access` creates the per-run Role and RoleBinding
-   `hcp-sap-browser-<hostedClusterName>`, which grant the runner `get` on this
-   run's Secrets only: `edgelm-kubeconfig-generated-<cluster>`,
+   It creates the ServiceAccount `hcp-sap-browser-runner` (gets PipelineRuns,
+   TaskRuns, and `customruns` in `tekton.dev` to read ApprovalTask state, creates
+   and deletes its Route and Service, gets no Secrets namespace-wide) and lets
+   the `pipeline` ServiceAccount manage Roles and RoleBindings. **Re-apply this
+   file** in existing namespaces after upgrading to single-session mode so the
+   runner gets `customruns` `get`. `sap-browser-access` creates the per-run Role
+   and RoleBinding `hcp-sap-browser-<hostedClusterName>`, which grant the runner
+   `get` on this run's Secrets only: `edgelm-kubeconfig-generated-<cluster>`,
    `eic-credentials-hcp-<cluster>` and `<hubClusterName>-quay-robot`. Kubernetes
    lets the `pipeline` ServiceAccount grant only what it holds, so it needs `get`
    on these Secrets itself. `teardown-hosted-cluster` deletes the Role and
@@ -198,9 +215,9 @@ task installs nothing. The helper code comes from the run's checkout
 
 Failures before the browser starts (a `sapBrowserImage` that cannot be pulled,
 or no ServiceAccount because `hcp-runner-rbac.yaml` was not applied) fail the
-task's pod and stop the run, unlike failures inside the browser. A pod-level failure
-of `sap-browser-teardown` also skips `teardown-hosted-cluster`: delete the
-hosted cluster by hand then.
+task's pod and stop the run, unlike failures inside the browser. A pod-level
+failure of `sap-browser-session` also blocks `teardown-hosted-cluster`: delete
+the hosted cluster by hand then.
 
 ## Enable it in the run file
 
@@ -210,58 +227,76 @@ pull request):
 - set `sapBrowserMode` to `inspect` or `auto`;
 - set `sapElmUrl` to the direct ELM URL
   (`https://<tenant>/comsapclmedgelm.comsapclmedgelm/index.html`);
-- uncomment `taskRunSpecs`: `sap-browser-deploy` and `sap-browser-teardown` run
-  as `hcp-sap-browser-runner` (without it the session stops at once with
-  outcome `failed`). `sap-browser-image` must keep the default `pipeline`
-  ServiceAccount (buildah needs its SCC).
+- uncomment `taskRunSpecs`: `sap-browser-session` runs as
+  `hcp-sap-browser-runner` (without it the session stops at once with outcome
+  `failed`). `sap-browser-image` (buildah needs its SCC) and
+  `wait-sap-browser-deploy` keep the default `pipeline` ServiceAccount.
 
 Optional parameters: `sapBrowserHA` (register the Edge Node as highly
 available), `sapEicInstallVersion` and `sapEicUpgradeVersion` (a version ELM
 does not offer hands over, naming it), `sapEicSolution` (default
 `Edge Integration Cell (dev)`), `sapEicKeyAlias` (default `slv-ic`),
-`sapBrowserSessionMinutes` (default 360, 1-600; the deploy session spans the
-cluster setup and the EIC installation, its task timeout is 11 hours) and
+`sapBrowserSessionMinutes` (default empty = no extra cap, inherits the
+PipelineRun task timeout so multi-day approval gates stay covered; or set
+1-20160 as an explicit upper bound), `sapBrowserKeepAliveMinutes` (default 10,
+1-1440; interval for the background ELM keep-alive tab while idle) and
 `sapBrowserLoginMinutes` (default 30). The deployment names need the pull
 request number (`pr-<number>-eic`), which Pipelines as Code fills in.
 
 ## Use it
 
-1. Once `wait-cluster-ready` is done, open the `sap-browser-deploy` log
-   (`tkn pipelinerun logs -f <pipelinerun> -t sap-browser-deploy`) and open the
+1. Once `wait-cluster-ready` is done, open the `sap-browser-session` log
+   (`tkn pipelinerun logs -f <pipelinerun> -t sap-browser-session`) and open the
    Route link it prints (Route `sapb-<hostedClusterName>`).
 2. Log in to OpenShift (only users allowed to create `pods/portforward` in the
-   pipeline namespace get in), then log in to SAP in the browser shown. When SAP
-   ends the session ("Sign in again"), the log asks you to log in again and the
-   step is retried.
-3. Approve `approval-elm-eic-iflow-deployed` once the session has finished
-   (the gate waits for it) and the runtime is healthy.
-4. After approving `approval-teardown`, open the `sap-browser-teardown` log the
-   same way and log in again. `teardown-hosted-cluster` runs after it.
+   pipeline namespace get in), then log in to SAP in the browser shown. This is
+   the only login needed for the whole run.
+3. While idle between parts (waiting for pipeline tasks or approval gates), a
+   separate browser tab checks the ELM URL every `sapBrowserKeepAliveMinutes`
+   without reloading your tab and logs an hourly heartbeat. If SAP still ends
+   the session (for example after ~1 day), the log prints
+   `SAP ended the session: log in to SAP again in the browser shown.` and waits
+   without the `sapBrowserLoginMinutes` limit until you log in again or the run
+   stops.
+4. `wait-sap-browser-deploy` waits for the deploy marker from `sap-browser-session`
+   before opening `approval-elm-eic-iflow-deployed`. Approve it once the deploy
+   part finishes and the runtime is healthy.
+5. If `sapEicUpgradeVersion` is set, wait until `sap-browser-session`'s upgrade
+   part finishes before approving `approval-second-test-round` (otherwise
+   `watch-eic-upgrade-resources` exits before the upgrade zip is applied).
+6. Approve `approval-teardown` when tests are done: `sap-browser-session`
+   deletes the EIC deployment and Edge Node in the same browser session, and
+   `teardown-hosted-cluster` runs after it.
 
-**Outcomes** (result `outcome`, e.g. `tkn taskrun describe <taskrun>`):
+**Outcomes** (results `outcome`, `deployOutcome`, `upgradeOutcome`,
+`teardownOutcome`, e.g. `tkn taskrun describe <taskrun>`):
 `deployed`, `upgraded`, `nothing-to-upgrade`, `edge-node-deleted` or
 `nothing-to-delete` (done); `inspection-finished` (inspect mode); `handed-over`
-(the automation stopped and you finished by hand); `failed` (setup, login or
-session failure). The browser step always exits 0, so check the outcome rather
-than the task status.
+(the automation stopped and you finished by hand); `not-run` (part skipped or
+not reached); `failed` (setup, login, closed Chromium or session failure). The
+browser step always exits 0, so check the outcomes rather than the task status.
 
 **Manual fallback:** whatever happens in the browser, the run continues. On a
-hand-over the browser stays open with the reason in the log: finish the steps
-there or in your own browser, then close Chromium or run the
+hand-over the browser stays open with the reason in the log: finish the part
+there or in your own browser, then run the
 `oc exec ... -c step-browser -- node /opt/sap-browser/control.mjs finish`
-command from the log. Without the browser (`failed`), do the steps by hand:
+command from the log so the session continues to the next part (closing Chromium
+ends the session, writes the deploy marker if needed, and leaves the remaining
+parts to you). Without the browser (`failed`), do the steps by hand:
 upload the zips to `elm/` and `edge-icell/` (`wait-elm-zip` and `wait-eic-zip`
 wait for them either way) and, before approving the teardown, delete the EIC
 deployment and the Edge Node in ELM.
 
 ## Security
 
-The browser profile, downloads and the files it uploads live in memory-backed
-pod storage and are removed when the session ends. Logs show no Playwright
-messages (they can contain entered values), only the automation's own messages.
-The runner reads only this run's Secrets, and from `eic-credentials-hcp-<cluster>`
-never the `kubeconfig` key. Only the helper code (`hack/sap-browser`, workspace
-`subPath`) reaches the browser pod, not the rest of the workspace.
+The browser profile, downloads, credentials and the files it uploads live in
+memory-backed pod storage (`emptyDir` with `medium: Memory`) for the life of
+the session (until teardown completes in single-session mode) and are removed
+when the pod exits. Logs show no Playwright messages (they can contain entered
+values), only the automation's own messages. The runner reads only this run's
+Secrets, and from `eic-credentials-hcp-<cluster>` never the `kubeconfig` key.
+Only the helper code (`hack/sap-browser`, workspace `subPath`) reaches the
+browser pod, not the rest of the workspace.
 
 ## Local checks
 

@@ -247,8 +247,9 @@ in SAP Integration Suite and check that every Edge Integration Cell runtime of
 the cluster shows a healthy status, with no errors. Then delete every EIC
 deployment of the cluster in ELM (Operations > Delete) and remove its Edge
 Node(s) (Remove, confirm with the node name): the teardown deletes only the
-cluster, not its ELM entries. ROKS and `hcp-ossm3-single-eic-validation` with
-`sapBrowserMode` on do this in `sap-browser-teardown` after the approval.
+cluster, not its ELM entries. With `sapBrowserMode` on, ROKS does this in
+`sap-browser-teardown` after approval, and `hcp-ossm3-single-eic-validation` does
+it in the same `sap-browser-session` pod.
 Approving starts the teardown.
 
 ## Multi-EIC restricted resources
@@ -375,7 +376,7 @@ prepare-restricted-resources-prefix (archiveExisting: "true")
 | Pipeline | S3 folders | Notes |
 |---|---|---|
 | `roks-ossm3-single-eic-validation` | `restricted-resources/<clusterName>/elm/`, `edge-icell/` | archives earlier zips at start and EIC zips after Round 1; `watch-eic-upgrade-resources` handles Round 2 upgrades |
-| `hcp-ossm3-single-eic-validation` | `restricted-resources/<hostedClusterName>/elm/`, `edge-icell/` | EIC wait after PostgreSQL/Redis; the optional `sap-browser-deploy` uploads both zips; Round 2 upgrades watched in parallel |
+| `hcp-ossm3-single-eic-validation` | `restricted-resources/<hostedClusterName>/elm/`, `edge-icell/` | EIC wait after PostgreSQL/Redis; one optional `sap-browser-session` covers deploy, upgrade, and teardown; Round 2 upgrades watched in parallel |
 | `hcp-ossm3-multi-eic-validation` | `restricted-resources/<hostedClusterName>/elm/`, `edge-icell-N/` | see the topology A notes above |
 | `hcp-ossm3-multi-edge-node-validation` | `restricted-resources/<hostedClusterName>/elm-N/`, `edge-icell-N/` | see the topology B notes above |
 | `hcp-ossm3-mixed-edge-node-validation` | `restricted-resources/<hostedClusterName>/elm-1/`, `elm-2/`, `edge-icell-1/` through `edge-icell-3/` | Cells 1 and 2 use Edge Node 1. Cell 3 uses Edge Node 2. |
@@ -496,9 +497,10 @@ the build.
 **The task never fails the run.** On any failure (tag check, build, push,
 pull check, missing Secret keys) it logs the reason and "No SAP browser runner
 image: the browser tasks are skipped and the run continues on the manual
-path", leaves the result `image` empty and exits 0, so `sap-browser-deploy`
-and `sap-browser-teardown` are skipped by their `when` and you do the ELM
-steps by hand. The result is non-empty only for a given image, a tag already
+path", leaves the result `image` empty and exits 0, so the optional browser
+tasks (`sap-browser-session` / `wait-sap-browser-deploy` on HCP, or
+`sap-browser-deploy` and `sap-browser-teardown` on ROKS) are skipped by their
+`when` and you do the ELM steps by hand. The result is non-empty only for a given image, a tag already
 in the registry, or a pushed image that passed the pull check.
 
 **Build method:** a buildah step (`registry.redhat.io/rhel9/buildah`, chroot
