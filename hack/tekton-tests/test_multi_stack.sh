@@ -240,11 +240,18 @@ for TASK in "${MESH_TASK}" "${PREP_TASK}"; do
   echo "✅ PASS: first_pass_elm_only (${T})"
 
   new_case "validation_none_found_fails (${T})"
-  { base_rules "edge-icell-1 A"; mesh_rules; prep_rules; } > "${FAKE_OC_RULES}"
+  { base_rules ""; mesh_rules; prep_rules; } > "${FAKE_OC_RULES}"
   run_on "${TASK}"
   expect_fail_with "No edgelm-<N> namespace"
   assert_not_called "^(apply|label|annotate) "
   echo "✅ PASS: validation_none_found_fails (${T})"
+
+  new_case "validation_no_edgelm_fails (${T})"
+  { base_rules "edge-icell-1 A"; mesh_rules; prep_rules; } > "${FAKE_OC_RULES}"
+  run_on "${TASK}"
+  expect_fail_with "No edgelm-<N> namespace"
+  assert_not_called "^(apply|label|annotate) "
+  echo "✅ PASS: validation_no_edgelm_fails (${T})"
 done
 
 # ---------------------------------------------------------------------------
