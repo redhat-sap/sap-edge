@@ -9,11 +9,13 @@ metadata:
   name: ossm3-configure-multi-stack-mesh
 spec:
   description: >-
-    Topology B (several SAP Edge Nodes on one hosted cluster, KBA 7149262
+    Dedicated meshes (several SAP Edge Nodes on one hosted cluster, KBA 7149262
     "Multiple Edge Nodes with Dedicated Meshes"): deploy one dedicated
     OSSM 3.x control plane per Edge Node stack. Stacks are discovered from the
     SAP namespaces created by the restricted-resources bundles
-    (edgelm.sap.com/product=edgelm, names <role>-N). Creates the shared Istio
+    (edgelm.sap.com/product=edgelm). Each edgelm-N defines a stack; namespaces
+    with the same edgelm.sap.com/edge-node-id join it, including multiple EIC
+    cells on one stack. Creates the shared Istio
     CNI once, then per stack N the namespace istio-system-sap-edge-N and the
     Istio sap-mesh-istio-N selecting istio-discovery=sap-edge-mesh-N, plus the
     corporate proxy ServiceEntry in edgelm-N when a proxy is configured. Fails
@@ -79,7 +81,7 @@ spec:
         fi
 
         echo "=========================================="
-        echo "OSSM3 Configure Multi-Stack SAP Service Meshes (topology B)"
+        echo "OSSM3 Configure Multi-Stack SAP Service Meshes"
         echo "=========================================="
         echo "Hosted Cluster: ${CLUSTER_NAME}"
         echo "Cluster Namespace: ${CLUSTER_NS}"
@@ -137,28 +139,46 @@ spec:
         echo "✅ Successfully connected to hosted cluster"
 
         # --- Discover Edge Node stacks (keep identical in ossm3-configure-multi-stack-mesh and ossm3-prepare-namespaces-multi-stack) ---
-        # Stack N = the SAP namespaces (edgelm.sap.com/product=edgelm) named <role>-N.
-        # Fails on a name without -N, a stack without edgelm-N, a namespace without or a
-        # stack with more than one edgelm.sap.com/edge-node-id, or two stacks sharing one.
+        # edgelm-N defines stack N. Other SAP namespaces join by edge-node-id.
         echo ""
         echo "🔍 Discovering Edge Node stacks (edgelm.sap.com/product=edgelm)..."
         SAP_NS=$(oc get namespace -l edgelm.sap.com/product=edgelm -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.metadata.labels.edgelm\.sap\.com/edge-node-id}{"\n"}{end}' | sort -V)
-        STACKS=$(awk 'function err(m) { print "❌ " m > "/dev/stderr"; bad = 1 }
+        NS_STACKS=$(awk '
+          function err(message) {
+            print "❌ " message > "/dev/stderr"
+            bad = 1
+          }
           NF == 0 { next }
-          { n = $1; if (!sub(/.*-/, "", n) || n !~ /^[0-9]+$/) { err("SAP namespace " $1 " has no -<N> stack suffix"); next } }
-          $2 == "" { err("SAP namespace " $1 " has no edgelm.sap.com/edge-node-id label"); next }
-          !(n in id) { id[n] = $2; first[n] = $1 }
-          id[n] != $2 { err("Stack " n ": " $1 " has edgelm.sap.com/edge-node-id " $2 ", " first[n] " has " id[n]) }
-          $1 == "edgelm-" n { elm[n] = 1 }
-          END { for (n in id) { if (!(n in elm)) err("Stack " n " has no edgelm-" n " namespace")
-                  for (m in id) if (m < n && id[m] == id[n]) err("Stacks " m " and " n " share edgelm.sap.com/edge-node-id " id[n] " (one Edge Node is topology A)") }
-                if (bad) exit 1
-                for (n in id) print n }' <<< "${SAP_NS}" | sort -n | xargs) || exit 1
-        if [[ -z "${STACKS}" ]]; then
-          echo "❌ No namespaces labeled edgelm.sap.com/product=edgelm found (created by the restricted-resources bundles)"
-          exit 1
-        fi
-        awk '{ print "   " $0 }' <<< "${SAP_NS}"
+          $1 !~ /-[0-9]+$/ { err("SAP namespace " $1 " has no trailing -<digits> suffix"); next }
+          NF < 2 { err("SAP namespace " $1 " has no edgelm.sap.com/edge-node-id label"); next }
+          {
+            names[++count] = $1
+            ids[count] = $2
+          }
+          /^edgelm-[0-9]+ / {
+            if ($2 in elm) {
+              err(elm[$2] " and " $1 " share edgelm.sap.com/edge-node-id " $2)
+            } else {
+              elm[$2] = $1
+            }
+          }
+          END {
+            if (!length(elm)) err("No edgelm-<N> namespace with an edge-node-id found")
+            for (i = 1; i <= count; i++) {
+              id = ids[i]
+              if (!(id in elm)) {
+                err("SAP namespace " names[i] " has edgelm.sap.com/edge-node-id " id " with no matching edgelm-<N> namespace")
+              }
+            }
+            if (bad) exit 1
+            for (i = 1; i <= count; i++) {
+              id = ids[i]
+              print names[i], id, substr(elm[id], length("edgelm-") + 1)
+            }
+          }' <<< "${SAP_NS}") || exit 1
+        STACKS=$(awk '!seen[$3]++ { print $3 }' <<< "${NS_STACKS}" | sort -n | paste -sd ' ' -)
+        echo "   Namespace Edge-Node-ID Stack"
+        awk '{ print "   " $0 }' <<< "${NS_STACKS}"
         echo "✅ Stacks: ${STACKS}"
         printf '%s' "${STACKS}" > "$(results.stacks.path)"
         # --- End of stack discovery ---

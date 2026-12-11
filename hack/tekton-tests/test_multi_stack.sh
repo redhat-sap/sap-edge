@@ -200,28 +200,28 @@ for TASK in "${MESH_TASK}" "${PREP_TASK}"; do
   new_case "validation_unsuffixed_fails (${T})"
   { base_rules "${TWO_STACKS}"$'\n'"edge-icell A"; mesh_rules; prep_rules; } > "${FAKE_OC_RULES}"
   run_on "${TASK}"
-  expect_fail_with "SAP namespace edge-icell has no -<N> stack suffix"
+  expect_fail_with "SAP namespace edge-icell has no trailing -<digits> suffix"
   assert_not_called "^(apply|label|annotate) "
   echo "✅ PASS: validation_unsuffixed_fails (${T})"
 
   new_case "validation_missing_elm_fails (${T})"
   { base_rules "$(grep -v '^edgelm-2 ' <<< "${TWO_STACKS}")"; mesh_rules; prep_rules; } > "${FAKE_OC_RULES}"
   run_on "${TASK}"
-  expect_fail_with "Stack 2 has no edgelm-2 namespace"
+  expect_fail_with "with no matching edgelm-<N> namespace"
   assert_not_called "^(apply|label|annotate) "
   echo "✅ PASS: validation_missing_elm_fails (${T})"
 
-  new_case "validation_mixed_node_ids_fails (${T})"
+  new_case "validation_unknown_node_id_fails (${T})"
   { base_rules "${TWO_STACKS/istio-gateways-2 B/istio-gateways-2 C}"; mesh_rules; prep_rules; } > "${FAKE_OC_RULES}"
   run_on "${TASK}"
-  expect_fail_with "Stack 2: istio-gateways-2 has edgelm.sap.com/edge-node-id C"
+  expect_fail_with "SAP namespace istio-gateways-2 has edgelm.sap.com/edge-node-id C with no matching edgelm-<N> namespace"
   assert_not_called "^(apply|label|annotate) "
-  echo "✅ PASS: validation_mixed_node_ids_fails (${T})"
+  echo "✅ PASS: validation_unknown_node_id_fails (${T})"
 
   new_case "validation_shared_node_id_fails (${T})"
   { base_rules "${TWO_STACKS// B/ A}"; mesh_rules; prep_rules; } > "${FAKE_OC_RULES}"
   run_on "${TASK}"
-  expect_fail_with "Stacks 1 and 2 share edgelm.sap.com/edge-node-id A"
+  expect_fail_with "edgelm-1 and edgelm-2 share edgelm.sap.com/edge-node-id A"
   assert_not_called "^(apply|label|annotate) "
   echo "✅ PASS: validation_shared_node_id_fails (${T})"
 
@@ -232,10 +232,17 @@ for TASK in "${MESH_TASK}" "${PREP_TASK}"; do
   assert_not_called "^(apply|label|annotate) "
   echo "✅ PASS: validation_missing_node_id_fails (${T})"
 
-  new_case "validation_none_found_fails (${T})"
-  { base_rules ""; mesh_rules; prep_rules; } > "${FAKE_OC_RULES}"
+  new_case "first_pass_elm_only (${T})"
+  { base_rules $'edgelm-1 A\nedgelm-2 B'; mesh_rules; prep_rules; } > "${FAKE_OC_RULES}"
   run_on "${TASK}"
-  expect_fail_with "No namespaces labeled edgelm.sap.com/product=edgelm found"
+  assert_rc 0
+  assert_stacks_result
+  echo "✅ PASS: first_pass_elm_only (${T})"
+
+  new_case "validation_none_found_fails (${T})"
+  { base_rules "edge-icell-1 A"; mesh_rules; prep_rules; } > "${FAKE_OC_RULES}"
+  run_on "${TASK}"
+  expect_fail_with "No edgelm-<N> namespace"
   assert_not_called "^(apply|label|annotate) "
   echo "✅ PASS: validation_none_found_fails (${T})"
 done
@@ -286,6 +293,24 @@ assert_not_called "annotate namespace (edge-icell-secrets|istio-gateways)-"
 assert_called "get namespaces -l edgelm.sap.com/product=edgelm -L edgelm.sap.com/edge-node-id,istio-discovery,istio.io/rev,istio-injection"
 assert_stacks_result
 echo "✅ PASS: prepare_labels_per_stack"
+
+# ---------------------------------------------------------------------------
+new_case prepare_groups_cells_by_edge_node_id
+MIXED_STACKS=$'edgelm-1 A\nedgelm-2 B\nedge-icell-1 A\nedge-icell-2 A\nedge-icell-secrets-2 A\nistio-gateways-2 A\nedge-icell-3 B'
+{ base_rules "${MIXED_STACKS}"; prep_rules; } > "${FAKE_OC_RULES}"
+run_on "${PREP_TASK}"
+assert_rc 0
+assert_stacks_result
+for NS in edge-icell-1 edge-icell-2 istio-gateways-2; do
+  assert_called "label namespace ${NS} istio-discovery=sap-edge-mesh-1 --overwrite"
+  assert_called "label namespace ${NS} istio.io/rev=sap-mesh-istio-1 --overwrite"
+done
+assert_called "label namespace edge-icell-3 istio-discovery=sap-edge-mesh-2 --overwrite"
+assert_called "label namespace edge-icell-3 istio.io/rev=sap-mesh-istio-2-v1-24 --overwrite"
+assert_called "label namespace edge-icell-secrets-2 istio-discovery=sap-edge-mesh-1 --overwrite"
+assert_not_called "label namespace edge-icell-secrets-2 istio.io/rev"
+assert_called "annotate namespace edge-icell-2 openshift.io/sa.scc.uid-range=10000/100 --overwrite"
+echo "✅ PASS: prepare_groups_cells_by_edge_node_id"
 
 # ---------------------------------------------------------------------------
 new_case rerun_is_idempotent
