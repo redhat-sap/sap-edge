@@ -11,10 +11,10 @@ echo "============================================"
 echo "Test: multi-EIC pipeline wiring"
 echo "============================================"
 
-# Topology A (per-cell) and B (multi-stack) pipeline invariants that the
-# generic checker does not cover.
+# Multi-EIC pipeline invariants that the generic checker does not cover.
 python3 -I - ../../.tekton/pipelines/hcp-ossm3-multi-eic-validation-pipeline.yaml \
-  ../../.tekton/pipelines/hcp-ossm3-multi-edge-node-validation-pipeline.yaml <<'PY'
+  ../../.tekton/pipelines/hcp-ossm3-multi-edge-node-validation-pipeline.yaml \
+  ../../.tekton/pipelines/hcp-ossm3-mixed-edge-node-validation-pipeline.yaml <<'PY'
 import sys
 import yaml
 
@@ -71,6 +71,34 @@ for label, path in (("A", sys.argv[1]), ("B", sys.argv[2])):
         for n in ("1", "2"):
             check(task_param(tasks[f"cell{n}-get-all-accesses"], "elmKubeconfigFile") == f"edgelm-{n}-kubeconfig",
                   f"B: cell{n}-get-all-accesses must store edgelm-{n}-kubeconfig")
+
+_, mixed = load(sys.argv[3])
+cell_tasks = [
+    {name.split("-", 1)[1] for name in mixed if name.startswith(f"cell{cell}-")}
+    for cell in (1, 2, 3)
+]
+check(cell_tasks[0] == cell_tasks[1] == cell_tasks[2], "Mixed: all cells must have the same task set")
+for cell, stack in ((1, 1), (2, 1), (3, 2)):
+    prefix = f"cell{cell}-"
+    access = mixed[prefix + "get-all-accesses"]
+    check(task_param(access, "elmKubeconfigFile") == f"edgelm-{stack}-kubeconfig",
+          f"Mixed: {prefix}get-all-accesses must use stack {stack}'s kubeconfig")
+    for step in ("get-all-accesses", "deploy-redis", "deploy-valkey"):
+        check(task_param(mixed[prefix + step], "instance") == f"eic-{cell}",
+              f"Mixed: {prefix}{step} must use instance eic-{cell}")
+    if cell > 1:
+        check(f"cell{cell - 1}-deploy-redis" in mixed[prefix + "deploy-redis"]["runAfter"],
+              f"Mixed: {prefix}deploy-redis must wait for the preceding Redis deployment")
+    check(all(not dep.endswith("-deploy-valkey") for dep in mixed[prefix + "deploy-valkey"]["runAfter"]),
+          f"Mixed: {prefix}deploy-valkey must stay parallel")
+
+for gate in ("wait-eic-zip", "approval-second-test-round", "watch-eic-upgrade-resources",
+             "approval-route-test-round", "update-jira-test-results"):
+    deps = mixed[gate]["runAfter"]
+    for dep in deps:
+        if dep.startswith("cell1-"):
+            check(dep.replace("cell1-", "cell2-", 1) in deps and dep.replace("cell1-", "cell3-", 1) in deps,
+                  f"Mixed: {gate} must wait for each cell's counterpart to {dep}")
 
 if failures:
     for f in failures:
