@@ -1,0 +1,2470 @@
+# SPDX-FileCopyrightText: 2026 SAP edge team
+# SPDX-FileContributor: Manjun Jiao (@mjiao)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: hcp-ossm3-mixed-edge-node-validation-pipeline
+  annotations:
+    description: >-
+      Validates three EICs across two SAP Edge Nodes on one HCP KubeVirt hosted cluster.
+      The pipeline applies the ELM and EIC bundles in two passes and runs three rounds of endpoint tests for each cell.
+      Minimum releases (KBA 7149262): ELM 1.64, EIC 8.48.
+      Edge Node 1 uses ELM namespace edgelm-1 and kubeconfig Secret edgelm-kubeconfig-generated-<cluster>-1.
+        Mesh istio-system-sap-edge-1/sap-mesh-istio-1 (istio-discovery=sap-edge-mesh-1).
+        EIC 1 (edge-icell-1) uses host eic-1.<ingress domain> and gateway namespace istio-gateways-1.
+          Datastore namespace sap-eic-external-redis-eic-1, sap-eic-external-valkey-eic-1,
+          or sap-eic-external-valkey-cluster-eic-1 according to datastoreType.
+          ConfigMaps cluster-info-hcp-<cluster>-1 and route-info-hcp-<cluster>-1.
+        EIC 2 (edge-icell-2) uses host eic-2.<ingress domain> and gateway namespace istio-gateways-2.
+          Datastore namespace sap-eic-external-redis-eic-2, sap-eic-external-valkey-eic-2,
+          or sap-eic-external-valkey-cluster-eic-2 according to datastoreType.
+          ConfigMaps cluster-info-hcp-<cluster>-2 and route-info-hcp-<cluster>-2.
+      Edge Node 2 uses ELM namespace edgelm-2 and kubeconfig Secret edgelm-kubeconfig-generated-<cluster>-2.
+        Mesh istio-system-sap-edge-2/sap-mesh-istio-2 (istio-discovery=sap-edge-mesh-2).
+        EIC 3 (edge-icell-3) uses host eic-3.<ingress domain> and gateway namespace istio-gateways-3.
+          Datastore namespace sap-eic-external-redis-eic-3, sap-eic-external-valkey-eic-3,
+          or sap-eic-external-valkey-cluster-eic-3 according to datastoreType.
+          ConfigMaps cluster-info-hcp-<cluster>-3 and route-info-hcp-<cluster>-3.
+spec:
+  params:
+    # --- Git parameters ---
+    - name: repoUrl
+      type: string
+      description: "Git repository URL"
+    - name: revision
+      type: string
+      description: "Git revision (branch/tag/commit)"
+      default: "main"
+    - name: pullRequestNumber
+      type: string
+      description: "Pull request number"
+      default: ""
+
+    # --- HCP cluster parameters ---
+    - name: hostedClusterName
+      type: string
+      description: "Name of the hosted cluster"
+    - name: hostedClusterNamespace
+      type: string
+      description: "Namespace for HostedCluster resources"
+      default: "clusters"
+    - name: releaseImage
+      type: string
+      description: "OCP release image for the hosted cluster"
+      default: "quay.io/openshift-release-dev/ocp-release:4.15.0-x86_64"
+    - name: nodePoolReplicas
+      type: string
+      description: "Number of worker nodes"
+      default: "3"
+    - name: nodePoolCpuCores
+      type: string
+      description: "vCPU cores per worker node"
+      default: "16"
+    - name: nodePoolMemoryGB
+      type: string
+      description: "RAM in GB per worker node"
+      default: "32"
+    - name: rootDiskSizeGB
+      type: string
+      description: "Root disk size in GB per worker node"
+      default: "120"
+    - name: pullSecretName
+      type: string
+      description: "Name of the Kubernetes Secret containing Red Hat pull secret"
+      default: "redhat-pull-secret"
+    - name: etcdStorageClass
+      type: string
+      description: "Storage class for etcd PVCs (leave empty for default)"
+      default: ""
+    - name: hubClusterName
+      type: string
+      description: "Name of the hub cluster (used to derive kubeconfig secret name: {hubClusterName}-kubeconfig)"
+    - name: nfsPersistenceSize
+      type: string
+      description: "NFS server provisioner PVC pool size"
+      default: "60Gi"
+
+    # --- OSSM3 parameters ---
+    - name: ossm3Channel
+      type: string
+      description: "OLM subscription channel for the OSSM3 operator"
+      default: "stable-3.2"
+    - name: obcName
+      type: string
+      description: "Name of the ObjectBucketClaim (OBC) for downloading restricted-access RBAC resources from S3"
+      default: "sap-eic-restricted-cluster-config-resources"
+    - name: s3Prefix
+      type: string
+      description: "S3 key prefix of this deployment's restricted-resources bundles (e.g. restricted-resources/<hostedClusterName>/)"
+      default: "restricted-resources/"
+    - name: elmZipFolders
+      type: string
+      description: "Space-separated ELM zip folders under s3Prefix (elm-1/ for Edge Node 1 and elm-2/ for Edge Node 2). The pipeline creates them, waits until each holds a zip (wait-elm-zip) and applies only them in the first pass (apply-elm-resources)."
+      default: "elm-1 elm-2"
+    - name: eicZipFolders
+      type: string
+      description: "Space-separated EIC zip folders under s3Prefix (edge-icell-1/ and edge-icell-2/ for Edge Node 1; edge-icell-3/ for Edge Node 2). The pipeline creates them, waits until each holds a zip (wait-eic-zip) and applies only them in the second pass (apply-eic-resources)."
+      default: "edge-icell-1 edge-icell-2 edge-icell-3"
+    # --- Corporate proxy parameters ---
+    # Proxy config is read from a Secret named {hubClusterName}-proxy-config
+    # containing keys: PROXY_HOST, PROXY_PORT, PROXY_IP
+
+    # --- EIC services parameters ---
+    - name: postgresVersion
+      type: string
+      description: "PostgreSQL version (v15/v16/v17)"
+      default: "v15"
+    - name: postgresHA
+      type: string
+      description: "Deploy PostgreSQL in HA mode (3 replicas with anti-affinity)"
+      default: "true"
+    - name: datastoreType
+      type: string
+      description: "Datastore type: redis, valkey-standalone, or valkey-cluster"
+      default: "redis"
+    - name: redisClusterType
+      type: string
+      description: "Redis cluster type (standard/ha) - only used when datastoreType=redis"
+      default: "standard"
+
+    # --- Endpoint test parameters ---
+    - name: eicAuthSecretName
+      type: string
+      description: "EIC authentication secret name for endpoint tests"
+    - name: publicDNS
+      type: string
+      description: "Use public DNS for endpoint tests"
+      default: "false"
+    - name: testHttpbinipfilter
+      type: string
+      description: "Run httpbinipfilter endpoint tests (set false to skip)"
+      default: "true"
+    - name: testSlvredis
+      type: string
+      description: "Run slvredis endpoint and rate-limit tests (set false to skip)"
+      default: "true"
+
+    # --- Jira parameters ---
+    - name: jiraSecretName
+      type: string
+      description: "Name of the Kubernetes Secret containing Jira credentials"
+      default: ""
+    - name: jiraIssueKey
+      type: string
+      description: "Jira issue key to update with deployment results"
+      default: ""
+
+    # --- Pipeline control ---
+    - name: skipTeardown
+      type: string
+      description: "Skip the teardown step at the end"
+      default: "false"
+  workspaces:
+    - name: source
+
+  tasks:
+    # =============================================
+    # Phase 1: Create HCP KubeVirt Cluster
+    # =============================================
+
+    # Step 0: Pre-flight validation (runs in parallel with fetch-repository)
+    - name: preflight-check
+      taskRef: { name: ossm3-preflight-check }
+      params:
+        - name: obcName
+          value: $(params.obcName)
+        - name: pullSecretName
+          value: $(params.pullSecretName)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+
+    # Step 0.1: Create the per-component S3 folders (elm-N/ per Edge Node and
+    #           edge-icell-N/ per cell) under s3Prefix and render upload instructions. Runs
+    #           in parallel with cluster creation so the upload overlaps the
+    #           cluster build. Earlier zips are archived into archive/ before
+    #           creating the folder markers (each run needs fresh uploads).
+    - name: prepare-restricted-resources-prefix
+      runAfter: [preflight-check]
+      taskRef: { name: ossm3-prepare-restricted-resources-prefix }
+      params:
+        - name: obcName
+          value: $(params.obcName)
+        - name: s3Prefix
+          value: $(params.s3Prefix)
+        - name: components
+          value: "$(params.elmZipFolders) $(params.eicZipFolders)"
+        - name: archiveExisting
+          value: "true"
+
+    # Step 0.2: Wait for the ELM zip of each Edge Node (first pass; the EIC zips
+    #           can only be downloaded after the Edge Nodes are registered with
+    #           the kubeconfigs of Step 8, see wait-eic-zip). The log shows the
+    #           upload plan of prepare-restricted-resources-prefix.
+    - name: wait-elm-zip
+      runAfter: [prepare-restricted-resources-prefix]
+      taskRef: { name: ossm3-wait-for-restricted-resources }
+      params:
+        - name: obcName
+          value: $(params.obcName)
+        - name: s3Prefix
+          value: $(params.s3Prefix)
+        - name: components
+          value: $(params.elmZipFolders)
+        - name: instructions
+          value: |
+            In Edge Lifecycle Management (ELM), add both Edge Nodes with restricted access.
+            Name their namespaces edgelm-1 and edgelm-2 and upload the ELM bundles as downloaded
+            to elm-1/ and elm-2/ respectively. Minimum releases (KBA 7149262): ELM 1.64, EIC 8.48.
+            The pipeline applies both ELM bundles and generates the two kubeconfigs before the EIC upload step.
+
+            Edge Node 1 uses ELM namespace edgelm-1 and kubeconfig Secret edgelm-kubeconfig-generated-$(params.hostedClusterName)-1.
+              Mesh istio-system-sap-edge-1/sap-mesh-istio-1 (istio-discovery=sap-edge-mesh-1).
+              EIC 1 (edge-icell-1) uses host eic-1.<ingress domain> and gateway namespace istio-gateways-1.
+                Datastore namespace sap-eic-external-redis-eic-1, sap-eic-external-valkey-eic-1,
+                or sap-eic-external-valkey-cluster-eic-1 according to datastoreType.
+                ConfigMaps cluster-info-hcp-$(params.hostedClusterName)-1 and route-info-hcp-$(params.hostedClusterName)-1.
+              EIC 2 (edge-icell-2) uses host eic-2.<ingress domain> and gateway namespace istio-gateways-2.
+                Datastore namespace sap-eic-external-redis-eic-2, sap-eic-external-valkey-eic-2,
+                or sap-eic-external-valkey-cluster-eic-2 according to datastoreType.
+                ConfigMaps cluster-info-hcp-$(params.hostedClusterName)-2 and route-info-hcp-$(params.hostedClusterName)-2.
+            Edge Node 2 uses ELM namespace edgelm-2 and kubeconfig Secret edgelm-kubeconfig-generated-$(params.hostedClusterName)-2.
+              Mesh istio-system-sap-edge-2/sap-mesh-istio-2 (istio-discovery=sap-edge-mesh-2).
+              EIC 3 (edge-icell-3) uses host eic-3.<ingress domain> and gateway namespace istio-gateways-3.
+                Datastore namespace sap-eic-external-redis-eic-3, sap-eic-external-valkey-eic-3,
+                or sap-eic-external-valkey-cluster-eic-3 according to datastoreType.
+                ConfigMaps cluster-info-hcp-$(params.hostedClusterName)-3 and route-info-hcp-$(params.hostedClusterName)-3.
+
+            $(tasks.prepare-restricted-resources-prefix.results.uploadPlan)
+
+    # Step 1: Clone repository
+    - name: fetch-repository
+      taskRef: { name: git-clone }
+      params:
+        - name: url
+          value: $(params.repoUrl)
+        - name: revision
+          value: $(params.revision)
+      workspaces:
+        - name: output
+          workspace: source
+
+    # Step 2: Create HostedCluster and NodePool
+    - name: create-hosted-cluster
+      runAfter: [fetch-repository, preflight-check]
+      taskRef: { name: hcp-create-hosted-cluster }
+      params:
+        - name: hostedClusterName
+          value: $(params.hostedClusterName)
+        - name: hostedClusterNamespace
+          value: $(params.hostedClusterNamespace)
+        - name: releaseImage
+          value: $(params.releaseImage)
+        - name: nodePoolReplicas
+          value: $(params.nodePoolReplicas)
+        - name: nodePoolCpuCores
+          value: $(params.nodePoolCpuCores)
+        - name: nodePoolMemoryGB
+          value: $(params.nodePoolMemoryGB)
+        - name: rootDiskSizeGB
+          value: $(params.rootDiskSizeGB)
+        - name: pullSecretName
+          value: $(params.pullSecretName)
+        - name: etcdStorageClass
+          value: $(params.etcdStorageClass)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+      workspaces:
+        - name: source
+          workspace: source
+
+    # Step 3: Wait for cluster to be ready
+    - name: wait-cluster-ready
+      runAfter: [create-hosted-cluster]
+      taskRef: { name: hcp-wait-cluster-ready }
+      params:
+        - name: hostedClusterName
+          value: $(params.hostedClusterName)
+        - name: hostedClusterNamespace
+          value: $(params.hostedClusterNamespace)
+        - name: timeoutMinutes
+          value: "90"
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+      workspaces:
+        - name: source
+          workspace: source
+
+    # Step 3.5: Create NFS StorageClass (nfs-rwx) on the hosted cluster
+    - name: create-nfs-storageclass
+      runAfter: [wait-cluster-ready]
+      taskRef: { name: hcp-create-nfs-storageclass }
+      params:
+        - name: hostedClusterName
+          value: $(params.hostedClusterName)
+        - name: hostedClusterNamespace
+          value: $(params.hostedClusterNamespace)
+        - name: nfsPersistenceSize
+          value: $(params.nfsPersistenceSize)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+      workspaces:
+        - name: source
+          workspace: source
+
+    # =============================================
+    # Phase 2: OSSM3 Multi-Stack Mesh Setup (one control plane per Edge Node)
+    # =============================================
+
+    # Step 4: Verify Service Mesh 3.x operators on hosted cluster
+    - name: verify-operators
+      runAfter: [create-nfs-storageclass]
+      taskRef: { name: ossm3-verify-operators }
+      params:
+        - name: hostedClusterName
+          value: $(params.hostedClusterName)
+        - name: hostedClusterNamespace
+          value: $(params.hostedClusterNamespace)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: ossm3Channel
+          value: $(params.ossm3Channel)
+      workspaces:
+        - name: source
+          workspace: source
+
+    # Step 5: Download and apply the ELM restricted-access resources of both Edge
+    #         Nodes (first pass): creates edgelm-N and applies CRDs, ClusterRoles,
+    #         RoleBindings, etc. The EIC bundles follow in apply-eic-resources.
+    - name: apply-elm-resources
+      runAfter: [verify-operators, wait-elm-zip]
+      taskRef: { name: ossm3-download-and-apply-rbac }
+      params:
+        - name: hostedClusterName
+          value: $(params.hostedClusterName)
+        - name: hostedClusterNamespace
+          value: $(params.hostedClusterNamespace)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: obcName
+          value: $(params.obcName)
+        - name: s3Prefix
+          value: $(params.s3Prefix)
+        - name: requiredComponents
+          value: $(params.elmZipFolders)
+      workspaces:
+        - name: source
+          workspace: source
+
+    # Step 6: Configure one dedicated SAP Service Mesh per Edge Node stack
+    #         Discovers stacks from edgelm-N and groups SAP namespaces by
+    #         edgelm.sap.com/edge-node-id. On this first pass only the ELM
+    #         namespaces exist. Checks that
+    #         no existing Istio already selects a planned discovery value, creates
+    #         IstioCNI once and, per stack N, istio-system-sap-edge-N with Istio
+    #         sap-mesh-istio-N (discoverySelectors istio-discovery=sap-edge-mesh-N)
+    #         and the proxy ServiceEntry in edgelm-N, then waits until each is Ready.
+    #         Mesh before namespace labels (reverse of the multi-EIC pipeline):
+    #         the injection revision is read from the running control plane.
+    - name: configure-multi-stack-mesh
+      runAfter: [apply-elm-resources]
+      taskRef: { name: ossm3-configure-multi-stack-mesh }
+      params:
+        - name: hostedClusterName
+          value: $(params.hostedClusterName)
+        - name: hostedClusterNamespace
+          value: $(params.hostedClusterNamespace)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: proxySecretName
+          value: $(params.hubClusterName)-proxy-config
+      workspaces:
+        - name: source
+          workspace: source
+
+    # Step 7: Assign each stack's SAP namespaces to its own mesh, with SCC annotations
+    #         Per stack N: istio-discovery=sap-edge-mesh-N on every namespace (secrets
+    #         included), istio.io/rev=<active revision of mesh N> on workload
+    #         namespaces (never on secrets), istio-injection removed, SCC per role.
+    #         Prints the KBA 7149262 verification view (edge-node-id, discovery, rev).
+    #         First pass: edgelm-N only, before ELM starts its pods; the EIC
+    #         namespaces follow in prepare-namespaces-multi-stack-eic.
+    - name: prepare-namespaces-multi-stack
+      runAfter: [configure-multi-stack-mesh]
+      taskRef: { name: ossm3-prepare-namespaces-multi-stack }
+      params:
+        - name: hostedClusterName
+          value: $(params.hostedClusterName)
+        - name: hostedClusterNamespace
+          value: $(params.hostedClusterNamespace)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+      workspaces:
+        - name: source
+          workspace: source
+
+    # Step 8: Generate one SA-based restricted kubeconfig per Edge Node for ELM
+    #         registration (parallel; SA taken from the bundle's RBAC in edgelm-N,
+    #         Secret edgelm-kubeconfig-generated-<cluster>-N, workspace file
+    #         edgelm-N-kubeconfig)
+    # --- Stack 1 (Edge Node 1, edgelm-1) ---
+    - name: stack1-generate-sa-based-kubeconfig
+      runAfter: [prepare-namespaces-multi-stack]
+      taskRef: { name: ossm3-generate-sa-based-kubeconfig }
+      params:
+        - name: hostedClusterName
+          value: $(params.hostedClusterName)
+        - name: hostedClusterNamespace
+          value: $(params.hostedClusterNamespace)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: elmNamespace
+          value: edgelm-1
+        - name: generatedSecretName
+          value: "edgelm-kubeconfig-generated-$(params.hostedClusterName)-1"
+      workspaces:
+        - name: source
+          workspace: source
+
+    # --- Stack 2 (Edge Node 2, edgelm-2) ---
+    - name: stack2-generate-sa-based-kubeconfig
+      runAfter: [prepare-namespaces-multi-stack]
+      taskRef: { name: ossm3-generate-sa-based-kubeconfig }
+      params:
+        - name: hostedClusterName
+          value: $(params.hostedClusterName)
+        - name: hostedClusterNamespace
+          value: $(params.hostedClusterNamespace)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: elmNamespace
+          value: edgelm-2
+        - name: generatedSecretName
+          value: "edgelm-kubeconfig-generated-$(params.hostedClusterName)-2"
+      workspaces:
+        - name: source
+          workspace: source
+
+    # =============================================
+    # Phase 3: Deploy EIC Services (after both per-stack kubeconfigs)
+    #   Shared PostgreSQL for all cells; one Redis/Valkey per EIC cell
+    #   (instance eic-N -> namespace sap-eic-external-<datastore>-eic-N).
+    #   Cells 1 and 2 run on Edge Node 1. Cell 3 runs on Edge Node 2.
+    #   Ready before wait-eic-zip: deploying EIC in ELM needs these credentials.
+    # =============================================
+
+    # Step 9: Deploy PostgreSQL on hosted cluster (shared by all EIC cells,
+    #         parallel with Redis/Valkey)
+    - name: deploy-postgres
+      runAfter: [stack1-generate-sa-based-kubeconfig, stack2-generate-sa-based-kubeconfig]
+      taskRef: { name: hcp-deploy-postgres }
+      params:
+        - name: hostedClusterName
+          value: $(params.hostedClusterName)
+        - name: hostedClusterNamespace
+          value: $(params.hostedClusterNamespace)
+        - name: postgresVersion
+          value: $(params.postgresVersion)
+        - name: postgresHA
+          value: $(params.postgresHA)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+      workspaces:
+        - name: source
+          workspace: source
+
+    # Step 9a: Deploy Redis per EIC cell (instance eic-N -> sap-eic-external-redis-eic-N;
+    #           parallel with PostgreSQL, when datastoreType=redis)
+    - name: cell1-deploy-redis
+      runAfter: [stack1-generate-sa-based-kubeconfig, stack2-generate-sa-based-kubeconfig]
+      when:
+        - input: "$(params.datastoreType)"
+          operator: in
+          values: ["redis"]
+      taskRef: { name: hcp-deploy-redis }
+      params:
+        - name: hostedClusterName
+          value: $(params.hostedClusterName)
+        - name: hostedClusterNamespace
+          value: $(params.hostedClusterNamespace)
+        - name: redisClusterType
+          value: $(params.redisClusterType)
+        - name: instance
+          value: eic-1
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+      workspaces:
+        - name: source
+          workspace: source
+
+    # cell2-deploy-redis also waits for cell1-deploy-redis: both apply the same
+    # cluster-scoped Redis Enterprise SCC, and concurrent creates can fail
+    # with AlreadyExists. Valkey installs only namespaced objects and stays parallel.
+    - name: cell2-deploy-redis
+      runAfter:
+        - stack1-generate-sa-based-kubeconfig
+        - stack2-generate-sa-based-kubeconfig
+        - cell1-deploy-redis
+      when:
+        - input: "$(params.datastoreType)"
+          operator: in
+          values: ["redis"]
+      taskRef: { name: hcp-deploy-redis }
+      params:
+        - name: hostedClusterName
+          value: $(params.hostedClusterName)
+        - name: hostedClusterNamespace
+          value: $(params.hostedClusterNamespace)
+        - name: redisClusterType
+          value: $(params.redisClusterType)
+        - name: instance
+          value: eic-2
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+      workspaces:
+        - name: source
+          workspace: source
+
+    # Serialize cell 3 for the same cluster-scoped Redis Enterprise SCC.
+    - name: cell3-deploy-redis
+      runAfter:
+        - stack1-generate-sa-based-kubeconfig
+        - stack2-generate-sa-based-kubeconfig
+        - cell2-deploy-redis
+      when:
+        - input: "$(params.datastoreType)"
+          operator: in
+          values: ["redis"]
+      taskRef: { name: hcp-deploy-redis }
+      params:
+        - name: hostedClusterName
+          value: $(params.hostedClusterName)
+        - name: hostedClusterNamespace
+          value: $(params.hostedClusterNamespace)
+        - name: redisClusterType
+          value: $(params.redisClusterType)
+        - name: instance
+          value: eic-3
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+      workspaces:
+        - name: source
+          workspace: source
+
+    # Step 9b: Deploy Valkey per EIC cell (instance eic-N -> sap-eic-external-valkey[-cluster]-eic-N;
+    #           parallel with PostgreSQL, when datastoreType=valkey-*)
+    - name: cell1-deploy-valkey
+      runAfter: [stack1-generate-sa-based-kubeconfig, stack2-generate-sa-based-kubeconfig]
+      when:
+        - input: "$(params.datastoreType)"
+          operator: in
+          values: ["valkey-standalone", "valkey-cluster"]
+      taskRef: { name: hcp-deploy-valkey }
+      params:
+        - name: hostedClusterName
+          value: $(params.hostedClusterName)
+        - name: hostedClusterNamespace
+          value: $(params.hostedClusterNamespace)
+        - name: datastoreType
+          value: $(params.datastoreType)
+        - name: instance
+          value: eic-1
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell2-deploy-valkey
+      runAfter: [stack1-generate-sa-based-kubeconfig, stack2-generate-sa-based-kubeconfig]
+      when:
+        - input: "$(params.datastoreType)"
+          operator: in
+          values: ["valkey-standalone", "valkey-cluster"]
+      taskRef: { name: hcp-deploy-valkey }
+      params:
+        - name: hostedClusterName
+          value: $(params.hostedClusterName)
+        - name: hostedClusterNamespace
+          value: $(params.hostedClusterNamespace)
+        - name: datastoreType
+          value: $(params.datastoreType)
+        - name: instance
+          value: eic-2
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell3-deploy-valkey
+      runAfter: [stack1-generate-sa-based-kubeconfig, stack2-generate-sa-based-kubeconfig]
+      when:
+        - input: "$(params.datastoreType)"
+          operator: in
+          values: ["valkey-standalone", "valkey-cluster"]
+      taskRef: { name: hcp-deploy-valkey }
+      params:
+        - name: hostedClusterName
+          value: $(params.hostedClusterName)
+        - name: hostedClusterNamespace
+          value: $(params.hostedClusterNamespace)
+        - name: datastoreType
+          value: $(params.datastoreType)
+        - name: instance
+          value: eic-3
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+      workspaces:
+        - name: source
+          workspace: source
+
+    # Step 10: Get all credentials per EIC cell and display them
+    #          (shared PostgreSQL + the cell's own Redis/Valkey). Each cell stores
+    #          them in Secret eic-credentials-hcp-<cluster>-eic-N together with
+    #          the restricted kubeconfig of its own Edge Node (edgelm-1 for cells 1 and 2, edgelm-2 for cell 3).
+    - name: cell1-get-all-accesses
+      runAfter: [deploy-postgres, cell1-deploy-redis, cell1-deploy-valkey]
+      taskRef: { name: hcp-get-all-accesses }
+      params:
+        - name: hostedClusterName
+          value: $(params.hostedClusterName)
+        - name: hostedClusterNamespace
+          value: $(params.hostedClusterNamespace)
+        - name: datastoreType
+          value: $(params.datastoreType)
+        - name: instance
+          value: eic-1
+        - name: deploymentNamePrefix
+          value: pr-$(params.pullRequestNumber)
+        - name: elmKubeconfigFile
+          value: edgelm-1-kubeconfig
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell2-get-all-accesses
+      runAfter: [deploy-postgres, cell2-deploy-redis, cell2-deploy-valkey]
+      taskRef: { name: hcp-get-all-accesses }
+      params:
+        - name: hostedClusterName
+          value: $(params.hostedClusterName)
+        - name: hostedClusterNamespace
+          value: $(params.hostedClusterNamespace)
+        - name: datastoreType
+          value: $(params.datastoreType)
+        - name: instance
+          value: eic-2
+        - name: deploymentNamePrefix
+          value: pr-$(params.pullRequestNumber)
+        - name: elmKubeconfigFile
+          value: edgelm-1-kubeconfig
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell3-get-all-accesses
+      runAfter: [deploy-postgres, cell3-deploy-redis, cell3-deploy-valkey]
+      taskRef: { name: hcp-get-all-accesses }
+      params:
+        - name: hostedClusterName
+          value: $(params.hostedClusterName)
+        - name: hostedClusterNamespace
+          value: $(params.hostedClusterNamespace)
+        - name: datastoreType
+          value: $(params.datastoreType)
+        - name: instance
+          value: eic-3
+        - name: deploymentNamePrefix
+          value: pr-$(params.pullRequestNumber)
+        - name: elmKubeconfigFile
+          value: edgelm-2-kubeconfig
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+      workspaces:
+        - name: source
+          workspace: source
+
+    # =============================================
+    # Phase 3b: EIC restricted resources (second pass)
+    #   Register both Edge Nodes with their kubeconfigs and deploy all three EICs in ELM.
+    #   Upload the EIC zips; the pipeline applies them and puts the EIC
+    #   namespaces on their stack's mesh.
+    # =============================================
+
+    # Step 11: Wait for the EIC zip of each cell (log: what to do in ELM
+    #          and the upload plan). After the credentials, which deploying
+    #          EIC in ELM needs.
+    - name: wait-eic-zip
+      runAfter: [cell1-get-all-accesses, cell2-get-all-accesses, cell3-get-all-accesses]
+      taskRef: { name: ossm3-wait-for-restricted-resources }
+      params:
+        - name: obcName
+          value: $(params.obcName)
+        - name: s3Prefix
+          value: $(params.s3Prefix)
+        - name: components
+          value: $(params.eicZipFolders)
+        - name: instructions
+          value: |
+            Both ELM bundles are applied. The meshes, shared PostgreSQL, and per-cell Redis or Valkey are ready.
+            Kubeconfig and credential Secrets are in the pipeline namespace. Minimum releases (KBA 7149262): ELM 1.64, EIC 8.48.
+
+            1. In ELM, register Edge Node 1 with kubeconfig -1 and Edge Node 2 with kubeconfig -2
+               from the Secrets below. Select Restricted Access. For a proxy, select Enable HTTP Proxy
+               and use the $(params.hubClusterName)-proxy-config Secret.
+            2. Deploy EIC 1 and EIC 2 on Edge Node 1 and EIC 3 on Edge Node 2.
+               For each EIC N, name its namespaces edge-icell-N, edge-icell-secrets-N, edge-icell-ela-N,
+               edge-icell-services-N, and istio-gateways-N. Use shared PostgreSQL and the cell's own datastore.
+               See the ELM deploy form in the cellN-get-all-accesses logs and the Secret
+               eic-credentials-hcp-$(params.hostedClusterName)-eic-N.
+            3. Upload the EIC bundles as downloaded to edge-icell-1/, edge-icell-2/, and edge-icell-3/
+               respectively. Confirm the bundles as applied in ELM once approval-elm-eic-iflow-deployed
+               is waiting. The pipeline assigns the EIC namespaces to their meshes before the pods start.
+
+            Edge Node 1 uses ELM namespace edgelm-1 and kubeconfig Secret edgelm-kubeconfig-generated-$(params.hostedClusterName)-1.
+              Mesh istio-system-sap-edge-1/sap-mesh-istio-1 (istio-discovery=sap-edge-mesh-1).
+              EIC 1 (edge-icell-1) uses host eic-1.<ingress domain> and gateway namespace istio-gateways-1.
+                Datastore namespace sap-eic-external-redis-eic-1, sap-eic-external-valkey-eic-1,
+                or sap-eic-external-valkey-cluster-eic-1 according to datastoreType.
+                ConfigMaps cluster-info-hcp-$(params.hostedClusterName)-1 and route-info-hcp-$(params.hostedClusterName)-1.
+              EIC 2 (edge-icell-2) uses host eic-2.<ingress domain> and gateway namespace istio-gateways-2.
+                Datastore namespace sap-eic-external-redis-eic-2, sap-eic-external-valkey-eic-2,
+                or sap-eic-external-valkey-cluster-eic-2 according to datastoreType.
+                ConfigMaps cluster-info-hcp-$(params.hostedClusterName)-2 and route-info-hcp-$(params.hostedClusterName)-2.
+            Edge Node 2 uses ELM namespace edgelm-2 and kubeconfig Secret edgelm-kubeconfig-generated-$(params.hostedClusterName)-2.
+              Mesh istio-system-sap-edge-2/sap-mesh-istio-2 (istio-discovery=sap-edge-mesh-2).
+              EIC 3 (edge-icell-3) uses host eic-3.<ingress domain> and gateway namespace istio-gateways-3.
+                Datastore namespace sap-eic-external-redis-eic-3, sap-eic-external-valkey-eic-3,
+                or sap-eic-external-valkey-cluster-eic-3 according to datastoreType.
+                ConfigMaps cluster-info-hcp-$(params.hostedClusterName)-3 and route-info-hcp-$(params.hostedClusterName)-3.
+
+            $(tasks.prepare-restricted-resources-prefix.results.uploadPlan)
+
+    # Step 11a: Download and apply the EIC restricted-access resources of both
+    #           Edge Nodes (second pass: edge-icell-N, ..., istio-gateways-N)
+    - name: apply-eic-resources
+      runAfter: [wait-eic-zip]
+      taskRef: { name: ossm3-download-and-apply-rbac }
+      params:
+        - name: hostedClusterName
+          value: $(params.hostedClusterName)
+        - name: hostedClusterNamespace
+          value: $(params.hostedClusterNamespace)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: obcName
+          value: $(params.obcName)
+        - name: s3Prefix
+          value: $(params.s3Prefix)
+        - name: requiredComponents
+          value: $(params.eicZipFolders)
+        - name: archiveAfterApply
+          value: "true"
+      workspaces:
+        - name: source
+          workspace: source
+
+    # Step 11b: Assign the new EIC namespaces to their stack's mesh (same task as
+    #           Step 7; re-checks that each stack's namespaces share one
+    #           edgelm.sap.com/edge-node-id, relabels edgelm-N unchanged)
+    - name: prepare-namespaces-multi-stack-eic
+      runAfter: [apply-eic-resources]
+      taskRef: { name: ossm3-prepare-namespaces-multi-stack }
+      params:
+        - name: hostedClusterName
+          value: $(params.hostedClusterName)
+        - name: hostedClusterNamespace
+          value: $(params.hostedClusterNamespace)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+      workspaces:
+        - name: source
+          workspace: source
+
+    # Step 11c: Enable User Workload Monitoring once all SAP namespaces exist
+    #           discoverNamespaces: find the EIC and ELM namespaces of both stacks
+    #           by label (the NetworkPolicies go only into existing namespaces)
+    - name: enable-monitoring
+      runAfter: [prepare-namespaces-multi-stack-eic]
+      taskRef: { name: hcp-enable-monitoring }
+      params:
+        - name: hostedClusterName
+          value: $(params.hostedClusterName)
+        - name: hostedClusterNamespace
+          value: $(params.hostedClusterNamespace)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: discoverNamespaces
+          value: "true"
+      workspaces:
+        - name: source
+          workspace: source
+
+    # =============================================
+    # Phase 4: Manual ELM/EIC Deployment + Tests (per EIC cell)
+    # =============================================
+
+    # Step 12: Manual approval after confirming the EIC resources in ELM and
+    #          deploying iFlows on each EIC cell
+    - name: approval-elm-eic-iflow-deployed
+      runAfter: [prepare-namespaces-multi-stack-eic, enable-monitoring]
+      taskRef:
+        apiVersion: openshift-pipelines.org/v1alpha1
+        kind: ApprovalTask
+      params:
+        - name: approvers
+          value:
+            - mjiao
+            - rbhandar
+            - ksatarin
+            - kubeadmin
+            - kube:admin
+            - system:admin
+        - name: description
+          value: |
+            The ELM and EIC bundles are applied, with the namespaces assigned to each Edge Node's mesh.
+            Credentials for each cell are in the pipeline namespace in eic-credentials-hcp-$(params.hostedClusterName)-eic-N.
+            Minimum releases (KBA 7149262): ELM 1.64, EIC 8.48.
+
+            Edge Node 1 uses ELM namespace edgelm-1 and kubeconfig Secret edgelm-kubeconfig-generated-$(params.hostedClusterName)-1.
+              Mesh istio-system-sap-edge-1/sap-mesh-istio-1 (istio-discovery=sap-edge-mesh-1).
+              EIC 1 (edge-icell-1) uses host eic-1.<ingress domain> and gateway namespace istio-gateways-1.
+                Datastore namespace sap-eic-external-redis-eic-1, sap-eic-external-valkey-eic-1,
+                or sap-eic-external-valkey-cluster-eic-1 according to datastoreType.
+                ConfigMaps cluster-info-hcp-$(params.hostedClusterName)-1 and route-info-hcp-$(params.hostedClusterName)-1.
+              EIC 2 (edge-icell-2) uses host eic-2.<ingress domain> and gateway namespace istio-gateways-2.
+                Datastore namespace sap-eic-external-redis-eic-2, sap-eic-external-valkey-eic-2,
+                or sap-eic-external-valkey-cluster-eic-2 according to datastoreType.
+                ConfigMaps cluster-info-hcp-$(params.hostedClusterName)-2 and route-info-hcp-$(params.hostedClusterName)-2.
+            Edge Node 2 uses ELM namespace edgelm-2 and kubeconfig Secret edgelm-kubeconfig-generated-$(params.hostedClusterName)-2.
+              Mesh istio-system-sap-edge-2/sap-mesh-istio-2 (istio-discovery=sap-edge-mesh-2).
+              EIC 3 (edge-icell-3) uses host eic-3.<ingress domain> and gateway namespace istio-gateways-3.
+                Datastore namespace sap-eic-external-redis-eic-3, sap-eic-external-valkey-eic-3,
+                or sap-eic-external-valkey-cluster-eic-3 according to datastoreType.
+                ConfigMaps cluster-info-hcp-$(params.hostedClusterName)-3 and route-info-hcp-$(params.hostedClusterName)-3.
+
+            1. In ELM, confirm all three EIC bundles as applied and wait for EIC 1, EIC 2, and EIC 3 to deploy.
+            2. Deploy the test iFlows on each EIC.
+            3. After each resource download, clean up the injection label for the affected Edge Node only.
+               Find its ID with oc get namespace edgelm-1 edgelm-2 -L edgelm.sap.com/edge-node-id and run:
+                 oc label namespace -l edgelm.sap.com/edge-node-id=<id> istio-injection-
+
+            Approve once istio-ingressgateway has a LoadBalancer IP in each gateway namespace.
+            APPROVE: Create the per-cell ConfigMaps and run endpoint tests
+            REJECT: Skip the endpoint tests
+        - name: numberOfApprovalsRequired
+          value: '1'
+        - name: timeout
+          value: '336h'
+
+    # Step 13: Verify monitoring (ServiceMonitors and Prometheus targets, all cells)
+    - name: verify-monitoring
+      runAfter: [approval-elm-eic-iflow-deployed]
+      taskRef: { name: hcp-verify-monitoring }
+      params:
+        - name: hostedClusterName
+          value: $(params.hostedClusterName)
+        - name: hostedClusterNamespace
+          value: $(params.hostedClusterNamespace)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: discoverNamespaces
+          value: "true"
+      workspaces:
+        - name: source
+          workspace: source
+
+    # Step 14-16 (per cell): ConfigMap -> EndpointSlice fix -> Route
+    #   14: Validate and create ConfigMap cluster-info-hcp-<cluster>-N (host eic-N.<domain>)
+    #   15: Fix EndpointSlice for Hypershift KubeVirt OCP 4.21 bug on the cell's
+    #       gateway service (service-sync may fail to create EndpointSlices for
+    #       LoadBalancer services, breaking MetalLB routing)
+    #   16: Create OpenShift Route for the cell's EIC (passthrough TLS) and
+    #       ConfigMap route-info-hcp-<cluster>-N
+
+    # --- Cell 1 (Edge Node 1: edge-icell-1, istio-gateways-1) ---
+    - name: cell1-validate-and-create-configmap
+      runAfter: [approval-elm-eic-iflow-deployed]
+      taskRef: { name: hcp-validate-and-create-configmap }
+      params:
+        - name: hostedClusterName
+          value: $(params.hostedClusterName)
+        - name: hostedClusterNamespace
+          value: $(params.hostedClusterNamespace)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: gatewayNamespace
+          value: istio-gateways-1
+        - name: hostPrefix
+          value: eic-1
+        - name: configMapName
+          value: "cluster-info-hcp-$(params.hostedClusterName)-1"
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell1-fix-endpointslice
+      runAfter: [cell1-validate-and-create-configmap, verify-monitoring]
+      taskRef: { name: hcp-fix-endpointslice }
+      params:
+        - name: hostedClusterName
+          value: $(params.hostedClusterName)
+        - name: hostedClusterNamespace
+          value: $(params.hostedClusterNamespace)
+        - name: guestServiceNamespace
+          value: istio-gateways-1
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell1-create-eic-route
+      runAfter: [cell1-fix-endpointslice]
+      taskRef: { name: hcp-create-eic-route }
+      params:
+        - name: hostedClusterName
+          value: $(params.hostedClusterName)
+        - name: hostedClusterNamespace
+          value: $(params.hostedClusterNamespace)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: gatewayNamespace
+          value: istio-gateways-1
+        - name: hostPrefix
+          value: eic-1
+        - name: routeConfigMapName
+          value: "route-info-hcp-$(params.hostedClusterName)-1"
+      workspaces:
+        - name: source
+          workspace: source
+
+    # --- Cell 2 (Edge Node 1: edge-icell-2, istio-gateways-2) ---
+    - name: cell2-validate-and-create-configmap
+      runAfter: [approval-elm-eic-iflow-deployed]
+      taskRef: { name: hcp-validate-and-create-configmap }
+      params:
+        - name: hostedClusterName
+          value: $(params.hostedClusterName)
+        - name: hostedClusterNamespace
+          value: $(params.hostedClusterNamespace)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: gatewayNamespace
+          value: istio-gateways-2
+        - name: hostPrefix
+          value: eic-2
+        - name: configMapName
+          value: "cluster-info-hcp-$(params.hostedClusterName)-2"
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell2-fix-endpointslice
+      runAfter: [cell2-validate-and-create-configmap, verify-monitoring]
+      taskRef: { name: hcp-fix-endpointslice }
+      params:
+        - name: hostedClusterName
+          value: $(params.hostedClusterName)
+        - name: hostedClusterNamespace
+          value: $(params.hostedClusterNamespace)
+        - name: guestServiceNamespace
+          value: istio-gateways-2
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell2-create-eic-route
+      runAfter: [cell2-fix-endpointslice]
+      taskRef: { name: hcp-create-eic-route }
+      params:
+        - name: hostedClusterName
+          value: $(params.hostedClusterName)
+        - name: hostedClusterNamespace
+          value: $(params.hostedClusterNamespace)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: gatewayNamespace
+          value: istio-gateways-2
+        - name: hostPrefix
+          value: eic-2
+        - name: routeConfigMapName
+          value: "route-info-hcp-$(params.hostedClusterName)-2"
+      workspaces:
+        - name: source
+          workspace: source
+
+    # --- Cell 3 (Edge Node 2: edge-icell-3, istio-gateways-3) ---
+    - name: cell3-validate-and-create-configmap
+      runAfter: [approval-elm-eic-iflow-deployed]
+      taskRef: { name: hcp-validate-and-create-configmap }
+      params:
+        - name: hostedClusterName
+          value: $(params.hostedClusterName)
+        - name: hostedClusterNamespace
+          value: $(params.hostedClusterNamespace)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: gatewayNamespace
+          value: istio-gateways-3
+        - name: hostPrefix
+          value: eic-3
+        - name: configMapName
+          value: "cluster-info-hcp-$(params.hostedClusterName)-3"
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell3-fix-endpointslice
+      runAfter: [cell3-validate-and-create-configmap, verify-monitoring]
+      taskRef: { name: hcp-fix-endpointslice }
+      params:
+        - name: hostedClusterName
+          value: $(params.hostedClusterName)
+        - name: hostedClusterNamespace
+          value: $(params.hostedClusterNamespace)
+        - name: guestServiceNamespace
+          value: istio-gateways-3
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell3-create-eic-route
+      runAfter: [cell3-fix-endpointslice]
+      taskRef: { name: hcp-create-eic-route }
+      params:
+        - name: hostedClusterName
+          value: $(params.hostedClusterName)
+        - name: hostedClusterNamespace
+          value: $(params.hostedClusterNamespace)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: gatewayNamespace
+          value: istio-gateways-3
+        - name: hostPrefix
+          value: eic-3
+        - name: routeConfigMapName
+          value: "route-info-hcp-$(params.hostedClusterName)-3"
+      workspaces:
+        - name: source
+          workspace: source
+
+    # Step 17: Endpoint Tests round 1, per cell (parallel, staggered start delays)
+    # NOTE: httpbinipfilter has an IP filter policy. The hub and managed cluster
+    # pod CIDRs must be whitelisted in the iFlow's IP filter settings (each cell).
+    # --- Round 1, cell 1 (cluster-info-hcp-<cluster>-1) ---
+    - name: cell1-test-httpbinipfilter
+      runAfter: [cell1-fix-endpointslice, cell1-create-eic-route]
+      when:
+        - input: "$(params.testHttpbinipfilter)"
+          operator: in
+          values: ["true"]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /httpbinipfilter
+        - name: clusterConfigMapName
+          value: "cluster-info-hcp-$(params.hostedClusterName)-1"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: startDelay
+          value: "2"
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell1-test-http-test1
+      runAfter: [cell1-fix-endpointslice, cell1-create-eic-route]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /http/test1
+        - name: clusterConfigMapName
+          value: "cluster-info-hcp-$(params.hostedClusterName)-1"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: startDelay
+          value: "4"
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell1-test-http-testelster
+      runAfter: [cell1-fix-endpointslice, cell1-create-eic-route]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /http/testelster
+        - name: clusterConfigMapName
+          value: "cluster-info-hcp-$(params.hostedClusterName)-1"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: startDelay
+          value: "6"
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell1-test-slvredis
+      runAfter: [cell1-fix-endpointslice, cell1-create-eic-route]
+      when:
+        - input: "$(params.testSlvredis)"
+          operator: in
+          values: ["true"]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /slvredis
+        - name: clusterConfigMapName
+          value: "cluster-info-hcp-$(params.hostedClusterName)-1"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell1-test-ratelimit-slvredis
+      runAfter: [cell1-test-slvredis]
+      when:
+        - input: "$(params.testSlvredis)"
+          operator: in
+          values: ["true"]
+      taskRef: { name: rate-limit-test }
+      params:
+        - name: endpointPath
+          value: /slvredis
+        - name: clusterConfigMapName
+          value: "cluster-info-hcp-$(params.hostedClusterName)-1"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+      workspaces:
+        - name: source
+          workspace: source
+
+    # Cooldown after cell 1's rate-limit test to let the rate limiter window recover
+    - name: cell1-cooldown-after-round1
+      runAfter: [cell1-test-ratelimit-slvredis]
+      when:
+        - input: "$(params.testSlvredis)"
+          operator: in
+          values: ["true"]
+      taskSpec:
+        steps:
+          - name: cooldown
+            image: registry.access.redhat.com/ubi9/ubi-minimal
+            script: |
+              echo "⏳ Cooling down for 30s to let rate limiter recover..."
+              sleep 30
+              echo "✅ Cooldown complete."
+
+    # --- Round 1, cell 2 (cluster-info-hcp-<cluster>-2) ---
+    - name: cell2-test-httpbinipfilter
+      runAfter: [cell2-fix-endpointslice, cell2-create-eic-route]
+      when:
+        - input: "$(params.testHttpbinipfilter)"
+          operator: in
+          values: ["true"]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /httpbinipfilter
+        - name: clusterConfigMapName
+          value: "cluster-info-hcp-$(params.hostedClusterName)-2"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: startDelay
+          value: "2"
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell2-test-http-test1
+      runAfter: [cell2-fix-endpointslice, cell2-create-eic-route]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /http/test1
+        - name: clusterConfigMapName
+          value: "cluster-info-hcp-$(params.hostedClusterName)-2"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: startDelay
+          value: "4"
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell2-test-http-testelster
+      runAfter: [cell2-fix-endpointslice, cell2-create-eic-route]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /http/testelster
+        - name: clusterConfigMapName
+          value: "cluster-info-hcp-$(params.hostedClusterName)-2"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: startDelay
+          value: "6"
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell2-test-slvredis
+      runAfter: [cell2-fix-endpointslice, cell2-create-eic-route]
+      when:
+        - input: "$(params.testSlvredis)"
+          operator: in
+          values: ["true"]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /slvredis
+        - name: clusterConfigMapName
+          value: "cluster-info-hcp-$(params.hostedClusterName)-2"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell2-test-ratelimit-slvredis
+      runAfter: [cell2-test-slvredis]
+      when:
+        - input: "$(params.testSlvredis)"
+          operator: in
+          values: ["true"]
+      taskRef: { name: rate-limit-test }
+      params:
+        - name: endpointPath
+          value: /slvredis
+        - name: clusterConfigMapName
+          value: "cluster-info-hcp-$(params.hostedClusterName)-2"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+      workspaces:
+        - name: source
+          workspace: source
+
+    # Cooldown after cell 2's rate-limit test to let the rate limiter window recover
+    - name: cell2-cooldown-after-round1
+      runAfter: [cell2-test-ratelimit-slvredis]
+      when:
+        - input: "$(params.testSlvredis)"
+          operator: in
+          values: ["true"]
+      taskSpec:
+        steps:
+          - name: cooldown
+            image: registry.access.redhat.com/ubi9/ubi-minimal
+            script: |
+              echo "⏳ Cooling down for 30s to let rate limiter recover..."
+              sleep 30
+              echo "✅ Cooldown complete."
+
+    # --- Round 1, cell 3 (cluster-info-hcp-<cluster>-3) ---
+    - name: cell3-test-httpbinipfilter
+      runAfter: [cell3-fix-endpointslice, cell3-create-eic-route]
+      when:
+        - input: "$(params.testHttpbinipfilter)"
+          operator: in
+          values: ["true"]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /httpbinipfilter
+        - name: clusterConfigMapName
+          value: "cluster-info-hcp-$(params.hostedClusterName)-3"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: startDelay
+          value: "2"
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell3-test-http-test1
+      runAfter: [cell3-fix-endpointslice, cell3-create-eic-route]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /http/test1
+        - name: clusterConfigMapName
+          value: "cluster-info-hcp-$(params.hostedClusterName)-3"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: startDelay
+          value: "4"
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell3-test-http-testelster
+      runAfter: [cell3-fix-endpointslice, cell3-create-eic-route]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /http/testelster
+        - name: clusterConfigMapName
+          value: "cluster-info-hcp-$(params.hostedClusterName)-3"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: startDelay
+          value: "6"
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell3-test-slvredis
+      runAfter: [cell3-fix-endpointslice, cell3-create-eic-route]
+      when:
+        - input: "$(params.testSlvredis)"
+          operator: in
+          values: ["true"]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /slvredis
+        - name: clusterConfigMapName
+          value: "cluster-info-hcp-$(params.hostedClusterName)-3"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell3-test-ratelimit-slvredis
+      runAfter: [cell3-test-slvredis]
+      when:
+        - input: "$(params.testSlvredis)"
+          operator: in
+          values: ["true"]
+      taskRef: { name: rate-limit-test }
+      params:
+        - name: endpointPath
+          value: /slvredis
+        - name: clusterConfigMapName
+          value: "cluster-info-hcp-$(params.hostedClusterName)-3"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+      workspaces:
+        - name: source
+          workspace: source
+
+    # Cooldown after cell 3's rate-limit test to let the rate limiter window recover
+    - name: cell3-cooldown-after-round1
+      runAfter: [cell3-test-ratelimit-slvredis]
+      when:
+        - input: "$(params.testSlvredis)"
+          operator: in
+          values: ["true"]
+      taskSpec:
+        steps:
+          - name: cooldown
+            image: registry.access.redhat.com/ubi9/ubi-minimal
+            script: |
+              echo "⏳ Cooling down for 30s to let rate limiter recover..."
+              sleep 30
+              echo "✅ Cooldown complete."
+
+    # Step 18: Manual approval before second round of tests (waits for all three cells)
+    - name: approval-second-test-round
+      runAfter:
+        - cell1-test-httpbinipfilter
+        - cell1-test-http-test1
+        - cell1-test-http-testelster
+        - cell1-test-slvredis
+        - cell1-cooldown-after-round1
+        - cell2-test-httpbinipfilter
+        - cell2-test-http-test1
+        - cell2-test-http-testelster
+        - cell2-test-slvredis
+        - cell2-cooldown-after-round1
+        - cell3-test-httpbinipfilter
+        - cell3-test-http-test1
+        - cell3-test-http-testelster
+        - cell3-test-slvredis
+        - cell3-cooldown-after-round1
+      taskRef:
+        apiVersion: openshift-pipelines.org/v1alpha1
+        kind: ApprovalTask
+      params:
+        - name: approvers
+          value:
+            - mjiao
+            - rbhandar
+            - ksatarin
+            - kubeadmin
+            - kube:admin
+            - system:admin
+        - name: description
+          value: |
+            Review the first round of endpoint tests for all three EICs before approving Round 2.
+            For an optional upgrade, upload each new bundle to its own edge-icell-N/ folder.
+            The upgrade watcher applies, marks, and archives the uploaded bundles while this approval is waiting.
+
+            Edge Node 1 uses ELM namespace edgelm-1 and kubeconfig Secret edgelm-kubeconfig-generated-$(params.hostedClusterName)-1.
+              Mesh istio-system-sap-edge-1/sap-mesh-istio-1 (istio-discovery=sap-edge-mesh-1).
+              EIC 1 (edge-icell-1) uses host eic-1.<ingress domain> and gateway namespace istio-gateways-1.
+                Datastore namespace sap-eic-external-redis-eic-1, sap-eic-external-valkey-eic-1,
+                or sap-eic-external-valkey-cluster-eic-1 according to datastoreType.
+                ConfigMaps cluster-info-hcp-$(params.hostedClusterName)-1 and route-info-hcp-$(params.hostedClusterName)-1.
+              EIC 2 (edge-icell-2) uses host eic-2.<ingress domain> and gateway namespace istio-gateways-2.
+                Datastore namespace sap-eic-external-redis-eic-2, sap-eic-external-valkey-eic-2,
+                or sap-eic-external-valkey-cluster-eic-2 according to datastoreType.
+                ConfigMaps cluster-info-hcp-$(params.hostedClusterName)-2 and route-info-hcp-$(params.hostedClusterName)-2.
+            Edge Node 2 uses ELM namespace edgelm-2 and kubeconfig Secret edgelm-kubeconfig-generated-$(params.hostedClusterName)-2.
+              Mesh istio-system-sap-edge-2/sap-mesh-istio-2 (istio-discovery=sap-edge-mesh-2).
+              EIC 3 (edge-icell-3) uses host eic-3.<ingress domain> and gateway namespace istio-gateways-3.
+                Datastore namespace sap-eic-external-redis-eic-3, sap-eic-external-valkey-eic-3,
+                or sap-eic-external-valkey-cluster-eic-3 according to datastoreType.
+                ConfigMaps cluster-info-hcp-$(params.hostedClusterName)-3 and route-info-hcp-$(params.hostedClusterName)-3.
+
+            APPROVE: Run the second round of endpoint tests on all three cells
+            REJECT: Skip the second round
+        - name: numberOfApprovalsRequired
+          value: '1'
+        - name: timeout
+          value: '336h'
+
+    # Watch EIC folder(s) in parallel with approval-second-test-round for optional
+    # EIC upgrade restricted-resources zips; applies, marks, and archives any
+    # uploaded zip and exits cleanly once the gate is approved/rejected.
+    - name: watch-eic-upgrade-resources
+      runAfter:
+        - cell1-test-httpbinipfilter
+        - cell1-test-http-test1
+        - cell1-test-http-testelster
+        - cell1-test-slvredis
+        - cell1-cooldown-after-round1
+        - cell2-test-httpbinipfilter
+        - cell2-test-http-test1
+        - cell2-test-http-testelster
+        - cell2-test-slvredis
+        - cell2-cooldown-after-round1
+        - cell3-test-httpbinipfilter
+        - cell3-test-http-test1
+        - cell3-test-http-testelster
+        - cell3-test-slvredis
+        - cell3-cooldown-after-round1
+      taskRef: { name: ossm3-watch-eic-upgrade-resources }
+      params:
+        - name: hostedClusterName
+          value: $(params.hostedClusterName)
+        - name: hostedClusterNamespace
+          value: $(params.hostedClusterNamespace)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: obcName
+          value: $(params.obcName)
+        - name: s3Prefix
+          value: $(params.s3Prefix)
+        - name: components
+          value: $(params.eicZipFolders)
+        - name: pipelineRun
+          value: $(context.pipelineRun.name)
+        - name: approvalTaskName
+          value: approval-second-test-round
+      workspaces:
+        - name: source
+          workspace: source
+
+    # Step 19: Second round of endpoint tests, per cell (staggered)
+    # --- Round 2, cell 1 (cluster-info-hcp-<cluster>-1) ---
+    - name: cell1-test-httpbinipfilter-round2
+      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
+      when:
+        - input: "$(params.testHttpbinipfilter)"
+          operator: in
+          values: ["true"]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /httpbinipfilter
+        - name: clusterConfigMapName
+          value: "cluster-info-hcp-$(params.hostedClusterName)-1"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: startDelay
+          value: "2"
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell1-test-http-test1-round2
+      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /http/test1
+        - name: clusterConfigMapName
+          value: "cluster-info-hcp-$(params.hostedClusterName)-1"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: startDelay
+          value: "4"
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell1-test-http-testelster-round2
+      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /http/testelster
+        - name: clusterConfigMapName
+          value: "cluster-info-hcp-$(params.hostedClusterName)-1"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: startDelay
+          value: "6"
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell1-test-slvredis-round2
+      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
+      when:
+        - input: "$(params.testSlvredis)"
+          operator: in
+          values: ["true"]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /slvredis
+        - name: clusterConfigMapName
+          value: "cluster-info-hcp-$(params.hostedClusterName)-1"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell1-test-ratelimit-slvredis-round2
+      runAfter: [cell1-test-slvredis-round2]
+      when:
+        - input: "$(params.testSlvredis)"
+          operator: in
+          values: ["true"]
+      taskRef: { name: rate-limit-test }
+      params:
+        - name: endpointPath
+          value: /slvredis
+        - name: clusterConfigMapName
+          value: "cluster-info-hcp-$(params.hostedClusterName)-1"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+      workspaces:
+        - name: source
+          workspace: source
+
+    # Cooldown after cell 1's rate-limit test to let the rate limiter window recover
+    - name: cell1-cooldown-after-round2
+      runAfter: [cell1-test-ratelimit-slvredis-round2]
+      when:
+        - input: "$(params.testSlvredis)"
+          operator: in
+          values: ["true"]
+      taskSpec:
+        steps:
+          - name: cooldown
+            image: registry.access.redhat.com/ubi9/ubi-minimal
+            script: |
+              echo "⏳ Cooling down for 30s to let rate limiter recover..."
+              sleep 30
+              echo "✅ Cooldown complete."
+
+    # --- Round 2, cell 2 (cluster-info-hcp-<cluster>-2) ---
+    - name: cell2-test-httpbinipfilter-round2
+      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
+      when:
+        - input: "$(params.testHttpbinipfilter)"
+          operator: in
+          values: ["true"]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /httpbinipfilter
+        - name: clusterConfigMapName
+          value: "cluster-info-hcp-$(params.hostedClusterName)-2"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: startDelay
+          value: "2"
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell2-test-http-test1-round2
+      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /http/test1
+        - name: clusterConfigMapName
+          value: "cluster-info-hcp-$(params.hostedClusterName)-2"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: startDelay
+          value: "4"
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell2-test-http-testelster-round2
+      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /http/testelster
+        - name: clusterConfigMapName
+          value: "cluster-info-hcp-$(params.hostedClusterName)-2"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: startDelay
+          value: "6"
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell2-test-slvredis-round2
+      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
+      when:
+        - input: "$(params.testSlvredis)"
+          operator: in
+          values: ["true"]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /slvredis
+        - name: clusterConfigMapName
+          value: "cluster-info-hcp-$(params.hostedClusterName)-2"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell2-test-ratelimit-slvredis-round2
+      runAfter: [cell2-test-slvredis-round2]
+      when:
+        - input: "$(params.testSlvredis)"
+          operator: in
+          values: ["true"]
+      taskRef: { name: rate-limit-test }
+      params:
+        - name: endpointPath
+          value: /slvredis
+        - name: clusterConfigMapName
+          value: "cluster-info-hcp-$(params.hostedClusterName)-2"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+      workspaces:
+        - name: source
+          workspace: source
+
+    # Cooldown after cell 2's rate-limit test to let the rate limiter window recover
+    - name: cell2-cooldown-after-round2
+      runAfter: [cell2-test-ratelimit-slvredis-round2]
+      when:
+        - input: "$(params.testSlvredis)"
+          operator: in
+          values: ["true"]
+      taskSpec:
+        steps:
+          - name: cooldown
+            image: registry.access.redhat.com/ubi9/ubi-minimal
+            script: |
+              echo "⏳ Cooling down for 30s to let rate limiter recover..."
+              sleep 30
+              echo "✅ Cooldown complete."
+
+    # --- Round 2, cell 3 (cluster-info-hcp-<cluster>-3) ---
+    - name: cell3-test-httpbinipfilter-round2
+      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
+      when:
+        - input: "$(params.testHttpbinipfilter)"
+          operator: in
+          values: ["true"]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /httpbinipfilter
+        - name: clusterConfigMapName
+          value: "cluster-info-hcp-$(params.hostedClusterName)-3"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: startDelay
+          value: "2"
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell3-test-http-test1-round2
+      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /http/test1
+        - name: clusterConfigMapName
+          value: "cluster-info-hcp-$(params.hostedClusterName)-3"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: startDelay
+          value: "4"
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell3-test-http-testelster-round2
+      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /http/testelster
+        - name: clusterConfigMapName
+          value: "cluster-info-hcp-$(params.hostedClusterName)-3"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: startDelay
+          value: "6"
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell3-test-slvredis-round2
+      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
+      when:
+        - input: "$(params.testSlvredis)"
+          operator: in
+          values: ["true"]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /slvredis
+        - name: clusterConfigMapName
+          value: "cluster-info-hcp-$(params.hostedClusterName)-3"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell3-test-ratelimit-slvredis-round2
+      runAfter: [cell3-test-slvredis-round2]
+      when:
+        - input: "$(params.testSlvredis)"
+          operator: in
+          values: ["true"]
+      taskRef: { name: rate-limit-test }
+      params:
+        - name: endpointPath
+          value: /slvredis
+        - name: clusterConfigMapName
+          value: "cluster-info-hcp-$(params.hostedClusterName)-3"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+      workspaces:
+        - name: source
+          workspace: source
+
+    # Cooldown after cell 3's rate-limit test to let the rate limiter window recover
+    - name: cell3-cooldown-after-round2
+      runAfter: [cell3-test-ratelimit-slvredis-round2]
+      when:
+        - input: "$(params.testSlvredis)"
+          operator: in
+          values: ["true"]
+      taskSpec:
+        steps:
+          - name: cooldown
+            image: registry.access.redhat.com/ubi9/ubi-minimal
+            script: |
+              echo "⏳ Cooling down for 30s to let rate limiter recover..."
+              sleep 30
+              echo "✅ Cooldown complete."
+
+    # Step 20: Manual approval before Route-based tests (round 3, waits for all three cells)
+    - name: approval-route-test-round
+      runAfter:
+        - cell1-test-httpbinipfilter-round2
+        - cell1-test-http-test1-round2
+        - cell1-test-http-testelster-round2
+        - cell1-test-slvredis-round2
+        - cell1-cooldown-after-round2
+        - cell2-test-httpbinipfilter-round2
+        - cell2-test-http-test1-round2
+        - cell2-test-http-testelster-round2
+        - cell2-test-slvredis-round2
+        - cell2-cooldown-after-round2
+        - cell3-test-httpbinipfilter-round2
+        - cell3-test-http-test1-round2
+        - cell3-test-http-testelster-round2
+        - cell3-test-slvredis-round2
+        - cell3-cooldown-after-round2
+      taskRef:
+        apiVersion: openshift-pipelines.org/v1alpha1
+        kind: ApprovalTask
+      params:
+        - name: approvers
+          value:
+            - mjiao
+            - rbhandar
+            - ksatarin
+            - kubeadmin
+            - kube:admin
+            - system:admin
+        - name: description
+          value: |
+            Review the second round of endpoint tests. Round 3 uses the OpenShift Router with TLS passthrough.
+
+            Edge Node 1 uses ELM namespace edgelm-1 and kubeconfig Secret edgelm-kubeconfig-generated-$(params.hostedClusterName)-1.
+              Mesh istio-system-sap-edge-1/sap-mesh-istio-1 (istio-discovery=sap-edge-mesh-1).
+              EIC 1 (edge-icell-1) uses host eic-1.<ingress domain> and gateway namespace istio-gateways-1.
+                Datastore namespace sap-eic-external-redis-eic-1, sap-eic-external-valkey-eic-1,
+                or sap-eic-external-valkey-cluster-eic-1 according to datastoreType.
+                ConfigMaps cluster-info-hcp-$(params.hostedClusterName)-1 and route-info-hcp-$(params.hostedClusterName)-1.
+              EIC 2 (edge-icell-2) uses host eic-2.<ingress domain> and gateway namespace istio-gateways-2.
+                Datastore namespace sap-eic-external-redis-eic-2, sap-eic-external-valkey-eic-2,
+                or sap-eic-external-valkey-cluster-eic-2 according to datastoreType.
+                ConfigMaps cluster-info-hcp-$(params.hostedClusterName)-2 and route-info-hcp-$(params.hostedClusterName)-2.
+            Edge Node 2 uses ELM namespace edgelm-2 and kubeconfig Secret edgelm-kubeconfig-generated-$(params.hostedClusterName)-2.
+              Mesh istio-system-sap-edge-2/sap-mesh-istio-2 (istio-discovery=sap-edge-mesh-2).
+              EIC 3 (edge-icell-3) uses host eic-3.<ingress domain> and gateway namespace istio-gateways-3.
+                Datastore namespace sap-eic-external-redis-eic-3, sap-eic-external-valkey-eic-3,
+                or sap-eic-external-valkey-cluster-eic-3 according to datastoreType.
+                ConfigMaps cluster-info-hcp-$(params.hostedClusterName)-3 and route-info-hcp-$(params.hostedClusterName)-3.
+
+            APPROVE: Run the Route-based endpoint tests on all three cells
+            REJECT: Skip the Route-based tests
+        - name: numberOfApprovalsRequired
+          value: '1'
+        - name: timeout
+          value: '336h'
+
+    # Step 21: Route-based Endpoint Tests (round 3, via OpenShift Route, per cell, staggered)
+    # --- Round 3 (Route), cell 1 (route-info-hcp-<cluster>-1) ---
+    - name: cell1-test-httpbinipfilter-route
+      runAfter: [approval-route-test-round]
+      when:
+        - input: "$(params.testHttpbinipfilter)"
+          operator: in
+          values: ["true"]
+      taskRef: { name: endpoint-tests-expected-status }
+      params:
+        - name: endpointPath
+          value: /httpbinipfilter
+        - name: expectedStatus
+          value: "200"
+        - name: clusterConfigMapName
+          value: "route-info-hcp-$(params.hostedClusterName)-1"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: "true"
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: startDelay
+          value: "2"
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell1-test-http-test1-route
+      runAfter: [approval-route-test-round]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /http/test1
+        - name: clusterConfigMapName
+          value: "route-info-hcp-$(params.hostedClusterName)-1"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: "true"
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: startDelay
+          value: "4"
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell1-test-http-testelster-route
+      runAfter: [approval-route-test-round]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /http/testelster
+        - name: clusterConfigMapName
+          value: "route-info-hcp-$(params.hostedClusterName)-1"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: "true"
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: startDelay
+          value: "6"
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell1-test-slvredis-route
+      runAfter: [approval-route-test-round]
+      when:
+        - input: "$(params.testSlvredis)"
+          operator: in
+          values: ["true"]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /slvredis
+        - name: clusterConfigMapName
+          value: "route-info-hcp-$(params.hostedClusterName)-1"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: "true"
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell1-test-ratelimit-slvredis-route
+      runAfter: [cell1-test-slvredis-route]
+      when:
+        - input: "$(params.testSlvredis)"
+          operator: in
+          values: ["true"]
+      taskRef: { name: rate-limit-test }
+      params:
+        - name: endpointPath
+          value: /slvredis
+        - name: clusterConfigMapName
+          value: "route-info-hcp-$(params.hostedClusterName)-1"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: "true"
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+      workspaces:
+        - name: source
+          workspace: source
+
+    # --- Round 3 (Route), cell 2 (route-info-hcp-<cluster>-2) ---
+    - name: cell2-test-httpbinipfilter-route
+      runAfter: [approval-route-test-round]
+      when:
+        - input: "$(params.testHttpbinipfilter)"
+          operator: in
+          values: ["true"]
+      taskRef: { name: endpoint-tests-expected-status }
+      params:
+        - name: endpointPath
+          value: /httpbinipfilter
+        - name: expectedStatus
+          value: "200"
+        - name: clusterConfigMapName
+          value: "route-info-hcp-$(params.hostedClusterName)-2"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: "true"
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: startDelay
+          value: "2"
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell2-test-http-test1-route
+      runAfter: [approval-route-test-round]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /http/test1
+        - name: clusterConfigMapName
+          value: "route-info-hcp-$(params.hostedClusterName)-2"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: "true"
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: startDelay
+          value: "4"
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell2-test-http-testelster-route
+      runAfter: [approval-route-test-round]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /http/testelster
+        - name: clusterConfigMapName
+          value: "route-info-hcp-$(params.hostedClusterName)-2"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: "true"
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: startDelay
+          value: "6"
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell2-test-slvredis-route
+      runAfter: [approval-route-test-round]
+      when:
+        - input: "$(params.testSlvredis)"
+          operator: in
+          values: ["true"]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /slvredis
+        - name: clusterConfigMapName
+          value: "route-info-hcp-$(params.hostedClusterName)-2"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: "true"
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell2-test-ratelimit-slvredis-route
+      runAfter: [cell2-test-slvredis-route]
+      when:
+        - input: "$(params.testSlvredis)"
+          operator: in
+          values: ["true"]
+      taskRef: { name: rate-limit-test }
+      params:
+        - name: endpointPath
+          value: /slvredis
+        - name: clusterConfigMapName
+          value: "route-info-hcp-$(params.hostedClusterName)-2"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: "true"
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+      workspaces:
+        - name: source
+          workspace: source
+
+    # --- Round 3 (Route), cell 3 (route-info-hcp-<cluster>-3) ---
+    - name: cell3-test-httpbinipfilter-route
+      runAfter: [approval-route-test-round]
+      when:
+        - input: "$(params.testHttpbinipfilter)"
+          operator: in
+          values: ["true"]
+      taskRef: { name: endpoint-tests-expected-status }
+      params:
+        - name: endpointPath
+          value: /httpbinipfilter
+        - name: expectedStatus
+          value: "200"
+        - name: clusterConfigMapName
+          value: "route-info-hcp-$(params.hostedClusterName)-3"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: "true"
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: startDelay
+          value: "2"
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell3-test-http-test1-route
+      runAfter: [approval-route-test-round]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /http/test1
+        - name: clusterConfigMapName
+          value: "route-info-hcp-$(params.hostedClusterName)-3"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: "true"
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: startDelay
+          value: "4"
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell3-test-http-testelster-route
+      runAfter: [approval-route-test-round]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /http/testelster
+        - name: clusterConfigMapName
+          value: "route-info-hcp-$(params.hostedClusterName)-3"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: "true"
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: startDelay
+          value: "6"
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell3-test-slvredis-route
+      runAfter: [approval-route-test-round]
+      when:
+        - input: "$(params.testSlvredis)"
+          operator: in
+          values: ["true"]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /slvredis
+        - name: clusterConfigMapName
+          value: "route-info-hcp-$(params.hostedClusterName)-3"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: "true"
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell3-test-ratelimit-slvredis-route
+      runAfter: [cell3-test-slvredis-route]
+      when:
+        - input: "$(params.testSlvredis)"
+          operator: in
+          values: ["true"]
+      taskRef: { name: rate-limit-test }
+      params:
+        - name: endpointPath
+          value: /slvredis
+        - name: clusterConfigMapName
+          value: "route-info-hcp-$(params.hostedClusterName)-3"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: "true"
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+      workspaces:
+        - name: source
+          workspace: source
+
+    # Step 22: Update Jira with test results (after all three cells' Route-round tests)
+    - name: update-jira-test-results
+      runAfter:
+        - cell1-test-httpbinipfilter-route
+        - cell1-test-http-test1-route
+        - cell1-test-http-testelster-route
+        - cell1-test-slvredis-route
+        - cell1-test-ratelimit-slvredis-route
+        - cell2-test-httpbinipfilter-route
+        - cell2-test-http-test1-route
+        - cell2-test-http-testelster-route
+        - cell2-test-slvredis-route
+        - cell2-test-ratelimit-slvredis-route
+        - cell3-test-httpbinipfilter-route
+        - cell3-test-http-test1-route
+        - cell3-test-http-testelster-route
+        - cell3-test-slvredis-route
+        - cell3-test-ratelimit-slvredis-route
+      when:
+        - input: "$(params.jiraIssueKey)"
+          operator: notin
+          values: [""]
+      taskRef:
+        name: jira-add-comment-custom
+      params:
+        - name: jiraSecretName
+          value: $(params.jiraSecretName)
+        - name: jiraIssueKey
+          value: $(params.jiraIssueKey)
+        - name: comment
+          value: |
+            h2. Mixed Edge Node EIC validation (HCP KubeVirt + OSSM3)
+
+            This run validates EIC 1 and EIC 2 on Edge Node 1 and EIC 3 on Edge Node 2. Minimum releases (KBA 7149262): ELM 1.64, EIC 8.48.
+
+            *Infrastructure Configuration:*
+            * *Cluster Name:* $(params.hostedClusterName)
+            * *Namespace:* $(params.hostedClusterNamespace)
+            * *Release Image:* $(params.releaseImage)
+            * *Worker Nodes:* $(params.nodePoolReplicas) x ($(params.nodePoolCpuCores) vCPU, $(params.nodePoolMemoryGB)GB RAM)
+            * *Service Mesh:* multi-stack (2 Edge Nodes, dedicated mesh each): istio-system-sap-edge-1 / sap-mesh-istio-1, istio-system-sap-edge-2 / sap-mesh-istio-2
+            * *Corporate Proxy:* see $(params.hubClusterName)-proxy-config secret
+            * *PostgreSQL:* $(params.postgresVersion) (Crunchy Operator, shared by all cells)
+            * *Datastore:* $(params.datastoreType) (one instance per cell)
+
+            *Edge Nodes*
+            * Edge Node 1 uses ELM namespace edgelm-1 and kubeconfig Secret edgelm-kubeconfig-generated-$(params.hostedClusterName)-1. Mesh istio-system-sap-edge-1/sap-mesh-istio-1 (istio-discovery=sap-edge-mesh-1).
+            ** EIC 1 (edge-icell-1) uses host eic-1.<ingress domain> and gateway namespace istio-gateways-1. Datastore namespace sap-eic-external-redis-eic-1, sap-eic-external-valkey-eic-1, or sap-eic-external-valkey-cluster-eic-1 according to datastoreType. ConfigMaps cluster-info-hcp-$(params.hostedClusterName)-1 and route-info-hcp-$(params.hostedClusterName)-1.
+            ** EIC 2 (edge-icell-2) uses host eic-2.<ingress domain> and gateway namespace istio-gateways-2. Datastore namespace sap-eic-external-redis-eic-2, sap-eic-external-valkey-eic-2, or sap-eic-external-valkey-cluster-eic-2 according to datastoreType. ConfigMaps cluster-info-hcp-$(params.hostedClusterName)-2 and route-info-hcp-$(params.hostedClusterName)-2.
+            * Edge Node 2 uses ELM namespace edgelm-2 and kubeconfig Secret edgelm-kubeconfig-generated-$(params.hostedClusterName)-2. Mesh istio-system-sap-edge-2/sap-mesh-istio-2 (istio-discovery=sap-edge-mesh-2).
+            ** EIC 3 (edge-icell-3) uses host eic-3.<ingress domain> and gateway namespace istio-gateways-3. Datastore namespace sap-eic-external-redis-eic-3, sap-eic-external-valkey-eic-3, or sap-eic-external-valkey-cluster-eic-3 according to datastoreType. ConfigMaps cluster-info-hcp-$(params.hostedClusterName)-3 and route-info-hcp-$(params.hostedClusterName)-3.
+
+            *Pipeline Status:*
+            * Repository cloned: Completed
+            * HostedCluster deployment: Completed
+            * OSSM3 operator verification: Completed
+            * RBAC permissions (ELM bundles, then EIC bundles): Completed
+            * Service Mesh configuration (one control plane per Edge Node): Completed
+            * Namespace preparation (per Edge Node mesh): Completed
+            * Restricted kubeconfigs (one per Edge Node): Generated
+            * PostgreSQL deployment (shared): Completed
+            * Redis/Valkey deployment (per cell): Completed
+            * Validation, ConfigMap and Route setup (per cell): Completed
+            * Endpoint tests (3 rounds, per cell): See the PipelineRun for task status
+
+            *Endpoint Tasks (Round 1 - LoadBalancer):*
+            * Cell 1: cell1-test-httpbinipfilter, cell1-test-http-test1, cell1-test-http-testelster, cell1-test-slvredis, cell1-test-ratelimit-slvredis
+            * Cell 2: cell2-test-httpbinipfilter, cell2-test-http-test1, cell2-test-http-testelster, cell2-test-slvredis, cell2-test-ratelimit-slvredis
+            * Cell 3: cell3-test-httpbinipfilter, cell3-test-http-test1, cell3-test-http-testelster, cell3-test-slvredis, cell3-test-ratelimit-slvredis
+
+            *Endpoint Tasks (Round 2 - LoadBalancer):*
+            * Cell 1: cell1-test-httpbinipfilter-round2, cell1-test-http-test1-round2, cell1-test-http-testelster-round2, cell1-test-slvredis-round2, cell1-test-ratelimit-slvredis-round2
+            * Cell 2: cell2-test-httpbinipfilter-round2, cell2-test-http-test1-round2, cell2-test-http-testelster-round2, cell2-test-slvredis-round2, cell2-test-ratelimit-slvredis-round2
+            * Cell 3: cell3-test-httpbinipfilter-round2, cell3-test-http-test1-round2, cell3-test-http-testelster-round2, cell3-test-slvredis-round2, cell3-test-ratelimit-slvredis-round2
+
+            *Endpoint Tasks (Round 3 - OpenShift Route):*
+            * Cell 1: cell1-test-httpbinipfilter-route, cell1-test-http-test1-route, cell1-test-http-testelster-route, cell1-test-slvredis-route, cell1-test-ratelimit-slvredis-route
+            * Cell 2: cell2-test-httpbinipfilter-route, cell2-test-http-test1-route, cell2-test-http-testelster-route, cell2-test-slvredis-route, cell2-test-ratelimit-slvredis-route
+            * Cell 3: cell3-test-httpbinipfilter-route, cell3-test-http-test1-route, cell3-test-http-testelster-route, cell3-test-slvredis-route, cell3-test-ratelimit-slvredis-route
+
+            *Pipeline Details:*
+            * *Repository:* $(params.repoUrl)
+            * *Pull Request:* $(params.repoUrl)/pull/$(params.pullRequestNumber)
+            * *Revision:* $(params.revision)
+            * *Public DNS:* $(params.publicDNS)
+
+            Ready for manual teardown approval.
+
+    # =============================================
+    # Phase 5: Teardown
+    # =============================================
+
+    # Step 23: Manual approval before teardown
+    - name: approval-teardown
+      runAfter:
+        - update-jira-test-results
+      taskRef:
+        apiVersion: openshift-pipelines.org/v1alpha1
+        kind: ApprovalTask
+      params:
+        - name: approvers
+          value:
+            - mjiao
+            - rbhandar
+            - ksatarin
+            - kubeadmin
+            - kube:admin
+            - system:admin
+        - name: description
+          value: |
+            Review the endpoint test results and check the health of all three runtimes in SAP Integration Suite.
+            In ELM, delete all three EIC deployments (Operations > Delete), then remove both Edge Nodes
+            (Remove, confirm with the node name) before approving cluster teardown.
+
+            Edge Node 1 uses ELM namespace edgelm-1 and kubeconfig Secret edgelm-kubeconfig-generated-$(params.hostedClusterName)-1.
+              Mesh istio-system-sap-edge-1/sap-mesh-istio-1 (istio-discovery=sap-edge-mesh-1).
+              EIC 1 (edge-icell-1) uses host eic-1.<ingress domain> and gateway namespace istio-gateways-1.
+                Datastore namespace sap-eic-external-redis-eic-1, sap-eic-external-valkey-eic-1,
+                or sap-eic-external-valkey-cluster-eic-1 according to datastoreType.
+                ConfigMaps cluster-info-hcp-$(params.hostedClusterName)-1 and route-info-hcp-$(params.hostedClusterName)-1.
+              EIC 2 (edge-icell-2) uses host eic-2.<ingress domain> and gateway namespace istio-gateways-2.
+                Datastore namespace sap-eic-external-redis-eic-2, sap-eic-external-valkey-eic-2,
+                or sap-eic-external-valkey-cluster-eic-2 according to datastoreType.
+                ConfigMaps cluster-info-hcp-$(params.hostedClusterName)-2 and route-info-hcp-$(params.hostedClusterName)-2.
+            Edge Node 2 uses ELM namespace edgelm-2 and kubeconfig Secret edgelm-kubeconfig-generated-$(params.hostedClusterName)-2.
+              Mesh istio-system-sap-edge-2/sap-mesh-istio-2 (istio-discovery=sap-edge-mesh-2).
+              EIC 3 (edge-icell-3) uses host eic-3.<ingress domain> and gateway namespace istio-gateways-3.
+                Datastore namespace sap-eic-external-redis-eic-3, sap-eic-external-valkey-eic-3,
+                or sap-eic-external-valkey-cluster-eic-3 according to datastoreType.
+                ConfigMaps cluster-info-hcp-$(params.hostedClusterName)-3 and route-info-hcp-$(params.hostedClusterName)-3.
+
+            APPROVE: Tear down the HCP cluster and its infrastructure
+            REJECT: Keep the cluster running until the pipeline times out
+        - name: numberOfApprovalsRequired
+          value: '1'
+        - name: timeout
+          value: '336h'
+
+    # Step 24: Teardown hosted cluster
+    - name: teardown-hosted-cluster
+      runAfter: [approval-teardown]
+      when:
+        - input: "$(params.skipTeardown)"
+          operator: in
+          values: ["false"]
+      taskRef: { name: hcp-teardown }
+      params:
+        - name: hostedClusterName
+          value: $(params.hostedClusterName)
+        - name: hostedClusterNamespace
+          value: $(params.hostedClusterNamespace)
+        - name: waitForDeletion
+          value: "true"
+        - name: timeoutMinutes
+          value: "30"
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+      workspaces:
+        - name: source
+          workspace: source
