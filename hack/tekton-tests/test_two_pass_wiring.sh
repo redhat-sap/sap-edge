@@ -65,6 +65,36 @@ SPECS = {
             },
         },
     },
+    "hcp-ossm3-mixed-edge-node-validation-pipeline": {
+        "elm_default": "elm-1 elm-2",
+        "eic_default": "edge-icell-1 edge-icell-2 edge-icell-3",
+        "waits": {
+            "wait-elm-zip": (ELM, ("elm-1/", "elm-2/"), ()),
+            "wait-eic-zip": (EIC, ("edge-icell-1/", "edge-icell-2/", "edge-icell-3/"),
+                              (f"{KUBECONFIG_SECRET}-1", f"{KUBECONFIG_SECRET}-2")),
+        },
+        "run_after": {
+            "wait-elm-zip": {"prepare-restricted-resources-prefix"},
+            "apply-elm-resources": {"verify-operators", "wait-elm-zip"},
+            "configure-multi-stack-mesh": {"apply-elm-resources"},
+            "prepare-namespaces-multi-stack": {"configure-multi-stack-mesh"},
+            "stack1-generate-sa-based-kubeconfig": {"prepare-namespaces-multi-stack"},
+            "stack2-generate-sa-based-kubeconfig": {"prepare-namespaces-multi-stack"},
+            # Deploying EIC in ELM needs the credentials
+            "wait-eic-zip": {"cell1-get-all-accesses", "cell2-get-all-accesses", "cell3-get-all-accesses"},
+            "apply-eic-resources": {"wait-eic-zip"},
+            "prepare-namespaces-multi-stack-eic": {"apply-eic-resources"},
+            "enable-monitoring": {"prepare-namespaces-multi-stack-eic"},
+            "approval-elm-eic-iflow-deployed": {"prepare-namespaces-multi-stack-eic", "enable-monitoring"},
+        },
+        "task_refs": {"prepare-namespaces-multi-stack-eic": "ossm3-prepare-namespaces-multi-stack"},
+        "run_files": {
+            "hcp-ossm3-mixed-edge-node-validation-run.yaml": {
+                "elmZipFolders": "elm-1 elm-2",
+                "eicZipFolders": "edge-icell-1 edge-icell-2 edge-icell-3",
+            },
+        },
+    },
     "hcp-ossm3-multi-eic-validation-pipeline": {
         "elm_default": "elm",
         "eic_default": "edge-icell-1 edge-icell-2",
