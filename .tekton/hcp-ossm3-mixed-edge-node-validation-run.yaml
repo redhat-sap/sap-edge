@@ -1,0 +1,136 @@
+# SPDX-FileCopyrightText: 2026 SAP edge team
+# SPDX-FileContributor: Manjun Jiao (@mjiao)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Bind the ObjectBucketClaim sap-eic-restricted-cluster-config-resources in
+# the pipeline namespace before running this validation.
+#
+# Mixed layout on one HCP KubeVirt cluster (KBA 7149262, minimum releases
+# ELM 1.64 and EIC 8.48), with no proxy configured:
+#   Edge Node 1: edgelm-1, mesh istio-system-sap-edge-1/sap-mesh-istio-1,
+#                EIC 1 and EIC 2.
+#   Edge Node 2: edgelm-2, mesh istio-system-sap-edge-2/sap-mesh-istio-2,
+#                EIC 3.
+# Use the restricted kubeconfig Secret edgelm-kubeconfig-generated-<cluster>-N
+# for Edge Node N. Each cell has its own Redis or Valkey, and PostgreSQL is shared.
+# The pipeline creates folders under restricted-resources/<hostedClusterName>/.
+# Upload the ELM bundles to elm-1/ and elm-2/ first. After registering both
+# Edge Nodes, deploy the three EICs using their cell numbers as namespace suffixes
+# and upload their bundles to edge-icell-1/, edge-icell-2/, and edge-icell-3/.
+
+---
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  generateName: hcp-ossm3-mixed-edge-node-validation-pr{{ pull_request_number }}-
+  annotations:
+    pipelinesascode.tekton.dev/on-event: "[pull_request]"   # only PRs
+    pipelinesascode.tekton.dev/on-target-branch: "[main]"
+    pipelinesascode.tekton.dev/task: "[./.tekton/tasks/git-clone.yaml]"
+    pipelinesascode.tekton.dev/max-keep-runs: "1"
+    pipelinesascode.tekton.dev/cancel-in-progress: "true"
+spec:
+  pipelineRef:
+    name: hcp-ossm3-mixed-edge-node-validation-pipeline
+  timeouts:
+    pipeline: "336h"      # Total pipeline timeout (14 days)
+    tasks: "335h"         # Individual task timeout (tasks + finally must be <= pipeline)
+    finally: "60m"        # Finally tasks timeout
+  params:
+    # --- Git parameters ---
+    - name: repoUrl
+      value: "{{ repo_url }}"
+    - name: revision
+      value: "{{ revision }}"
+    - name: pullRequestNumber
+      value: "{{ pull_request_number }}"
+
+    # --- HCP cluster parameters ---
+    # hostedClusterName: hcp-<hubClusterName>-<variant>-pr<N>, at most 30 characters:
+    # the hub Route host kube-apiserver-external-clusters-<name> must fit in a
+    # 63-character DNS label; s3Prefix below uses the same name
+    - name: hostedClusterName
+      value: "hcp-eli-mixed-node-pr{{ pull_request_number }}"
+    - name: hostedClusterNamespace
+      value: "clusters"
+    - name: releaseImage
+      value: "quay.io/openshift-release-dev/ocp-release:5.0.4-x86_64"
+    - name: nodePoolReplicas
+      value: "4"
+    - name: nodePoolCpuCores
+      value: "16"
+    - name: nodePoolMemoryGB
+      value: "32"
+    - name: rootDiskSizeGB
+      value: "120"
+    - name: pullSecretName
+      value: "mj-pull-secret"
+    - name: etcdStorageClass
+      value: ""
+    # hubClusterName: name of the target hub cluster
+    # The pipeline derives the kubeconfig secret as: {hubClusterName}-kubeconfig
+    # Ensure a Secret named "{hubClusterName}-kubeconfig" exists with the hub's kubeconfig
+    - name: hubClusterName
+      value: "eli"
+
+    # --- OSSM3 parameters ---
+    - name: ossm3Channel
+      value: "stable-3.2"
+    - name: obcName
+      value: "sap-eic-restricted-cluster-config-resources"
+    - name: s3Prefix
+      value: "restricted-resources/hcp-eli-mixed-node-pr{{ pull_request_number }}/"
+    # S3 folders under s3Prefix, one SAP bundle zip each (upload as downloaded):
+    #   elm-1/         ELM bundle of Edge Node 1 (creates edgelm-1)
+    #   elm-2/         ELM bundle of Edge Node 2 (creates edgelm-2)
+    #   edge-icell-1/  EIC bundle of Edge Node 1 (edge-icell-1, istio-gateways-1, ...)
+    #   edge-icell-2/  Second EIC bundle of Edge Node 1
+    #   edge-icell-3/  EIC bundle of Edge Node 2
+    # The pipeline creates all five folders and applies them in two passes:
+    #   1. wait-elm-zip -> apply-elm-resources (ELM folders only) -> meshes,
+    #      namespace labels, one restricted kubeconfig per Edge Node
+    #   2. register the Edge Nodes and deploy EIC in ELM, upload the EIC zips:
+    #      wait-eic-zip -> apply-eic-resources (EIC folders only) -> EIC namespace labels
+    # Earlier zips are archived into archive/ at start and EIC zips are archived
+    # after Round 1 apply so edge-icell-N/ folders are empty for Round 2 upgrades.
+    # The pipeline defaults match these two ELM and three EIC folders.
+    - name: elmZipFolders
+      value: "elm-1 elm-2"
+    - name: eicZipFolders
+      value: "edge-icell-1 edge-icell-2 edge-icell-3"
+
+    # --- EIC services parameters ---
+    - name: postgresVersion
+      value: "v15"
+    - name: postgresHA
+      value: "false"
+    - name: datastoreType
+      value: "redis"
+    - name: redisClusterType
+      value: "standard"
+
+    # --- Endpoint test parameters ---
+    - name: eicAuthSecretName
+      value: "eic-auth-secret"
+    - name: publicDNS
+      value: "false"
+
+    # --- Jira parameters ---
+    - name: jiraSecretName
+      value: "jira-secret-mj"
+    - name: jiraIssueKey
+      value: "SAPOCP-2288"
+
+    # --- Pipeline control ---
+    - name: skipTeardown
+      value: "false"
+  workspaces:
+    - name: source
+      volumeClaimTemplate:
+        spec:
+          accessModes: [ReadWriteMany]
+          storageClassName: ocs-storagecluster-cephfs
+          resources:
+            requests:
+              storage: 2Gi
