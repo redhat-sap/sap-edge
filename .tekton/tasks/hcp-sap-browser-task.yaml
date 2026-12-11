@@ -11,7 +11,8 @@ metadata:
 spec:
   description: >-
     Optional Playwright browser session for the SAP ELM and Integration Suite
-    steps of an HCP PipelineRun (phase deploy, upgrade or teardown). Chromium
+    steps of an HCP PipelineRun (phase deploy, upgrade, teardown, or run for
+    one chained session across the whole PipelineRun). Chromium
     runs on a virtual display in the task pod; the user reaches it through a
     per-run Route behind the OpenShift OAuth proxy (only users allowed to
     create pods/portforward in the pipeline namespace get through) and logs in
@@ -30,8 +31,9 @@ spec:
       type: string
       description: >-
         deploy (Edge Node, zips, EIC per cell, iFlows), upgrade (EIC upgrade
-        to eicUpgradeVersion) or teardown (delete the Edge Node created by
-        this run)
+        to eicUpgradeVersion), teardown (delete the Edge Node created by
+        this run), or run (one session across deploy, optional upgrade, and
+        teardown)
     - name: runnerImage
       type: string
       description: Image built with hack/sap-browser/Containerfile
@@ -105,16 +107,30 @@ spec:
       description: ServiceAccount the TaskRun runs as (taskRunSpecs); also the OAuth client of the proxy
     - name: sessionMinutes
       type: string
-      default: '360'
-      description: Session limit in minutes (1-600)
+      default: ''
+      description: Optional session limit in minutes (1-20160; empty = no extra bound, runs until teardown ends or the run stops)
     - name: loginMinutes
       type: string
       default: '30'
+    - name: keepAliveMinutes
+      type: string
+      default: '10'
+      description: Minutes between ELM keep-alive checks in a separate tab while idle in phase run (1-1440)
+    - name: skipTeardown
+      type: string
+      default: 'false'
+      description: true skips the ELM teardown part in phase run (the cluster stays, and so do its ELM entries)
   results:
     - name: outcome
       description: >-
         deployed, upgraded, nothing-to-upgrade, inspection-finished,
         edge-node-deleted, nothing-to-delete, handed-over or failed
+    - name: deployOutcome
+      description: "Deploy part outcome (deployed, handed-over, failed, or not-run)"
+    - name: upgradeOutcome
+      description: "Upgrade part outcome (upgraded, nothing-to-upgrade, handed-over, failed, or not-run)"
+    - name: teardownOutcome
+      description: "Teardown part outcome (edge-node-deleted, nothing-to-delete, handed-over, failed, or not-run)"
   workspaces:
     - name: source
       description: >-
@@ -311,8 +327,18 @@ spec:
           value: $(params.sessionMinutes)
         - name: SAP_BROWSER_LOGIN_MINUTES
           value: $(params.loginMinutes)
+        - name: SAP_BROWSER_KEEP_ALIVE_MINUTES
+          value: $(params.keepAliveMinutes)
+        - name: SKIP_TEARDOWN
+          value: $(params.skipTeardown)
         - name: SAP_BROWSER_RESULT_PATH
           value: $(results.outcome.path)
+        - name: SAP_BROWSER_DEPLOY_OUTCOME_PATH
+          value: $(results.deployOutcome.path)
+        - name: SAP_BROWSER_UPGRADE_OUTCOME_PATH
+          value: $(results.upgradeOutcome.path)
+        - name: SAP_BROWSER_TEARDOWN_OUTCOME_PATH
+          value: $(results.teardownOutcome.path)
       volumeMounts:
         - name: browser-runtime
           mountPath: /tmp
@@ -338,5 +364,18 @@ spec:
         if [[ ! -s "$(results.outcome.path)" ]]; then
           echo "SAP browser task reported no outcome: failed. The pipeline run continues on the manual path."
           printf 'failed' > "$(results.outcome.path)"
+        fi
+        if [[ ! -s "$(results.deployOutcome.path)" ]]; then
+          if [[ "${SAP_BROWSER_PHASE:-deploy}" == "deploy" || "${SAP_BROWSER_PHASE:-}" == "run" ]]; then
+            printf 'failed' > "$(results.deployOutcome.path)"
+          else
+            printf 'not-run' > "$(results.deployOutcome.path)"
+          fi
+        fi
+        if [[ ! -s "$(results.upgradeOutcome.path)" ]]; then
+          printf 'not-run' > "$(results.upgradeOutcome.path)"
+        fi
+        if [[ ! -s "$(results.teardownOutcome.path)" ]]; then
+          printf 'not-run' > "$(results.teardownOutcome.path)"
         fi
         exit 0
