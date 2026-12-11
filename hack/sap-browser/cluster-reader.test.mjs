@@ -18,6 +18,10 @@ test('route_paths_and_merge_patch', async () => {
   await client.get('route', 'my-route');
   assert.equal(requests[0].path, '/apis/route.openshift.io/v1/namespaces/test-namespace/routes/my-route');
 
+  // Test customrun path uses Tekton v1beta1 API
+  await client.get('customrun', 'my-approval');
+  assert.equal(requests[1].path, '/apis/tekton.dev/v1beta1/namespaces/test-namespace/customruns/my-approval');
+
   // Test patch uses merge-patch+json content type
   await client.patch('service', 'my-service', { spec: { type: 'LoadBalancer' } });
   const patchReq = requests.find(r => r.method === 'PATCH');
