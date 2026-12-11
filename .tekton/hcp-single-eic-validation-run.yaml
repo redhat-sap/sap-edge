@@ -68,7 +68,7 @@ spec:
     - name: jiraSecretName
       value: "jira-secret-mj"
     - name: jiraIssueKey
-      value: "SAPOCP-1979"
+      value: "SAPOCP-2288"
     - name: skipTeardown
       value: "false"
     # hubClusterName: name of the target hub cluster
