@@ -9,11 +9,13 @@ metadata:
   name: ossm3-prepare-namespaces-multi-stack
 spec:
   description: >-
-    Topology B (several SAP Edge Nodes on one hosted cluster): assign every
+    Dedicated meshes (several SAP Edge Nodes on one hosted cluster): assign every
     Edge Node stack's SAP namespaces to that stack's dedicated mesh, per
     KBA 7131840 "Assign SAP Namespaces to the Dedicated Mesh" and KBA 7149262.
     Stacks are discovered like in ossm3-configure-multi-stack-mesh (which must
-    run first). Per stack N: every namespace gets istio-discovery=sap-edge-mesh-N;
+    run first). Each edgelm-N defines a stack, and its edge-node-id identifies
+    all the namespaces for that stack, including those from multiple EIC cells.
+    Per stack N: every namespace gets istio-discovery=sap-edge-mesh-N;
     workload namespaces (istio-injection=enabled from the bundles, or already
     on a revision) get istio.io/rev set to the active revision of
     sap-mesh-istio-N read from the running control plane; istio-injection is
@@ -51,7 +53,7 @@ spec:
         HUB_KUBECONFIG_SECRET="$(params.hubKubeconfigSecretName)"
 
         echo "=========================================="
-        echo "OSSM3 Prepare Namespaces (Multi-Stack, topology B)"
+        echo "OSSM3 Prepare Namespaces (Multi-Stack)"
         echo "=========================================="
         echo "Hosted Cluster: ${CLUSTER_NAME}"
         echo "Cluster Namespace: ${CLUSTER_NS}"
@@ -113,28 +115,46 @@ spec:
         echo "✅ Successfully connected to hosted cluster"
 
         # --- Discover Edge Node stacks (keep identical in ossm3-configure-multi-stack-mesh and ossm3-prepare-namespaces-multi-stack) ---
-        # Stack N = the SAP namespaces (edgelm.sap.com/product=edgelm) named <role>-N.
-        # Fails on a name without -N, a stack without edgelm-N, a namespace without or a
-        # stack with more than one edgelm.sap.com/edge-node-id, or two stacks sharing one.
+        # edgelm-N defines stack N. Other SAP namespaces join by edge-node-id.
         echo ""
         echo "🔍 Discovering Edge Node stacks (edgelm.sap.com/product=edgelm)..."
         SAP_NS=$(oc get namespace -l edgelm.sap.com/product=edgelm -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.metadata.labels.edgelm\.sap\.com/edge-node-id}{"\n"}{end}' | sort -V)
-        STACKS=$(awk 'function err(m) { print "❌ " m > "/dev/stderr"; bad = 1 }
+        NS_STACKS=$(awk '
+          function err(message) {
+            print "❌ " message > "/dev/stderr"
+            bad = 1
+          }
           NF == 0 { next }
-          { n = $1; if (!sub(/.*-/, "", n) || n !~ /^[0-9]+$/) { err("SAP namespace " $1 " has no -<N> stack suffix"); next } }
-          $2 == "" { err("SAP namespace " $1 " has no edgelm.sap.com/edge-node-id label"); next }
-          !(n in id) { id[n] = $2; first[n] = $1 }
-          id[n] != $2 { err("Stack " n ": " $1 " has edgelm.sap.com/edge-node-id " $2 ", " first[n] " has " id[n]) }
-          $1 == "edgelm-" n { elm[n] = 1 }
-          END { for (n in id) { if (!(n in elm)) err("Stack " n " has no edgelm-" n " namespace")
-                  for (m in id) if (m < n && id[m] == id[n]) err("Stacks " m " and " n " share edgelm.sap.com/edge-node-id " id[n] " (one Edge Node is topology A)") }
-                if (bad) exit 1
-                for (n in id) print n }' <<< "${SAP_NS}" | sort -n | xargs) || exit 1
-        if [[ -z "${STACKS}" ]]; then
-          echo "❌ No namespaces labeled edgelm.sap.com/product=edgelm found (created by the restricted-resources bundles)"
-          exit 1
-        fi
-        awk '{ print "   " $0 }' <<< "${SAP_NS}"
+          $1 !~ /-[0-9]+$/ { err("SAP namespace " $1 " has no trailing -<digits> suffix"); next }
+          NF < 2 { err("SAP namespace " $1 " has no edgelm.sap.com/edge-node-id label"); next }
+          {
+            names[++count] = $1
+            ids[count] = $2
+          }
+          /^edgelm-[0-9]+ / {
+            if ($2 in elm) {
+              err(elm[$2] " and " $1 " share edgelm.sap.com/edge-node-id " $2)
+            } else {
+              elm[$2] = $1
+            }
+          }
+          END {
+            if (!length(elm)) err("No edgelm-<N> namespace with an edge-node-id found")
+            for (i = 1; i <= count; i++) {
+              id = ids[i]
+              if (!(id in elm)) {
+                err("SAP namespace " names[i] " has edgelm.sap.com/edge-node-id " id " with no matching edgelm-<N> namespace")
+              }
+            }
+            if (bad) exit 1
+            for (i = 1; i <= count; i++) {
+              id = ids[i]
+              print names[i], id, substr(elm[id], length("edgelm-") + 1)
+            }
+          }' <<< "${SAP_NS}") || exit 1
+        STACKS=$(awk '!seen[$3]++ { print $3 }' <<< "${NS_STACKS}" | sort -n | paste -sd ' ' -)
+        echo "   Namespace Edge-Node-ID Stack"
+        awk '{ print "   " $0 }' <<< "${NS_STACKS}"
         echo "✅ Stacks: ${STACKS}"
         printf '%s' "${STACKS}" > "$(results.stacks.path)"
         # --- End of stack discovery ---
@@ -145,8 +165,10 @@ spec:
         # IstioRevision fallback matches on spec.namespace (the control plane namespace).
         echo ""
         echo "🔍 Resolving the active revision of every stack's control plane..."
+        read -r -a STACK_INDICES <<< "${STACKS}"
         REVISION=()
-        for N in ${STACKS}; do
+        for I in "${!STACK_INDICES[@]}"; do
+          N="${STACK_INDICES[I]}"
           MESH_NS="istio-system-sap-edge-${N}"
           REV=$(oc get istio "sap-mesh-istio-${N}" -n "${MESH_NS}" -o jsonpath='{.status.activeRevisionName}' 2>/dev/null || true)
           if [[ -z "${REV}" ]]; then
@@ -158,7 +180,7 @@ spec:
             echo "   ossm3-configure-multi-stack-mesh must run first and its control planes must be Ready."
             exit 1
           fi
-          REVISION[N]="${REV}"
+          REVISION[I]="${REV}"
           echo "   Stack ${N}: sap-mesh-istio-${N} active revision ${REV}"
         done
 
@@ -169,13 +191,14 @@ spec:
         # injection label on secrets; istio-injection removed everywhere. Only these keys are
         # touched, the bundles' edgelm.sap.com/* ownership labels stay as they are.
         # SCC role = namespace name with the -N suffix stripped; every stack gets the same values.
-        for N in ${STACKS}; do
+        for I in "${!STACK_INDICES[@]}"; do
+          N="${STACK_INDICES[I]}"
           DISCOVERY_LABEL="sap-edge-mesh-${N}"
-          REV="${REVISION[N]}"
+          REV="${REVISION[I]}"
           STACK_NS=()
           while IFS= read -r NS; do
             STACK_NS+=("${NS}")
-          done < <(awk -v n="${N}" '{ s = $1; sub(/.*-/, "", s) } s == n { print $1 }' <<< "${SAP_NS}")
+          done < <(awk -v n="${N}" '($3 "") == (n "") { print $1 }' <<< "${NS_STACKS}")
           echo ""
           echo "🏷️ Stack ${N}: istio-discovery=${DISCOVERY_LABEL}, workloads istio.io/rev=${REV}"
           for NS in "${STACK_NS[@]}"; do
@@ -228,7 +251,8 @@ spec:
         echo ""
         echo "=========================================="
         echo "✅ Namespace preparation completed (multi-stack)"
-        for N in ${STACKS}; do
-          echo "   Stack ${N}: istio-discovery=sap-edge-mesh-${N}, sidecar injection via istio.io/rev=${REVISION[N]}"
+        for I in "${!STACK_INDICES[@]}"; do
+          N="${STACK_INDICES[I]}"
+          echo "   Stack ${N}: istio-discovery=sap-edge-mesh-${N}, sidecar injection via istio.io/rev=${REVISION[I]}"
         done
         echo "=========================================="
