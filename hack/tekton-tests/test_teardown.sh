@@ -50,16 +50,16 @@ assert_called "^delete configmap cluster-info-hcp-c1 --ignore-not-found=true$"
 assert_called "^delete secret eic-credentials-hcp-c1 --ignore-not-found=true$"
 assert_called "^delete secret cloud-connector-c1 --ignore-not-found=true$"
 
-for N in 1 2; do
+for N in 1 2 3; do
   assert_called "^delete configmap/cluster-info-hcp-c1-${N} -n pipeline-ns --ignore-not-found=true$"
   assert_called "^delete configmap/route-info-hcp-c1-${N} -n pipeline-ns --ignore-not-found=true$"
   assert_called "^delete secret/edgelm-kubeconfig-generated-c1-${N} -n pipeline-ns --ignore-not-found=true$"
   assert_called "^delete secret/eic-credentials-hcp-c1-eic-${N} -n pipeline-ns --ignore-not-found=true$"
 done
 
-# Exactly these 3 + 8 deletions, nothing broader (no label/prefix sweeps)
+# Exactly these 3 + 12 deletions, nothing broader (no label/prefix sweeps)
 DELETES=$(grep -c "^delete " "${FAKE_OC_LOG}" || true)
-[[ "${DELETES}" -eq 11 ]] || { cat "${FAKE_OC_LOG}"; fail "expected 11 deletions, got ${DELETES}"; }
+[[ "${DELETES}" -eq 15 ]] || { cat "${FAKE_OC_LOG}"; fail "expected 15 deletions, got ${DELETES}"; }
 assert_not_called "c10"
 assert_not_called "other"
 assert_not_called "delete .*(--all|-l |--selector)"

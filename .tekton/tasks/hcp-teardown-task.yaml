@@ -256,8 +256,8 @@ spec:
         oc delete secret "${CREDS_SECRET_NAME}" --ignore-not-found=true && echo "   Deleted secret: ${CREDS_SECRET_NAME}" || true
 
         # Per-cell / per-stack artifacts of the multi-EIC pipelines (cells of
-        # hcp-ossm3-multi-eic-validation, stacks of hcp-ossm3-multi-edge-node-validation;
-        # N = 1, 2). Their tasks create them with the in-cluster service account in
+        # hcp-ossm3-multi-eic-validation and hcp-ossm3-mixed-edge-node-validation,
+        # stacks of hcp-ossm3-multi-edge-node-validation; N = 1, 2, 3). Their tasks create them with the in-cluster service account in
         # the pipeline namespace, so delete them there. Only exact names derived
         # from this cluster are used and missing ones are a no-op (other pipelines
         # never create them). A name that is also the default artifact name of
@@ -285,7 +285,7 @@ spec:
           fi
         }
 
-        for N in 1 2; do
+        for N in 1 2 3; do
           delete_pipeline_artifact "configmap/cluster-info-hcp-${CLUSTER_NAME}-${N}" "${CLUSTER_NAME}-${N}"
           delete_pipeline_artifact "configmap/route-info-hcp-${CLUSTER_NAME}-${N}" "${CLUSTER_NAME}-${N}"
           delete_pipeline_artifact "secret/edgelm-kubeconfig-generated-${CLUSTER_NAME}-${N}" "${CLUSTER_NAME}-${N}"
