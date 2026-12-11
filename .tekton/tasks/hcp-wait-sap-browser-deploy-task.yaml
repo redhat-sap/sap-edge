@@ -1,0 +1,222 @@
+# SPDX-FileCopyrightText: 2026 SAP edge team
+# SPDX-FileContributor: Manjun Jiao (@mjiao)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: hcp-wait-sap-browser-deploy
+spec:
+  description: >-
+    Wait for the deploy part of a long-lived sap-browser-session TaskRun to
+    finish before opening approval-elm-eic-iflow-deployed. Polls S3 for
+    <s3Prefix>.browser/deploy-outcome.json matching this PipelineRun UID, or
+    unblocks if sap-browser-session finishes, is skipped, or the PipelineRun is
+    stopping. Never fails the run for a browser outcome.
+  params:
+    - name: obcName
+      type: string
+      description: "Name of the ObjectBucketClaim (OBC) — used to look up the S3 credentials Secret and endpoint ConfigMap"
+      default: "sap-eic-restricted-cluster-config-resources"
+    - name: s3Prefix
+      type: string
+      description: "S3 key prefix of the deployment (e.g. restricted-resources/<clusterName>/)"
+    - name: pipelineRun
+      type: string
+      description: "Name of the enclosing PipelineRun ($(context.pipelineRun.name))"
+    - name: pipelineRunUID
+      type: string
+      description: "UID of the enclosing PipelineRun ($(context.pipelineRun.uid))"
+    - name: browserTaskName
+      type: string
+      description: "PipelineTask name of the browser session task"
+      default: "sap-browser-session"
+    - name: pollSeconds
+      type: string
+      description: "Seconds to wait between polls"
+      default: "15"
+  steps:
+    - name: wait-sap-browser-deploy
+      image: registry.access.redhat.com/ubi9/ubi
+      env:
+        - name: AWS_ACCESS_KEY_ID
+          valueFrom:
+            secretKeyRef:
+              name: $(params.obcName)
+              key: AWS_ACCESS_KEY_ID
+        - name: AWS_SECRET_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              name: $(params.obcName)
+              key: AWS_SECRET_ACCESS_KEY
+        - name: BUCKET_HOST
+          valueFrom:
+            configMapKeyRef:
+              name: $(params.obcName)
+              key: BUCKET_HOST
+        - name: BUCKET_PORT
+          valueFrom:
+            configMapKeyRef:
+              name: $(params.obcName)
+              key: BUCKET_PORT
+        - name: BUCKET_NAME
+          valueFrom:
+            configMapKeyRef:
+              name: $(params.obcName)
+              key: BUCKET_NAME
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+
+        S3_PREFIX="$(params.s3Prefix)"
+        PIPELINE_RUN="$(params.pipelineRun)"
+        PIPELINE_RUN_UID="$(params.pipelineRunUID)"
+        BROWSER_TASK_NAME="$(params.browserTaskName)"
+        POLL_SECONDS="$(params.pollSeconds)"
+        PIPELINE_NS="$(context.taskRun.namespace)"
+        PREFIX="${S3_PREFIX%/}/"
+        MARKER_KEY="${PREFIX}.browser/deploy-outcome.json"
+
+        echo "=========================================="
+        echo "Wait for SAP Browser Deploy"
+        echo "=========================================="
+        echo "S3 Bucket: ${BUCKET_NAME}"
+        echo "Marker Key: ${MARKER_KEY}"
+        echo "PipelineRun: ${PIPELINE_RUN} (UID: ${PIPELINE_RUN_UID})"
+        echo "Browser Task: ${BROWSER_TASK_NAME}"
+        echo "=========================================="
+
+        if [[ -z "${S3_PREFIX}" || -z "${PIPELINE_RUN}" || -z "${PIPELINE_RUN_UID}" ]]; then
+          echo "⚠️  Missing required parameters; continuing without waiting."
+          exit 0
+        fi
+
+        # Install required tools
+        echo "📦 Installing required packages..."
+        dnf install -y unzip jq > /dev/null 2>&1
+
+        echo "📦 Installing OpenShift CLI..."
+        curl -sL https://mirror.openshift.com/pub/openshift-v4/clients/ocp/stable/openshift-client-linux.tar.gz -o /tmp/oc.tar.gz
+        tar xzf /tmp/oc.tar.gz -C /tmp
+        mv /tmp/oc /usr/local/bin/
+        rm -f /tmp/oc.tar.gz
+        oc version --client
+
+        echo "📦 Installing AWS CLI..."
+        curl -sL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o /tmp/awscliv2.zip
+        unzip -q /tmp/awscliv2.zip -d /tmp
+        /tmp/aws/install --bin-dir /usr/local/bin --install-dir /usr/local/aws-cli
+        rm -rf /tmp/awscliv2.zip /tmp/aws
+        aws --version
+
+        S3_ENDPOINT="https://${BUCKET_HOST}:${BUCKET_PORT}"
+        s3() { aws "$@" --endpoint-url "${S3_ENDPOINT}" --no-verify-ssl; }
+
+        WORK_DIR=$(mktemp -d)
+        trap 'rm -rf "${WORK_DIR}"' EXIT
+        ERR_FILE="${WORK_DIR}/stderr.log"
+        MARKER_FILE="${WORK_DIR}/deploy-outcome.json"
+
+        STALE_LOGGED="false"
+        OC_FAILURES=0
+        POLL_COUNT=0
+        DEPLOY_OUTCOME=""
+        BROWSER_STATE="pending"
+
+        check_marker() {
+          local LISTING
+          LISTING=$(s3 s3 ls "s3://${BUCKET_NAME}/${MARKER_KEY}" 2>"${ERR_FILE}" || true)
+          if [[ -z "${LISTING}" ]]; then
+            return 1
+          fi
+          rm -f "${MARKER_FILE}"
+          if ! s3 s3 cp "s3://${BUCKET_NAME}/${MARKER_KEY}" "${MARKER_FILE}" > /dev/null 2>"${ERR_FILE}"; then
+            return 1
+          fi
+          local MARKER_UID
+          MARKER_UID=$(jq -r '.pipelineRunUID // ""' "${MARKER_FILE}" 2>/dev/null || true)
+          if [[ "${MARKER_UID}" != "${PIPELINE_RUN_UID}" ]]; then
+            if [[ "${STALE_LOGGED}" == "false" ]]; then
+              echo "ℹ️  Ignoring stale deploy marker from another PipelineRun (UID: ${MARKER_UID:-unknown})."
+              STALE_LOGGED="true"
+            fi
+            return 1
+          fi
+          DEPLOY_OUTCOME=$(jq -r '.outcome // "unknown"' "${MARKER_FILE}" 2>/dev/null || echo "unknown")
+          return 0
+        }
+
+        check_browser_task_state() {
+          BROWSER_STATE="pending"
+          local PR_JSON PR_STATUS PR_REASON IS_SKIPPED TR_NAME TR_JSON TR_OWNED TR_STATUS
+          PR_JSON=$(oc -n "${PIPELINE_NS}" get pipelinerun "${PIPELINE_RUN}" -o json 2>"${ERR_FILE}" || true)
+          if [[ -z "${PR_JSON}" ]]; then
+            OC_FAILURES=$((OC_FAILURES + 1))
+            if [[ $((OC_FAILURES % 10)) -eq 1 ]]; then
+              echo "⚠️  reading PipelineRun ${PIPELINE_RUN} failed; retrying"
+            fi
+            return 0
+          fi
+
+          PR_STATUS=$(printf '%s' "${PR_JSON}" | jq -r '([.status.conditions[]? | select(.type == "Succeeded") | .status] | first) // ""')
+          if [[ "${PR_STATUS}" == "True" || "${PR_STATUS}" == "False" ]]; then
+            BROWSER_STATE="pipeline-finished"
+            return 0
+          fi
+
+          PR_REASON=$(printf '%s' "${PR_JSON}" | jq -r '([.status.conditions[]? | select(.type == "Succeeded") | .reason] | first) // ""')
+          case "${PR_REASON}" in
+            PipelineRunStopping|CancelledRunningFinally|StoppedRunningFinally|Cancelled)
+              BROWSER_STATE="pipeline-stopping"
+              return 0
+              ;;
+          esac
+
+          IS_SKIPPED=$(printf '%s' "${PR_JSON}" | jq -r --arg name "${BROWSER_TASK_NAME}" '([.status.skippedTasks[]? | select(.name == $name)] | length) > 0')
+          if [[ "${IS_SKIPPED}" == "true" ]]; then
+            BROWSER_STATE="skipped"
+            return 0
+          fi
+
+          TR_NAME=$(printf '%s' "${PR_JSON}" | jq -r --arg name "${BROWSER_TASK_NAME}" '([.status.childReferences[]? | select(.pipelineTaskName == $name and .kind == "TaskRun") | .name] | first) // ""')
+          if [[ -n "${TR_NAME}" ]]; then
+            TR_JSON=$(oc -n "${PIPELINE_NS}" get taskrun "${TR_NAME}" -o json 2>"${ERR_FILE}" || true)
+            if [[ -n "${TR_JSON}" ]]; then
+              TR_OWNED=$(printf '%s' "${TR_JSON}" | jq -r --arg uid "${PIPELINE_RUN_UID}" '([.metadata.ownerReferences[]? | select(.uid == $uid)] | length) > 0')
+              if [[ "${TR_OWNED}" == "true" ]]; then
+                TR_STATUS=$(printf '%s' "${TR_JSON}" | jq -r '([.status.conditions[]? | select(.type == "Succeeded") | .status] | first) // ""')
+                if [[ "${TR_STATUS}" == "True" ]]; then
+                  BROWSER_STATE="task-succeeded"
+                  return 0
+                elif [[ "${TR_STATUS}" == "False" ]]; then
+                  BROWSER_STATE="task-failed"
+                  return 0
+                fi
+              fi
+            fi
+          fi
+        }
+
+        echo ""
+        echo "⏳ Waiting for ${BROWSER_TASK_NAME} deploy part (marker or TaskRun completion)..."
+        while true; do
+          if check_marker; then
+            echo "✅ Browser deploy marker received (outcome: ${DEPLOY_OUTCOME})"
+            exit 0
+          fi
+          check_browser_task_state
+          if [[ "${BROWSER_STATE}" != "pending" ]]; then
+            if check_marker; then
+              echo "✅ Browser deploy marker received (outcome: ${DEPLOY_OUTCOME})"
+              exit 0
+            fi
+            echo "ℹ️  ${BROWSER_TASK_NAME} ended with state '${BROWSER_STATE}'; continuing."
+            exit 0
+          fi
+          POLL_COUNT=$((POLL_COUNT + 1))
+          if [[ $((POLL_COUNT % 20)) -eq 0 ]]; then
+            echo "⏳ Still waiting for ${BROWSER_TASK_NAME} deploy part (poll ${POLL_COUNT})..."
+          fi
+          sleep "${POLL_SECONDS}"
+        done

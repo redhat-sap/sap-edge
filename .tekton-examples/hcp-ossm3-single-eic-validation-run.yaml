@@ -30,12 +30,11 @@ metadata:
 spec:
   pipelineRef:
     name: hcp-ossm3-single-eic-validation-pipeline
-  # When enabling sapBrowserMode, uncomment (the browser tasks run as the
-  # ServiceAccount from hack/sap-browser/hcp-runner-rbac.yaml):
+  # When enabling sapBrowserMode, uncomment (the browser session runs as the
+  # ServiceAccount from hack/sap-browser/hcp-runner-rbac.yaml;
+  # wait-sap-browser-deploy keeps the default pipeline ServiceAccount):
   # taskRunSpecs:
-  #   - pipelineTaskName: sap-browser-deploy
-  #     serviceAccountName: hcp-sap-browser-runner
-  #   - pipelineTaskName: sap-browser-teardown
+  #   - pipelineTaskName: sap-browser-session
   #     serviceAccountName: hcp-sap-browser-runner
   timeouts:
     pipeline: "336h"      # Total pipeline timeout (14 days)
@@ -127,6 +126,8 @@ spec:
     #   value: ""
     # - name: sapEicUpgradeVersion
     #   value: ""
+    # - name: sapBrowserKeepAliveMinutes
+    #   value: "10"
 
     # --- Observability (optional) ---
     # LokiStack logging, distributed tracing (Tempo, OTel, Kiali) and Perses

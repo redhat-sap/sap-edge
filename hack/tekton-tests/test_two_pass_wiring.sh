@@ -145,14 +145,14 @@ SPECS = {
             "prepare-namespaces": {"apply-elm-resources"},
             "configure-mesh": {"prepare-namespaces"},
             "generate-sa-based-kubeconfig": {"configure-mesh"},
-            # Not after sap-browser-deploy: that session waits for configure-mesh-eic
+            # Not after wait-sap-browser-deploy: sap-browser-session waits for configure-mesh-eic
             "wait-eic-zip": {"get-all-accesses"},
             "apply-eic-resources": {"wait-eic-zip"},
             "prepare-namespaces-eic": {"apply-eic-resources"},
             "configure-mesh-eic": {"prepare-namespaces-eic"},
             "enable-monitoring": {"configure-mesh-eic"},
-            # The optional deploy session deploys EIC and the iFlows; skipped when disabled
-            "approval-elm-eic-iflow-deployed": {"configure-mesh-eic", "enable-monitoring", "sap-browser-deploy"},
+            # wait-sap-browser-deploy waits for sap-browser-session's deploy part; skipped when disabled
+            "approval-elm-eic-iflow-deployed": {"configure-mesh-eic", "enable-monitoring", "wait-sap-browser-deploy"},
         },
         "task_refs": {
             "prepare-namespaces-eic": "ossm3-prepare-namespaces",
