@@ -1,0 +1,459 @@
+// SPDX-FileCopyrightText: 2026 SAP edge team
+// SPDX-FileContributor: Manjun Jiao (@mjiao)
+// SPDX-License-Identifier: Apache-2.0
+// cspell:words domcontentloaded
+
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { main } from './hcp-pipeline.mjs';
+import { SetupError } from './inputs.mjs';
+import { finishSession } from './session.mjs';
+
+const ELM = 'https://elm.example.com/';
+const ROUTE_URL = 'https://sapb-hcp-c1-sap-edge-ci.apps.example.com/vnc.html?autoconnect=1&resize=remote&path=websockify';
+
+async function folderTest(work) {
+  const directory = await mkdtemp(join(tmpdir(), 'single-session-test-'));
+  try { await work(directory); } finally { await rm(directory, { recursive: true, force: true }); }
+}
+
+const base64 = (value) => Buffer.from(value).toString('base64');
+
+function secret(data) {
+  return { data: Object.fromEntries(Object.entries(data).map(([key, value]) => [key, base64(value)])) };
+}
+
+function environment(directory, overrides = {}) {
+  return {
+    SAP_BROWSER_MODE: 'auto',
+    SAP_BROWSER_PHASE: 'run',
+    SAP_ELM_URL: ELM,
+    PIPELINE_NAMESPACE: 'sap-edge-ci',
+    PIPELINE_RUN: 'hcp-run-1',
+    PIPELINE_RUN_UID: 'run-uid-1',
+    HOSTED_CLUSTER_NAME: 'hcp-c1',
+    POD_NAME: 'hcp-run-1-sap-browser-session-pod',
+    POD_UID: 'pod-uid-1',
+    TASKRUN_NAME: 'hcp-run-1-sap-browser-session',
+    RUNNER_SERVICE_ACCOUNT: 'hcp-sap-browser-runner',
+    POD_SERVICE_ACCOUNT: 'hcp-sap-browser-runner',
+    S3_PREFIX: 'restricted-resources/hcp-c1/',
+    CELL_COUNT: '',
+    DATASTORE_TYPE: 'redis',
+    HIGH_AVAILABILITY: 'false',
+    DEPLOYMENT_NAME_PREFIX: 'pr-7',
+    SAP_EIC_SOLUTION: 'Edge Integration Cell (dev)',
+    SAP_EIC_KEY_ALIAS: 'slv-ic',
+    SAP_EIC_INSTALL_VERSION: '',
+    SAP_EIC_UPGRADE_VERSION: '',
+    REGISTRY_SECRET: 'eli-quay-robot',
+    PROXY_CONFIGURED: 'false',
+    SKIP_TEARDOWN: 'false',
+    BUCKET_HOST: 's3.openshift-storage.svc',
+    BUCKET_PORT: '443',
+    BUCKET_NAME: 'hcp-bucket-1',
+    AWS_ACCESS_KEY_ID: 'access-key-id',
+    AWS_SECRET_ACCESS_KEY: 'aws-secret-value',
+    CLUSTER_EDGE_NODE_ID: '',
+    HUB_KUBECONFIG_SECRET_NAME: '',
+    SAP_BROWSER_SESSION_MINUTES: '',
+    SAP_BROWSER_KEEP_ALIVE_MINUTES: '10',
+    SAP_BROWSER_SESSION_DIR: directory,
+    SAP_BROWSER_RESULT_PATH: join(directory, 'outcome'),
+    SAP_BROWSER_DEPLOY_OUTCOME_PATH: join(directory, 'deploy-outcome'),
+    SAP_BROWSER_UPGRADE_OUTCOME_PATH: join(directory, 'upgrade-outcome'),
+    SAP_BROWSER_TEARDOWN_OUTCOME_PATH: join(directory, 'teardown-outcome'),
+    ...overrides,
+  };
+}
+
+function memoryS3() {
+  const objects = new Map();
+  return {
+    objects,
+    async put(file, key) { objects.set(key, await readFile(file, 'utf8')); },
+    async get(key, file) {
+      if (!objects.has(key)) throw new SetupError('Missing object');
+      await writeFile(file, objects.get(key));
+    },
+    async list(prefix) {
+      return [...objects.keys()].filter((key) => key.startsWith(prefix)).map((key) => ({ key }));
+    },
+  };
+}
+
+function createFakeCluster(gates = {}) {
+  const resources = new Map([
+    ['pipelinerun/hcp-run-1', {
+      metadata: { uid: 'run-uid-1' },
+      spec: {
+        pipelineRef: { name: 'hcp-ossm3-single-eic-validation-pipeline' },
+        params: [{ name: 'hostedClusterName', value: 'hcp-c1' }],
+      },
+      status: { childReferences: [] },
+    }],
+    ['secret/eli-quay-robot', secret({
+      registry: 'quay.apps.eli.example.com', username: 'robot', password: 'robot-secret-value', 'ca.crt': 'registry-ca-pem',
+    })],
+    ['secret/edgelm-kubeconfig-generated-hcp-c1', secret({ kubeconfig: 'restricted-kubeconfig' })],
+    ['secret/eic-credentials-hcp-hcp-c1', secret({
+      'postgres-host': 'edgedb-primary.svc', 'postgres-port': '5432', 'postgres-dbname': 'edgedb',
+      'postgres-user': 'edgedb', 'postgres-password': 'pg-secret-value', 'postgres-tls-root-cert': 'pg-ca',
+      'redis-address': 'redb.svc:6379', 'redis-password': 'redis-secret-value',
+      'redis-server-name': 'rec.svc', 'redis-tls-cert': 'redis-ca', 'ingress-domain': 'apps.example.com',
+    })],
+  ]);
+
+  const setGate = (gateName, status) => {
+    const run = resources.get('pipelinerun/hcp-run-1');
+    const crName = `cr-${gateName}`;
+    if (!run.status.childReferences.some((c) => c.pipelineTaskName === gateName)) {
+      run.status.childReferences.push({ name: crName, kind: 'CustomRun', pipelineTaskName: gateName });
+    }
+    resources.set(`customrun/${crName}`, {
+      metadata: { ownerReferences: [{ uid: 'run-uid-1' }] },
+      status: status ? { conditions: [{ type: 'Succeeded', status }] } : { conditions: [{ type: 'Succeeded', status: 'Unknown', reason: 'Pending' }] },
+    });
+  };
+  for (const [name, status] of Object.entries(gates)) setGate(name, status);
+
+  return {
+    resources,
+    setGate,
+    async get(kind, name) {
+      const val = resources.get(`${kind}/${name}`);
+      if (!val) throw new SetupError(`Cannot read ${kind}/${name}.`);
+      return structuredClone(val);
+    },
+  };
+}
+
+function harness({ cluster = createFakeCluster(), flows = {}, deps = {}, pages = [] } = {}) {
+  const calls = [];
+  const logs = [];
+  const s3 = memoryS3();
+  const browser = new EventEmitter();
+  browser.closed = false;
+  browser.disconnect = () => {
+    if (browser.closed) return;
+    browser.closed = true;
+    browser.emit('disconnected');
+  };
+  browser.close = async () => { calls.push('browser.close'); browser.disconnect(); };
+
+  let pageCounter = 0;
+  const makePage = (label) => ({
+    label,
+    async goto(url) { calls.push(['goto', label, url]); },
+    async bringToFront() { calls.push(['bringToFront', label]); },
+    async waitForURL(predicate) {
+      calls.push(['waitForURL', label]);
+      if (!predicate(new URL(ELM))) throw new Error('unexpected origin');
+    },
+    getByRole(role, options) {
+      return { waitFor: async () => { calls.push(['heading', label, role, options.name]); } };
+    },
+    url() { return ELM; },
+    async pause() { calls.push(['pause', label]); },
+    ...(pages[pageCounter] || {}),
+  });
+
+  browser.newContext = async () => ({
+    setDefaultTimeout() {},
+    async newPage() {
+      const label = pageCounter === 0 ? 'main' : `tab-${pageCounter}`;
+      const p = makePage(label);
+      pageCounter++;
+      calls.push(['newPage', label]);
+      return p;
+    },
+  });
+
+  return {
+    calls, logs, s3, browser, cluster,
+    deps: {
+      client: {
+        get: (kind, name) => cluster.get(kind, name),
+        async create() { throw new Error('unexpected create'); },
+        async patch() { throw new Error('unexpected patch'); },
+        async remove() { throw new Error('unexpected remove'); },
+      },
+      async openRoute(client, options) {
+        calls.push(['openRoute', options.name]);
+        return { url: ROUTE_URL, close: async () => { calls.push('route.close'); } };
+      },
+      async launchBrowser() { calls.push('launchBrowser'); return browser; },
+      s3Factory() { return s3; },
+      async waitForPipelineTask(read, options) { calls.push(['waitForPipelineTask', options.pipelineTaskName]); },
+      flows: {
+        async deploy(ctx) {
+          await ctx.loadCells();
+          calls.push('flow:deploy');
+          return 'deployed';
+        },
+        async upgrade(ctx) {
+          calls.push(['flow:upgrade', ctx.version]);
+          return 'upgraded';
+        },
+        async teardown() {
+          calls.push('flow:teardown');
+          return 'edge-node-deleted';
+        },
+        ...flows,
+      },
+      steps: { name: 'fake-steps' },
+      contextPassword: () => 'context-pw',
+      log: (line) => logs.push(String(line)),
+      logError: (line) => logs.push(String(line)),
+      pollMs: 5,
+      finishInterval: 5,
+      ...deps,
+    },
+  };
+}
+
+async function waitForState(directory, expected) {
+  for (let i = 0; i < 400; i++) {
+    try {
+      const status = JSON.parse(await readFile(join(directory, 'status.json'), 'utf8'));
+      if (status.state === expected) return status;
+    } catch (error) {
+      if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
+    }
+    await delay(5);
+  }
+  assert.fail(`Session did not reach ${expected}`);
+}
+
+test('chained_deploy_upgrade_teardown_uses_one_login_and_navigates_to_elm', async () => folderTest(async (directory) => {
+  const cluster = createFakeCluster({ 'approval-second-test-round': null, 'approval-teardown': 'True' });
+  const h = harness({ cluster });
+
+  const outcome = await main(environment(directory, { SAP_EIC_UPGRADE_VERSION: '8.49.1' }), h.deps);
+  assert.equal(outcome, 'edge-node-deleted');
+  assert.equal(h.calls.filter((c) => c === 'launchBrowser').length, 1);
+  assert.equal(h.calls.filter((c) => Array.isArray(c) && c[0] === 'waitForURL' && c[1] === 'main').length, 3);
+  assert.deepEqual(
+    h.calls.filter((c) => c === 'flow:deploy' || c === 'flow:teardown' || (Array.isArray(c) && c[0] === 'flow:upgrade')),
+    ['flow:deploy', ['flow:upgrade', '8.49.1'], 'flow:teardown']
+  );
+  // Returns main tab to ELM URL before upgrade and teardown.
+  assert.equal(h.calls.filter((c) => Array.isArray(c) && c[0] === 'goto' && c[1] === 'main' && c[2] === ELM).length, 3);
+  assert.deepEqual(
+    JSON.parse(h.s3.objects.get('restricted-resources/hcp-c1/.browser/deploy-outcome.json')),
+    { pipelineRunUID: 'run-uid-1', outcome: 'deployed' }
+  );
+  assert.equal(await readFile(join(directory, 'deploy-outcome'), 'utf8'), 'deployed');
+  assert.equal(await readFile(join(directory, 'upgrade-outcome'), 'utf8'), 'upgraded');
+  assert.equal(await readFile(join(directory, 'teardown-outcome'), 'utf8'), 'edge-node-deleted');
+}));
+
+test('empty_upgrade_version_skips_upgrade_without_waiting', async () => folderTest(async (directory) => {
+  const cluster = createFakeCluster({ 'approval-teardown': 'True' });
+  const h = harness({ cluster });
+  const gateWaits = [];
+  h.deps.waitForApprovalGate = async (read, opts) => {
+    gateWaits.push(opts.approvalTaskName);
+    return 'approved';
+  };
+  const outcome = await main(environment(directory, { SAP_EIC_UPGRADE_VERSION: '' }), h.deps);
+  assert.equal(outcome, 'edge-node-deleted');
+  assert.deepEqual(gateWaits, ['approval-teardown']);
+  assert.equal(await readFile(join(directory, 'upgrade-outcome'), 'utf8'), 'not-run');
+}));
+
+test('teardown_gate_rejected_skipped_stopping_and_skipTeardown', async () => folderTest(async (directory) => {
+  for (const [gateState, envOverrides] of [
+    ['rejected', {}],
+    ['skipped', {}],
+    ['run-stopping', {}],
+    ['approved', { SKIP_TEARDOWN: 'true' }],
+  ]) {
+    const subDir = await mkdtemp(join(directory, 'case-'));
+    const h = harness({
+      deps: { waitForApprovalGate: async () => gateState },
+    });
+    const outcome = await main(environment(subDir, envOverrides), h.deps);
+    assert.equal(outcome, 'deployed');
+    assert.ok(!h.calls.includes('flow:teardown'));
+    assert.equal(await readFile(join(subDir, 'teardown-outcome'), 'utf8'), 'not-run');
+    assert.ok(h.logs.some((l) => l.includes('Skipping browser teardown') && l.includes('remain in ELM')));
+  }
+}));
+
+test('handover_then_finish_clears_marker_and_continues_to_next_part', async () => folderTest(async (directory) => {
+  const cluster = createFakeCluster({ 'approval-teardown': 'True' });
+  // Simulate a stale finish file left from earlier.
+  await writeFile(join(directory, 'finish'), '');
+  let deployCalls = 0;
+  const h = harness({
+    cluster,
+    flows: {
+      async deploy() {
+        deployCalls++;
+        // Fail BEFORE loadCells() is called so teardown tests lazy ensureCells().
+        throw new Error('Add Edge Node failed');
+      },
+    },
+  });
+  const running = main(environment(directory), h.deps);
+  await waitForState(directory, 'failed');
+  assert.equal(deployCalls, 1);
+  // Deploy marker is NOT written until operator runs control.mjs finish.
+  assert.equal(h.s3.objects.has('restricted-resources/hcp-c1/.browser/deploy-outcome.json'), false);
+
+  await finishSession(directory);
+  const outcome = await running;
+  assert.equal(outcome, 'edge-node-deleted');
+  assert.deepEqual(
+    JSON.parse(h.s3.objects.get('restricted-resources/hcp-c1/.browser/deploy-outcome.json')),
+    { pipelineRunUID: 'run-uid-1', outcome: 'handed-over' }
+  );
+  assert.equal(await readFile(join(directory, 'deploy-outcome'), 'utf8'), 'handed-over');
+  assert.equal(await readFile(join(directory, 'teardown-outcome'), 'utf8'), 'edge-node-deleted');
+}));
+
+test('chromium_closed_mid_run_writes_deploy_marker_and_logs_manual_steps', async () => folderTest(async (directory) => {
+  const cluster = createFakeCluster();
+  const h = harness({
+    cluster,
+    flows: {
+      async deploy() {
+        h.browser.disconnect();
+        await delay(50);
+        return 'deployed';
+      },
+    },
+  });
+  const outcome = await main(environment(directory), h.deps);
+  assert.equal(outcome, 'failed');
+  assert.deepEqual(
+    JSON.parse(h.s3.objects.get('restricted-resources/hcp-c1/.browser/deploy-outcome.json')),
+    { pipelineRunUID: 'run-uid-1', outcome: 'failed' }
+  );
+  assert.equal(await readFile(join(directory, 'deploy-outcome'), 'utf8'), 'failed');
+  assert.equal(await readFile(join(directory, 'upgrade-outcome'), 'utf8'), 'not-run');
+  assert.equal(await readFile(join(directory, 'teardown-outcome'), 'utf8'), 'not-run');
+  assert.ok(h.logs.some((l) => l.includes('Delete the EIC deployment and the Edge Node hcp-c1 in ELM')));
+}));
+
+test('keepalive_detects_logout_waits_without_limit_and_resumes_on_separate_tab', async () => folderTest(async (directory) => {
+  const cluster = createFakeCluster();
+  let loggedIn = true;
+  let keepAliveTabChecks = 0;
+  let gateChecks = 0;
+
+  const h = harness({
+    cluster,
+    pages: [
+      {},
+      {
+        async goto(url) { h.calls.push(['goto', 'tab-1', url]); },
+        async bringToFront() { h.calls.push(['bringToFront', 'tab-1']); },
+        async waitForURL() { if (!loggedIn) throw new Error('at login screen'); },
+        getByRole() {
+          return {
+            waitFor: async () => {
+              keepAliveTabChecks++;
+              if (!loggedIn) throw new Error('Edge Nodes heading hidden');
+            },
+          };
+        },
+        url() { return loggedIn ? ELM : 'https://accounts.sap.com/login'; },
+      },
+    ],
+    deps: {
+      keepAliveMs: 5,
+      keepAliveCheckTimeoutMs: 5,
+      heartbeatMs: 5,
+      loginPollMs: 5,
+      pollMs: 5,
+      async waitForApprovalGate(read, opts) {
+        while (true) {
+          gateChecks++;
+          if (gateChecks === 2) {
+            // Simulate SAP session expiry during idle gate wait.
+            loggedIn = false;
+            setTimeout(() => { loggedIn = true; }, 25);
+          }
+          if (gateChecks >= 4 && loggedIn) return 'approved';
+          if (opts.onWait) await opts.onWait();
+          await delay(10);
+        }
+      },
+    },
+  });
+
+  const outcome = await main(environment(directory), h.deps);
+  assert.equal(outcome, 'edge-node-deleted');
+  assert.ok(h.calls.some((c) => Array.isArray(c) && c[0] === 'newPage' && c[1] === 'tab-1'));
+  assert.ok(keepAliveTabChecks >= 2);
+  assert.ok(h.logs.some((l) => l.includes('SAP ended the session: log in to SAP again in the browser shown.')));
+  assert.ok(h.logs.some((l) => l.includes('SAP session alive, waiting for approval-teardown')));
+}));
+
+test('keepalive_never_runs_during_automation_or_handover', async () => folderTest(async (directory) => {
+  const cluster = createFakeCluster({ 'approval-teardown': 'True' });
+  const h = harness({
+    cluster,
+    flows: {
+      async deploy() {
+        await delay(30);
+        throw new Error('stop for handover');
+      },
+    },
+    deps: {
+      keepAliveMs: 5,
+      pollMs: 5,
+    },
+  });
+  const running = main(environment(directory), h.deps);
+  await waitForState(directory, 'failed');
+  await delay(30);
+  // Still only the main tab should exist (no keep-alive tab created during deploy or hand-over).
+  assert.equal(h.calls.filter((c) => Array.isArray(c) && c[0] === 'newPage').length, 1);
+  await finishSession(directory);
+  assert.equal(await running, 'edge-node-deleted');
+}));
+
+test('inspect_mode_in_run_phase_skips_s3_and_ends_after_pause', async () => folderTest(async (directory) => {
+  const h = harness();
+  const outcome = await main(environment(directory, {
+    SAP_BROWSER_MODE: 'inspect',
+    AWS_ACCESS_KEY_ID: '',
+    AWS_SECRET_ACCESS_KEY: '',
+    BUCKET_HOST: '',
+    REGISTRY_SECRET: '',
+    SAP_EIC_KEY_ALIAS: '',
+  }), h.deps);
+  assert.equal(outcome, 'inspection-finished');
+  assert.ok(h.calls.some((c) => Array.isArray(c) && c[0] === 'pause'));
+  assert.equal(h.s3.objects.size, 0);
+}));
+
+test('upgrade_waitForMarker_hands_over_when_watcher_already_finished', async () => folderTest(async (directory) => {
+  const cluster = createFakeCluster({ 'approval-second-test-round': null, 'approval-teardown': 'True' });
+  const h = harness({
+    cluster,
+    flows: {
+      async upgrade(ctx) {
+        await ctx.waitForMarker('restricted-resources/hcp-c1/.applied/upgrade.zip');
+        return 'upgraded';
+      },
+    },
+    deps: {
+      async getTaskRunState() { return 'succeeded'; },
+    },
+  });
+  const running = main(environment(directory, { SAP_EIC_UPGRADE_VERSION: '8.49.1' }), h.deps);
+  await waitForState(directory, 'failed');
+  assert.ok(h.logs.some((l) => l.includes('watch-eic-upgrade-resources ended (succeeded)')));
+  await finishSession(directory);
+  assert.equal(await running, 'edge-node-deleted');
+  assert.equal(await readFile(join(directory, 'upgrade-outcome'), 'utf8'), 'handed-over');
+}));
