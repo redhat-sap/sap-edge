@@ -431,7 +431,7 @@ test('linux_argv_with_quote_escaping', async () => {
     '-q',
     '-e',
     '-c',
-    "'/tmp/test'\\''s/elm' init -c '/tmp/context.cfg'",
+    "stty rows 24 cols 120 && exec '/tmp/test'\\''s/elm' init -c '/tmp/context.cfg'",
     '/dev/null',
   ]);
 });
