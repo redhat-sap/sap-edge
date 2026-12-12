@@ -150,11 +150,12 @@ export async function runElmInit({
     command = 'expect';
     args = []; // expect will read from stdin (the script we send)
   } else {
-    // Linux: script -q -e -c '<elm> init -c <cfg>' /dev/null
+    // Linux: script allocates a 0x0 PTY when its own stdin is a pipe; peterh/liner
+    // rejects 0-column terminals in PasswordPrompt() with "function not supported".
     const quotedElm = `'${elmPath.replace(/'/g, "'\\''")}'`;
     const quotedCfg = `'${contextFile.replace(/'/g, "'\\''")}'`;
     command = 'script';
-    args = ['-q', '-e', '-c', `${quotedElm} init -c ${quotedCfg}`, '/dev/null'];
+    args = ['-q', '-e', '-c', `stty rows 24 cols 120 && exec ${quotedElm} init -c ${quotedCfg}`, '/dev/null'];
   }
 
   if (platform === 'darwin') {
