@@ -457,3 +457,26 @@ test('upgrade_waitForMarker_hands_over_when_watcher_already_finished', async () 
   assert.equal(await running, 'edge-node-deleted');
   assert.equal(await readFile(join(directory, 'upgrade-outcome'), 'utf8'), 'handed-over');
 }));
+
+test('login_retries_transient_navigation_errors', async () => folderTest(async (directory) => {
+  const cluster = createFakeCluster({ 'approval-teardown': 'True' });
+  let waitCalls = 0;
+  const h = harness({
+    cluster,
+    pages: [
+      {
+        async waitForURL(predicate) {
+          waitCalls++;
+          if (waitCalls === 1) throw new Error('page.waitForURL: net::ERR_ABORTED');
+          if (!predicate(new URL(ELM))) throw new Error('unexpected origin');
+        },
+      },
+    ],
+    deps: {
+      loginRetryDelayMs: 5,
+    },
+  });
+  const outcome = await main(environment(directory), h.deps);
+  assert.equal(outcome, 'edge-node-deleted');
+  assert.ok(waitCalls >= 2);
+}));
