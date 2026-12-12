@@ -228,6 +228,10 @@ export async function runDeployFlow(ctx) {
     const elmPath = await fetchElm(dir);
 
     await elmInit({ elmPath, contextFile, password, cwd: dir, log });
+    // Refresh the node page so ELM switches from "Initialize Edge Node" to Deployments.
+    if (page.reload) {
+      await withLogin(page, steps, () => page.reload(), { waitForLogin, reopen: reopenNode });
+    }
     state = 'initialized';
   }
 

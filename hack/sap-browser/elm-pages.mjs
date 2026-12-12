@@ -30,14 +30,14 @@ export const elmPages = {
       // Fall through to check the node page
     }
 
-    // We're on a node page - check for Deployments tab (initialized state)
+    // We're on a node page - wait for tabs or status to render
+    const initTab = page.getByRole('tab', { name: 'Initialize Edge Node', exact: true });
     const deploymentsTab = page.getByRole('tab', { name: 'Deployments', exact: true });
-    if (await deploymentsTab.count() > 0) {
-      return 'initialized';
-    }
+    const statusLocator = page.locator('div').filter({ hasText: /^Status: / });
+    await initTab.or(deploymentsTab).or(statusLocator.first()).waitFor({ state: 'visible', timeout: 10000 }).catch(() => {});
 
-    // Check status text
-    const statusElements = await page.locator('div').filter({ hasText: /^Status: / }).all();
+    // Check status text first (e.g. "Status: Not Initialized" -> 'added', "Status: Initializing" -> 'Initializing')
+    const statusElements = await statusLocator.all();
     if (statusElements.length > 0) {
       const statusText = await statusElements[0].textContent();
       const status = statusText.replace(/^Status: /, '').trim();
@@ -45,6 +45,16 @@ export const elmPages = {
         return 'added';
       }
       return status;
+    }
+
+    // If the Initialize Edge Node tab is visible, the node is not initialized yet
+    // (even if SAPUI5 keeps a hidden or background Deployments tab in the DOM).
+    if (await initTab.isVisible()) {
+      return 'added';
+    }
+
+    if (await deploymentsTab.isVisible()) {
+      return 'initialized';
     }
 
     return 'added';
@@ -163,7 +173,19 @@ export const elmPages = {
   },
 
   async deployEic(page, { clusterName, cell }) {
-    await page.getByRole('button', { name: 'Deploy Solution', exact: true }).click();
+    const deployBtn = page.getByRole('button', { name: 'Deploy Solution', exact: true });
+    const initTab = page.getByRole('tab', { name: 'Initialize Edge Node', exact: true });
+    const deadline = Date.now() + 180000;
+    while (!await deployBtn.isVisible()) {
+      if (await initTab.isVisible() && Date.now() < deadline) {
+        await page.waitForTimeout(5000);
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await deployBtn.or(initTab).waitFor({ state: 'visible', timeout: 30000 }).catch(() => {});
+        continue;
+      }
+      break;
+    }
+    await deployBtn.click();
 
     // Handle solution: if provided and not empty, check if it's offered
     if (cell.eic.solution) {
