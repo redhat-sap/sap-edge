@@ -17,7 +17,7 @@ metadata:
   name: hcp-sap-browser-runner
 rules:
   - apiGroups: [tekton.dev]
-    resources: [pipelineruns, taskruns]
+    resources: [pipelineruns, taskruns, customruns]
     verbs: [get]
   - apiGroups: ['']
     resources: [services]

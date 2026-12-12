@@ -436,22 +436,30 @@ test('rejects_bad_s3_prefix', async () => folderTest(async (directory) => {
     'restricted-resources/hcp-c1.v2/');
 }));
 
-test('session_limit_600', async () => folderTest(async (directory) => {
-  assert.equal(hcpProfile.sessionLimitMinutes, 600);
+test('session_limit_optional', async () => folderTest(async (directory) => {
+  assert.equal(hcpProfile.sessionLimitMinutes, null);
+  assert.equal(hcpProfile.maxSessionMinutes, 20160);
   const defaults = hcpPipelineOptions(environment(directory));
-  assert.equal(defaults.sessionMinutes, 360);
+  assert.equal(defaults.sessionMinutes, null);
   assert.equal(defaults.loginMinutes, 30);
-  assert.equal(hcpPipelineOptions(environment(directory, { SAP_BROWSER_SESSION_MINUTES: '600' })).sessionMinutes, 600);
+  assert.equal(defaults.keepAliveMinutes, 10);
+  assert.equal(defaults.skipTeardown, false);
+  assert.equal(hcpPipelineOptions(environment(directory, { SAP_BROWSER_SESSION_MINUTES: '' })).sessionMinutes, null);
+  assert.equal(hcpPipelineOptions(environment(directory, { SAP_BROWSER_SESSION_MINUTES: '20160' })).sessionMinutes, 20160);
+  assert.equal(hcpPipelineOptions(environment(directory, { SAP_BROWSER_KEEP_ALIVE_MINUTES: '5', SKIP_TEARDOWN: 'true' })).keepAliveMinutes, 5);
+  assert.equal(hcpPipelineOptions(environment(directory, { SKIP_TEARDOWN: 'true' })).skipTeardown, true);
   for (const overrides of [
-    { SAP_BROWSER_SESSION_MINUTES: '601' }, { SAP_BROWSER_SESSION_MINUTES: '0' },
+    { SAP_BROWSER_SESSION_MINUTES: '20161' }, { SAP_BROWSER_SESSION_MINUTES: '0' },
     { SAP_BROWSER_SESSION_MINUTES: '20', SAP_BROWSER_LOGIN_MINUTES: '21' },
+    { SAP_BROWSER_KEEP_ALIVE_MINUTES: '0' }, { SAP_BROWSER_KEEP_ALIVE_MINUTES: '1441' },
+    { SKIP_TEARDOWN: 'yes' },
   ]) {
     assert.throws(() => hcpPipelineOptions(environment(directory, overrides)), SetupError);
   }
   const h = harness();
-  assert.equal(await main(environment(directory, { SAP_BROWSER_SESSION_MINUTES: '601' }), h.deps), 'failed');
+  assert.equal(await main(environment(directory, { SAP_BROWSER_SESSION_MINUTES: '20161' }), h.deps), 'failed');
   assert.ok(!h.calls.includes('launch'));
-  assert.ok(h.logs.includes('Session must be 1-600 minutes; login time must fit inside the session.'), h.logs.join('\n'));
+  assert.ok(h.logs.includes('Session must be 1-20160 minutes; login time must fit inside the session.'), h.logs.join('\n'));
 }));
 
 test('hcp_profile_shape', async () => folderTest(async (directory) => {
@@ -509,8 +517,10 @@ test('options_validation', async () => folderTest(async (directory) => {
     SAP_BROWSER_MODE: 'inspect', AWS_SECRET_ACCESS_KEY: '', BUCKET_HOST: '', SAP_EIC_KEY_ALIAS: '', REGISTRY_SECRET: '',
   }));
   assert.equal(inspect.bucket, undefined);
-  // Teardown needs no registry Secret.
+  // Teardown needs no registry Secret; run needs it in auto mode.
   assert.equal(hcpPipelineOptions(environment(directory, { SAP_BROWSER_PHASE: 'teardown', REGISTRY_SECRET: '' })).phase, 'teardown');
+  assert.equal(hcpPipelineOptions(environment(directory, { SAP_BROWSER_PHASE: 'run' })).phase, 'run');
+  rejects({ SAP_BROWSER_PHASE: 'run', REGISTRY_SECRET: '' }, /REGISTRY_SECRET/);
   for (const id of ['', 'unknown', 'Edge-Node-42']) {
     assert.equal(hcpPipelineOptions(environment(directory, { CLUSTER_EDGE_NODE_ID: id })).clusterEdgeNodeId, id);
   }

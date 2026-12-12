@@ -21,7 +21,7 @@ import { runDeployFlow, runTeardownFlow, runUpgradeFlow } from './elm-flow.mjs';
 import { contextPassword, elmPages } from './elm-pages.mjs';
 import { SetupError } from './inputs.mjs';
 import { isPages } from './is-pages.mjs';
-import { waitForPipelineTask } from './milestones.mjs';
+import { getTaskRunState, waitForApprovalGate, waitForPipelineTask } from './milestones.mjs';
 import { openRoute, routeName } from './route.mjs';
 import { s3Client } from './s3.mjs';
 import { waitForFinish, writeStatus } from './session.mjs';
@@ -97,9 +97,18 @@ function limitMessage(limitMinutes) {
   return `Session must be 1-${limitMinutes} minutes; login time must fit inside the session.`;
 }
 
-export function sessionLimits(env, { limitMinutes, defaultMinutes }) {
-  const sessionMinutes = Number(env.SAP_BROWSER_SESSION_MINUTES || defaultMinutes);
+export function sessionLimits(env, { limitMinutes, defaultMinutes, optional = false } = {}) {
+  const rawSession = env.SAP_BROWSER_SESSION_MINUTES;
+  const sessionMinutes = rawSession === undefined || rawSession === ''
+    ? (optional ? null : defaultMinutes)
+    : Number(rawSession);
   const loginMinutes = Number(env.SAP_BROWSER_LOGIN_MINUTES || 30);
+  if (sessionMinutes === null) {
+    if (!Number.isFinite(loginMinutes) || loginMinutes < 1) {
+      throw new SetupError('Login time must be at least 1 minute.');
+    }
+    return { sessionMinutes: null, loginMinutes };
+  }
   if (!Number.isFinite(sessionMinutes) || sessionMinutes < 1 || sessionMinutes > limitMinutes ||
       !Number.isFinite(loginMinutes) || loginMinutes < 1 || loginMinutes > sessionMinutes) {
     throw new SetupError(limitMessage(limitMinutes));
@@ -165,7 +174,8 @@ function logDetails(error, logError) {
 }
 
 // Login check: the ELM origin, then the Edge Nodes heading.
-async function waitForLogin(page, options) {
+// Retries transient navigation errors (such as aborted SSO redirects) within the login timeout.
+async function waitForLogin(page, options, { signal, retryDelayMs = 1000 } = {}) {
   const origin = new URL(options.url).origin;
   const timeout = options.loginMinutes * 60000;
   try {
@@ -173,11 +183,34 @@ async function waitForLogin(page, options) {
   } catch {
     throw new SetupError('Chromium could not open the ELM URL.');
   }
-  try {
-    await page.waitForURL((url) => url.origin === origin, { timeout });
-    await page.getByRole('heading', { name: 'Edge Nodes', exact: true }).waitFor({ state: 'visible', timeout });
-  } catch {
-    throw new SetupError(`SAP login did not reach the ELM Edge Nodes page (limit ${options.loginMinutes} minutes).`);
+  const deadline = Date.now() + timeout;
+  while (true) {
+    signal?.throwIfAborted?.();
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      throw new SetupError(`SAP login did not reach the ELM Edge Nodes page (limit ${options.loginMinutes} minutes).`);
+    }
+    try {
+      await page.waitForURL((url) => url.origin === origin, { timeout: remaining, waitUntil: 'domcontentloaded' });
+      const headingTimeout = Math.max(deadline - Date.now(), 1);
+      await page.getByRole('heading', { name: 'Edge Nodes', exact: true }).waitFor({ state: 'visible', timeout: headingTimeout });
+      break;
+    } catch (error) {
+      if (signal?.aborted) throw signal.reason;
+      const msg = String(error?.message ?? '');
+      if (page.isClosed?.() || /Target (?:page, context or browser|closed)/i.test(msg)) {
+        throw new SetupError('Chromium was closed before SAP login finished.');
+      }
+      if (error?.name === 'TimeoutError' || /Timeout \d+ms exceeded/.test(msg) || Date.now() >= deadline) {
+        throw new SetupError(`SAP login did not reach the ELM Edge Nodes page (limit ${options.loginMinutes} minutes).`);
+      }
+      const waitMs = Math.min(retryDelayMs, Math.max(deadline - Date.now(), 0));
+      try {
+        await delay(waitMs, undefined, signal ? { signal } : undefined);
+      } catch {
+        if (signal?.aborted) throw signal.reason;
+      }
+    }
   }
   if (new URL(page.url()).origin !== origin) throw new SetupError('Unexpected SAP tenant.');
 }
@@ -193,16 +226,29 @@ function handOverHint(phase, options, folders) {
   return `The browser stays open: delete the Edge Node ${options.clusterName} in ELM by hand.`;
 }
 
-async function runSession(env, deps, profile, log, logError) {
+async function runSession(env, deps, profile, log, logError, partOutcomes) {
   if (profile.hub === 'skip' && env.HUB_KUBECONFIG_SECRET_NAME?.trim()) {
     log('hubKubeconfigSecretName is set: the browser automation reads this namespace only and does not support a hub. Continue on the manual path.');
     return 'skipped-hub';
   }
   const options = profile.options(env);
-  if (!(options.sessionMinutes >= 1 && options.sessionMinutes <= profile.sessionLimitMinutes)) {
-    throw new SetupError(limitMessage(profile.sessionLimitMinutes));
+  if (profile.sessionLimitMinutes != null) {
+    if (!(options.sessionMinutes >= 1 && options.sessionMinutes <= profile.sessionLimitMinutes)) {
+      throw new SetupError(limitMessage(profile.sessionLimitMinutes));
+    }
+  } else {
+    const maxMinutes = profile.maxSessionMinutes ?? 20160;
+    if (options.sessionMinutes !== null && !(options.sessionMinutes >= 1 && options.sessionMinutes <= maxMinutes)) {
+      throw new SetupError(limitMessage(maxMinutes));
+    }
   }
-  if (!flowOutcomes[options.phase]) throw new SetupError(`SAP browser phase must be ${joinWords(PHASES, 'or')}.`);
+  const isChained = options.phase === 'run';
+  if (isChained && !profile.allowChainedRun) {
+    throw new SetupError(`SAP browser phase must be ${joinWords(PHASES, 'or')}.`);
+  }
+  if (!isChained && !flowOutcomes[options.phase]) {
+    throw new SetupError(`SAP browser phase must be ${joinWords(PHASES, 'or')}.`);
+  }
   const {
     openRoute: openRouteFor = openRoute,
     launchBrowser = () => chromium.launch(chromiumLaunchOptions()),
@@ -210,11 +256,18 @@ async function runSession(env, deps, profile, log, logError) {
     steps = elmPages,
     isSteps = isPages,
     waitForPipelineTask: waitForTask = waitForPipelineTask,
+    waitForApprovalGate: waitForGate = waitForApprovalGate,
+    getTaskRunState: readTaskState = getTaskRunState,
     fetchElmCli: fetchElm = fetchElmCli,
     runElmInit: elmInit = runElmInit,
     contextPassword: newPassword = contextPassword,
     pollMs = POLL_MS,
     finishInterval,
+    keepAliveMs: keepAliveMsOverride,
+    keepAliveCheckTimeoutMs = 60000,
+    heartbeatMs = 3600000,
+    loginPollMs,
+    loginRetryDelayMs = 1000,
   } = deps;
   const flows = { deploy: runDeployFlow, upgrade: runUpgradeFlow, teardown: runTeardownFlow, ...deps.flows };
   const client = deps.client ?? inClusterClient(options.namespace);
@@ -222,10 +275,15 @@ async function runSession(env, deps, profile, log, logError) {
   const { directory, mode, phase, clusterName, pipelineRun, pipelineRunUID, s3Prefix } = options;
   const metadata = { mode, phase, pipelineRun, clusterName };
   const recordKey = `${s3Prefix}.browser/edge-node.json`;
+  const deployMarkerKey = `${s3Prefix}.browser/deploy-outcome.json`;
+  const origin = new URL(options.url).origin;
+  const keepAliveMs = keepAliveMsOverride ?? ((options.keepAliveMinutes ?? 10) * 60000);
 
-  const sessionEnd = Date.now() + options.sessionMinutes * 60000;
+  const sessionEnd = options.sessionMinutes != null ? Date.now() + options.sessionMinutes * 60000 : null;
   const abort = new AbortController();
-  const timer = setTimeout(() => abort.abort(new SetupError('Browser session time limit reached.')), options.sessionMinutes * 60000);
+  const timer = options.sessionMinutes != null
+    ? setTimeout(() => abort.abort(new SetupError('Browser session time limit reached.')), options.sessionMinutes * 60000)
+    : null;
   const interrupted = () => abort.abort(new SetupError('Browser session interrupted.'));
   process.once('SIGTERM', interrupted);
   process.once('SIGINT', interrupted);
@@ -239,6 +297,14 @@ async function runSession(env, deps, profile, log, logError) {
   let browserLaunching;
   let workDir;
   let s3;
+  let deployMarkerWritten = false;
+  let currentPart = isChained ? 'deploy' : phase;
+
+  const flowTimeoutMs = () => {
+    const baseMinutes = profile.flowTimeoutMinutes ?? options.sessionMinutes ?? 360;
+    const baseMs = baseMinutes * 60000;
+    return sessionEnd != null ? Math.max(Math.min(baseMs, sessionEnd - Date.now()), 0) : baseMs;
+  };
 
   const pause = async (ms) => {
     try {
@@ -250,6 +316,29 @@ async function runSession(env, deps, profile, log, logError) {
   };
 
   const objectExists = async (key) => (await s3.list(key)).some((object) => object.key === key);
+
+  const writeDeployMarker = async (deployOutcome) => {
+    if (!isChained || mode !== 'auto' || deployMarkerWritten || !workDir) return;
+    if (!s3 && options.bucket) {
+      try {
+        s3 = s3Factory({
+          endpoint: options.bucket.endpoint, bucket: options.bucket.name,
+          credentials: options.bucket.credentials, home: workDir,
+        });
+      } catch {
+        return;
+      }
+    }
+    if (!s3) return;
+    try {
+      const file = join(workDir, 'deploy-outcome.json');
+      await writeFile(file, JSON.stringify({ pipelineRunUID, outcome: deployOutcome }) + '\n', { mode: 0o600 });
+      await s3.put(file, deployMarkerKey);
+      deployMarkerWritten = true;
+    } catch {
+      logError('Could not write the browser deploy marker to the bucket.');
+    }
+  };
 
   // The node this run created in ELM; teardown deletes only that node.
   const recordNode = async ({ name, elmId }) => {
@@ -279,37 +368,140 @@ async function runSession(env, deps, profile, log, logError) {
 
   const waitForMarker = async (key) => {
     log(`Waiting for the pipeline to apply the resources (${key}).`);
+    const watcherTask = isChained ? profile.approvalGates?.upgradeWatcher : null;
     while (!await objectExists(key)) {
       abort.signal.throwIfAborted();
+      if (watcherTask) {
+        const watcherState = await readTaskState(read, { pipelineRun, pipelineRunUID, pipelineTaskName: watcherTask }).catch(() => 'pending');
+        if (['succeeded', 'failed', 'skipped', 'run-stopping', 'run-finished'].includes(watcherState)) {
+          throw new SetupError(`Upgrade watcher ${watcherTask} ended (${watcherState}) before ${key} was written.`);
+        }
+      }
       await pause(pollMs);
     }
   };
+
+  const checkElmReady = async (targetPage, timeoutMs) => {
+    await targetPage.waitForURL((url) => url.origin === origin, { timeout: timeoutMs, waitUntil: 'domcontentloaded' });
+    await targetPage.getByRole('heading', { name: 'Edge Nodes', exact: true }).waitFor({ state: 'visible', timeout: timeoutMs });
+    return new URL(targetPage.url()).origin === origin;
+  };
+
+  const waitForUnboundedLogin = async (targetPage) => {
+    log('SAP ended the session: log in to SAP again in the browser shown.');
+    await writeStatus(directory, 'waiting-for-login', metadata);
+    await targetPage.bringToFront?.();
+    const stepMs = loginPollMs ?? Math.min(pollMs, 5000);
+    while (true) {
+      abort.signal.throwIfAborted();
+      try {
+        if (await checkElmReady(targetPage, stepMs)) {
+          return;
+        }
+      } catch {
+        // Still waiting for user login
+      }
+      abort.signal.throwIfAborted();
+      try {
+        const run = await read('pipelinerun', pipelineRun);
+        if (run?.metadata?.uid !== pipelineRunUID) {
+          throw new SetupError('PipelineRun UID does not match the expected run.');
+        }
+        const cond = run?.status?.conditions?.find((c) => c.type === 'Succeeded');
+        const stopping = cond?.status === 'Unknown'
+          && ['PipelineRunStopping', 'CancelledRunningFinally', 'StoppedRunningFinally', 'Cancelled'].includes(cond.reason);
+        const finished = cond && (cond.status === 'True' || cond.status === 'False');
+        if (stopping || finished) {
+          throw new SetupError('PipelineRun is stopping while waiting for SAP login.');
+        }
+      } catch (err) {
+        if (err instanceof SetupError && /PipelineRun|UID/i.test(err.message)) throw err;
+      }
+      await pause(stepMs);
+    }
+  };
+
+  const createKeepAlive = (context, mainPage) => {
+    let keepAlivePage = null;
+    let lastPingAt = Date.now();
+    let lastHeartbeatAt = Date.now();
+
+    return {
+      async tick(waitLabel, resumeState) {
+        if (Date.now() - lastPingAt < keepAliveMs) return;
+        abort.signal.throwIfAborted();
+        if (!keepAlivePage) {
+          keepAlivePage = await context.newPage();
+          await mainPage.bringToFront?.();
+        }
+        let alive = false;
+        try {
+          await keepAlivePage.goto(options.url, { waitUntil: 'domcontentloaded' });
+          alive = await checkElmReady(keepAlivePage, keepAliveCheckTimeoutMs);
+        } catch {
+          alive = false;
+        }
+        if (alive) {
+          lastPingAt = Date.now();
+          if (Date.now() - lastHeartbeatAt >= heartbeatMs) {
+            log(`SAP session alive, waiting for ${waitLabel}`);
+            lastHeartbeatAt = Date.now();
+          }
+          return;
+        }
+        await waitForUnboundedLogin(keepAlivePage);
+        await mainPage.bringToFront?.();
+        lastPingAt = Date.now();
+        lastHeartbeatAt = Date.now();
+        await writeStatus(directory, resumeState, metadata);
+      },
+    };
+  };
+
+  let keepAlive = null;
 
   // After the wait the status returns to resumeState: 'automating' once the browser runs.
   const waitForPipeline = async (pipelineTaskName, resumeState = 'automating') => {
     abort.signal.throwIfAborted();
     log(`Waiting for pipeline task ${pipelineTaskName}.`);
     await writeStatus(directory, 'waiting-for-pipeline', { ...metadata, pipelineTask: pipelineTaskName });
-    await waitForTask(read, { pipelineRun, pipelineRunUID, pipelineTaskName, signal: abort.signal });
+    const waitOptions = { pipelineRun, pipelineRunUID, pipelineTaskName, signal: abort.signal };
+    if (isChained && keepAlive) {
+      waitOptions.intervalMs = Math.min(pollMs, keepAliveMs);
+      waitOptions.onWait = () => keepAlive.tick(pipelineTaskName, 'waiting-for-pipeline');
+    }
+    await waitForTask(read, waitOptions);
     await writeStatus(directory, resumeState, metadata);
   };
 
-  const loadCells = (resumeState) => profile.loadCells(read, options, {
-    waitForTask: (pipelineTaskName) => waitForPipeline(pipelineTaskName, resumeState), dir: workDir,
-  });
+  let loadedCells = null;
+  const loadCells = async (resumeState) => {
+    const cells = await profile.loadCells(read, options, {
+      waitForTask: (pipelineTaskName) => waitForPipeline(pipelineTaskName, resumeState), dir: workDir,
+    });
+    loadedCells = cells;
+    return cells;
+  };
 
-  const handOver = async (error) => {
+  const handOver = async (error, part = currentPart, { exitAfterFinish = true } = {}) => {
+    await rm(join(directory, 'finish'), { force: true });
     await writeStatus(directory, 'failed', metadata);
     logError('Browser automation stopped before it finished.');
     logDetails(error, logError);
-    log(handOverHint(phase, options, profile.handOverFolders(options)));
-    log('When done, close Chromium or run:');
+    log(handOverHint(part, options, profile.handOverFolders(options)));
+    if (exitAfterFinish) {
+      log('When done, close Chromium or run:');
+    } else {
+      log('When done with this part, run (closing Chromium ends the session):');
+    }
     log(`oc -n ${options.namespace} exec ${options.podName} -c step-browser -- node /opt/sap-browser/control.mjs finish`);
     try {
       await waitForFinish(directory, abort.signal, finishInterval);
     } catch {
-      // Chromium closed, session deadline or interruption: the hand-over ends either way.
+      if (!exitAfterFinish && abort.signal.aborted) throw abort.signal.reason;
+      // Single-phase mode: Chromium closed, session deadline or interruption ends the hand-over either way.
     }
+    if (!exitAfterFinish && abort.signal.aborted) throw abort.signal.reason;
     return 'handed-over';
   };
 
@@ -319,8 +511,8 @@ async function runSession(env, deps, profile, log, logError) {
     let cells;
     if (mode === 'auto') {
       await writeStatus(directory, 'loading-inputs', metadata);
-      // Only the deploy needs the run's credentials; upgrade and teardown need the node name.
-      inputs = phase === 'deploy' ? await profile.loadInputs(read, options, { dir: workDir }) : { clusterName };
+      // Only deploy / chained run needs the run's credentials; upgrade and teardown need the node name.
+      inputs = phase === 'deploy' || isChained ? await profile.loadInputs(read, options, { dir: workDir }) : { clusterName };
       if (options.bucket) {
         s3 = s3Factory({
           endpoint: options.bucket.endpoint, bucket: options.bucket.name,
@@ -330,7 +522,7 @@ async function runSession(env, deps, profile, log, logError) {
         throw new SetupError(`The ${phase} phase needs the bucket.`);
       }
       // Before the browser exists, waits for pipeline tasks return to loading-inputs.
-      if (phase !== 'deploy') cells = await loadCells('loading-inputs');
+      if (!isChained && phase !== 'deploy') cells = await loadCells('loading-inputs');
     }
     abort.signal.throwIfAborted();
     await writeStatus(directory, 'opening-route', metadata);
@@ -348,9 +540,10 @@ async function runSession(env, deps, profile, log, logError) {
     });
     const context = await browser.newContext({ viewport: null });
     context.setDefaultTimeout(30000);
+    context.setDefaultNavigationTimeout?.(90000);
     const page = await context.newPage();
     await writeStatus(directory, 'waiting-for-login', metadata);
-    await waitForLogin(page, options);
+    await waitForLogin(page, options, { signal: abort.signal, retryDelayMs: loginRetryDelayMs });
 
     if (mode === 'inspect') {
       await writeStatus(directory, 'inspecting', metadata);
@@ -360,17 +553,161 @@ async function runSession(env, deps, profile, log, logError) {
       return 'inspection-finished';
     }
 
+    if (isChained) {
+      keepAlive = createKeepAlive(context, page);
+    }
+
+    const returnToElm = async () => {
+      await page.bringToFront?.();
+      try {
+        await page.goto(options.url, { waitUntil: 'domcontentloaded' });
+      } catch {
+        throw new SetupError('Chromium could not open the ELM URL.');
+      }
+      try {
+        await checkElmReady(page, keepAliveCheckTimeoutMs);
+      } catch {
+        await waitForUnboundedLogin(page);
+      }
+    };
+
     // SAP ended the session mid-flow: the user logs in again, then the flow retries its step.
     const relogin = async () => {
       log('SAP ended the session: log in to SAP again in the browser shown.');
       await writeStatus(directory, 'waiting-for-login', metadata);
-      await waitForLogin(page, options);
+      await waitForLogin(page, options, { signal: abort.signal, retryDelayMs: loginRetryDelayMs });
       await writeStatus(directory, 'automating', metadata);
     };
     const common = {
       page, steps, inputs, s3, s3Prefix, dir: workDir, waitForLogin: relogin, log,
-      pollMs, timeoutMs: Math.max(sessionEnd - Date.now(), 0),
+      pollMs, timeoutMs: flowTimeoutMs(),
     };
+
+    const runPart = async (partName, fn) => {
+      currentPart = partName;
+      await writeStatus(directory, 'automating', metadata);
+      let partOutcome;
+      try {
+        partOutcome = await fn();
+        if (!flowOutcomes[partName].includes(partOutcome)) {
+          throw new FlowFailure(new SetupError('The browser flow did not produce a valid outcome.'));
+        }
+      } catch (error) {
+        if (abort.signal.aborted) throw abort.signal.reason;
+        const cause = error instanceof FlowFailure ? error.cause : error;
+        partOutcome = await handOver(cause, partName, { exitAfterFinish: false });
+      }
+      partOutcomes[partName] = partOutcome;
+      return partOutcome;
+    };
+
+    if (isChained) {
+      const gates = profile.approvalGates ?? {};
+      const waitIntervalMs = Math.min(pollMs, keepAliveMs);
+
+      const deployOutcome = await runPart('deploy', () => flows.deploy({
+        ...common,
+        timeoutMs: flowTimeoutMs(),
+        isSteps,
+        clusterEdgeNodeId: options.clusterEdgeNodeId,
+        leftoverPolicy: profile.leftoverPolicy,
+        meshTask: profile.meshTask,
+        loadCells: () => loadCells(),
+        waitForTask: (pipelineTaskName) => waitForPipeline(pipelineTaskName),
+        loadKubeconfig: () => profile.loadKubeconfig(read, options),
+        fetchElm: (dir) => fetchElm(s3, dir, { downloadInBrowser: () => steps.downloadElmCli(page, { dir, log }) }),
+        elmInit: (elmOptions) => elmInit({ ...elmOptions, log }),
+        password: newPassword(),
+        recordNode,
+        readNodeRecord,
+      }));
+      await writeDeployMarker(deployOutcome);
+
+      const ensureCells = async () => {
+        if (loadedCells) return loadedCells;
+        return await loadCells('waiting-for-pipeline');
+      };
+
+      if (options.upgradeVersion) {
+        currentPart = 'upgrade';
+        await writeStatus(directory, 'waiting-for-pipeline', { ...metadata, pipelineTask: gates.upgrade });
+        const upgradeGateState = await waitForGate(read, {
+          pipelineRun,
+          pipelineRunUID,
+          approvalTaskName: gates.upgrade,
+          signal: abort.signal,
+          intervalMs: waitIntervalMs,
+          waitForPending: true,
+          onWait: () => keepAlive.tick(gates.upgrade, 'waiting-for-pipeline'),
+        });
+
+        if (upgradeGateState === 'pending') {
+          log(`Upgrade window open; approve ${gates.upgrade} only after the browser upgrade part finishes.`);
+          let upgradeCells;
+          try {
+            upgradeCells = await ensureCells();
+            await returnToElm();
+          } catch (error) {
+            if (abort.signal.aborted) throw abort.signal.reason;
+            partOutcomes.upgrade = await handOver(error, 'upgrade', { exitAfterFinish: false });
+            upgradeCells = null;
+          }
+          if (upgradeCells) {
+            await runPart('upgrade', () => flows.upgrade({
+              ...common,
+              timeoutMs: flowTimeoutMs(),
+              cells: upgradeCells,
+              version: options.upgradeVersion,
+              waitForMarker,
+            }));
+          }
+          if (partOutcomes.upgrade === 'upgraded' || partOutcomes.upgrade === 'nothing-to-upgrade') {
+            log(`Upgrade part finished (${partOutcomes.upgrade}); ${gates.upgrade} can be approved now.`);
+          }
+        } else if (upgradeGateState === 'run-stopping' || upgradeGateState === 'run-finished') {
+          log(`PipelineRun ended before upgrade (${upgradeGateState}). Delete the EIC deployment and Edge Node ${clusterName} in ELM by hand.`);
+          return deployOutcome;
+        } else {
+          log(`Skipping browser upgrade: ${gates.upgrade} already ended (${upgradeGateState}).`);
+        }
+      }
+
+      currentPart = 'teardown';
+      await writeStatus(directory, 'waiting-for-pipeline', { ...metadata, pipelineTask: gates.teardown });
+      const teardownGateState = await waitForGate(read, {
+        pipelineRun,
+        pipelineRunUID,
+        approvalTaskName: gates.teardown,
+        signal: abort.signal,
+        intervalMs: waitIntervalMs,
+        onWait: () => keepAlive.tick(gates.teardown, 'waiting-for-pipeline'),
+      });
+
+      if (teardownGateState === 'approved' && !options.skipTeardown) {
+        let teardownCells;
+        try {
+          teardownCells = await ensureCells();
+          await returnToElm();
+        } catch (error) {
+          if (abort.signal.aborted) throw abort.signal.reason;
+          partOutcomes.teardown = await handOver(error, 'teardown', { exitAfterFinish: false });
+          teardownCells = null;
+        }
+        if (teardownCells) {
+          await runPart('teardown', () => flows.teardown({
+            ...common,
+            timeoutMs: flowTimeoutMs(),
+            cells: teardownCells,
+            readNodeRecord,
+          }));
+        }
+        return partOutcomes.teardown;
+      }
+
+      const skipReason = options.skipTeardown ? 'skipTeardown is true' : `${gates.teardown} ended with ${teardownGateState}`;
+      log(`Skipping browser teardown (${skipReason}): Edge Node ${clusterName} and its EIC deployment remain in ELM.`);
+      return partOutcomes.upgrade !== 'not-run' ? partOutcomes.upgrade : partOutcomes.deploy;
+    }
 
     await writeStatus(directory, 'automating', metadata);
     let outcome;
@@ -385,7 +722,7 @@ async function runSession(env, deps, profile, log, logError) {
           loadCells: () => loadCells(),
           waitForTask: (pipelineTaskName) => waitForPipeline(pipelineTaskName),
           loadKubeconfig: () => profile.loadKubeconfig(read, options),
-          fetchElm: (dir) => fetchElm(s3, dir, { downloadInBrowser: () => steps.downloadElmCli(page, { dir }) }),
+          fetchElm: (dir) => fetchElm(s3, dir, { downloadInBrowser: () => steps.downloadElmCli(page, { dir, log }) }),
           elmInit: (elmOptions) => elmInit({ ...elmOptions, log }),
           password: newPassword(),
           recordNode,
@@ -417,9 +754,27 @@ async function runSession(env, deps, profile, log, logError) {
       outcome = await Promise.race([stopped, session()]);
     } catch (error) {
       // Deadline, interruption or Chromium closed: the session failed, nothing to hand over.
-      if (abort.signal.aborted) throw abort.signal.reason;
-      if (!(error instanceof FlowFailure)) throw error;
+      if (abort.signal.aborted) {
+        if (isChained && mode === 'auto') {
+          if (!deployMarkerWritten) {
+            partOutcomes.deploy = 'failed';
+            await writeDeployMarker('failed');
+          }
+          log(`Remaining parts not run. Delete the EIC deployment and the Edge Node ${clusterName} in ELM before approving teardown.`);
+        }
+        throw abort.signal.reason;
+      }
+      if (!(error instanceof FlowFailure)) {
+        if (isChained && mode === 'auto' && !deployMarkerWritten) {
+          partOutcomes.deploy = 'failed';
+          await writeDeployMarker('failed');
+        }
+        throw error;
+      }
       return await handOver(error.cause);
+    }
+    if (!isChained && flowOutcomes[phase]) {
+      partOutcomes[phase] = outcome;
     }
     await writeStatus(directory, outcome, metadata).catch(() => {});
     return outcome;
@@ -441,9 +796,10 @@ async function runSession(env, deps, profile, log, logError) {
 export async function runBrowserTask(env, deps, profile) {
   const log = deps.log ?? console.log;
   const logError = deps.logError ?? console.error;
+  const partOutcomes = { deploy: 'not-run', upgrade: 'not-run', teardown: 'not-run' };
   let outcome;
   try {
-    outcome = await runSession(env, deps, profile, log, logError);
+    outcome = await runSession(env, deps, profile, log, logError, partOutcomes);
   } catch (error) {
     logError('SAP browser task stopped.');
     logDetails(error, logError);
@@ -451,9 +807,17 @@ export async function runBrowserTask(env, deps, profile) {
     outcome = 'failed';
   }
   log(`SAP browser outcome: ${outcome}`);
-  if (env.SAP_BROWSER_RESULT_PATH) {
+  const extraPaths = profile.outcomeResultPaths?.(env) ?? {};
+  const resultFiles = [
+    [env.SAP_BROWSER_RESULT_PATH, outcome],
+    [extraPaths.deploy, partOutcomes.deploy],
+    [extraPaths.upgrade, partOutcomes.upgrade],
+    [extraPaths.teardown, partOutcomes.teardown],
+  ];
+  for (const [path, value] of resultFiles) {
+    if (!path) continue;
     try {
-      await writeFile(env.SAP_BROWSER_RESULT_PATH, outcome, { mode: 0o600 });
+      await writeFile(path, value, { mode: 0o600 });
     } catch {
       logError('Cannot write the outcome result.');
     }

@@ -4,6 +4,43 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { SetupError } from './inputs.mjs';
 
+const STOPPING_REASONS = ['PipelineRunStopping', 'CancelledRunningFinally', 'StoppedRunningFinally', 'Cancelled'];
+
+function assertAborted(signal) {
+  if (signal?.aborted) {
+    throw signal.reason || new Error('Wait aborted');
+  }
+}
+
+function readRunInfo(run, pipelineRunUID) {
+  if (run.metadata?.uid !== pipelineRunUID) {
+    throw new SetupError('PipelineRun UID does not match the expected run.');
+  }
+  const succeededCondition = run.status?.conditions?.find((cond) => cond.type === 'Succeeded');
+  const stoppingReason = succeededCondition?.status === 'Unknown' && STOPPING_REASONS.includes(succeededCondition.reason)
+    ? succeededCondition.reason
+    : null;
+  const runFinished = Boolean(
+    succeededCondition && (succeededCondition.status === 'True' || succeededCondition.status === 'False')
+  );
+  return { stoppingReason, runFinished };
+}
+
+async function sleepWithAbort(intervalMs, signal) {
+  try {
+    if (signal) {
+      await delay(intervalMs, undefined, { signal });
+    } else {
+      await delay(intervalMs);
+    }
+  } catch (e) {
+    if (signal?.aborted) {
+      throw signal.reason || new Error('Wait aborted');
+    }
+    throw e;
+  }
+}
+
 export async function waitForPipelineTask(read, {
   pipelineRun,
   pipelineRunUID,
@@ -13,72 +50,37 @@ export async function waitForPipelineTask(read, {
   onWait,
 } = {}) {
   while (true) {
-    // Check if aborted
-    if (signal?.aborted) {
-      throw signal.reason || new Error('Wait aborted');
-    }
-
-    // Read the PipelineRun
+    assertAborted(signal);
     const run = await read('pipelinerun', pipelineRun);
+    assertAborted(signal);
 
-    // Check if aborted after async read
-    if (signal?.aborted) {
-      throw signal.reason || new Error('Wait aborted');
-    }
+    const { stoppingReason, runFinished } = readRunInfo(run, pipelineRunUID);
 
-    // Verify UID
-    if (run.metadata?.uid !== pipelineRunUID) {
-      throw new SetupError('PipelineRun UID does not match the expected run.');
-    }
-
-    // Check if the task was skipped
-    const skipped = run.status?.skippedTasks?.some((task) => task.name === pipelineTaskName);
-    if (skipped) {
+    if (run.status?.skippedTasks?.some((task) => task.name === pipelineTaskName)) {
       throw new SetupError(`Pipeline task ${pipelineTaskName} was skipped.`);
     }
-
-    // Check if the run is stopping/cancelled: the Succeeded=Unknown reasons
-    // Tekton sets then (PipelineRunStopping, then CancelledRunningFinally or
-    // StoppedRunningFinally while finally tasks run); Cancelled for a finished
-    // cancel (status False, also caught by the finished check below)
-    const succeededCondition = run.status?.conditions?.find((cond) => cond.type === 'Succeeded');
-    if (succeededCondition?.status === 'Unknown') {
-      const stoppingReasons = ['PipelineRunStopping', 'CancelledRunningFinally', 'StoppedRunningFinally', 'Cancelled'];
-      if (stoppingReasons.includes(succeededCondition.reason)) {
-        throw new SetupError(`PipelineRun is stopping: ${succeededCondition.reason}`);
-      }
+    if (stoppingReason) {
+      throw new SetupError(`PipelineRun is stopping: ${stoppingReason}`);
     }
 
-    // Find the TaskRun for the requested pipeline task
     const taskRef = run.status?.childReferences?.find((child) =>
       child.pipelineTaskName === pipelineTaskName && child.kind === 'TaskRun');
 
-    // Check if the run finished without creating the task
-    const runFinished = run.status?.conditions?.some((condition) =>
-      condition.type === 'Succeeded' && (condition.status === 'True' || condition.status === 'False'));
     if (!taskRef && runFinished) {
       throw new SetupError(`PipelineRun finished without creating pipeline task: ${pipelineTaskName}`);
     }
 
     if (taskRef) {
-      // Read the TaskRun to check its status
       const task = await read('taskrun', taskRef.name);
+      assertAborted(signal);
 
-      // Check if aborted after async read
-      if (signal?.aborted) {
-        throw signal.reason || new Error('Wait aborted');
-      }
-
-      // Verify ownership
       const ownedByRun = task.metadata?.ownerReferences?.some((owner) => owner.uid === pipelineRunUID);
       if (!ownedByRun) {
         throw new SetupError('TaskRun does not belong to the expected PipelineRun.');
       }
 
-      // Check status
       const condition = task.status?.conditions?.find((cond) => cond.type === 'Succeeded');
       if (condition?.status === 'True') {
-        // Success!
         return;
       }
       if (condition?.status === 'False') {
@@ -86,23 +88,99 @@ export async function waitForPipelineTask(read, {
       }
     }
 
-    // Task not ready yet, wait before polling again
     if (onWait) {
       await onWait();
     }
-
-    // Wait for the next poll, but respect abort signal
-    try {
-      if (signal) {
-        await delay(intervalMs, undefined, { signal });
-      } else {
-        await delay(intervalMs);
-      }
-    } catch (e) {
-      if (signal?.aborted) {
-        throw signal.reason || new Error('Wait aborted');
-      }
-      throw e;
-    }
+    await sleepWithAbort(intervalMs, signal);
   }
+}
+
+export async function waitForApprovalGate(read, {
+  pipelineRun,
+  pipelineRunUID,
+  approvalTaskName,
+  signal,
+  intervalMs = 15000,
+  onWait,
+  waitForPending = false,
+} = {}) {
+  while (true) {
+    assertAborted(signal);
+    const run = await read('pipelinerun', pipelineRun);
+    assertAborted(signal);
+
+    const { stoppingReason, runFinished } = readRunInfo(run, pipelineRunUID);
+    if (stoppingReason) {
+      return 'run-stopping';
+    }
+    if (run.status?.skippedTasks?.some((task) => task.name === approvalTaskName)) {
+      return 'skipped';
+    }
+
+    const childRef = run.status?.childReferences?.find((child) =>
+      child.pipelineTaskName === approvalTaskName && child.kind === 'CustomRun');
+
+    if (!childRef && runFinished) {
+      return 'run-finished';
+    }
+
+    if (childRef) {
+      const customRun = await read('customrun', childRef.name);
+      assertAborted(signal);
+
+      const ownedByRun = customRun.metadata?.ownerReferences?.some((owner) => owner.uid === pipelineRunUID);
+      if (!ownedByRun) {
+        throw new SetupError('CustomRun does not belong to the expected PipelineRun.');
+      }
+
+      const condition = customRun.status?.conditions?.find((cond) => cond.type === 'Succeeded');
+      if (condition?.status === 'True') {
+        return 'approved';
+      }
+      if (condition?.status === 'False') {
+        return 'rejected';
+      }
+      if (waitForPending) {
+        return 'pending';
+      }
+    }
+
+    if (onWait) {
+      await onWait();
+    }
+    await sleepWithAbort(intervalMs, signal);
+  }
+}
+
+export async function getTaskRunState(read, {
+  pipelineRun,
+  pipelineRunUID,
+  pipelineTaskName,
+} = {}) {
+  const run = await read('pipelinerun', pipelineRun);
+  const { stoppingReason, runFinished } = readRunInfo(run, pipelineRunUID);
+  if (stoppingReason) {
+    return 'run-stopping';
+  }
+  if (run.status?.skippedTasks?.some((task) => task.name === pipelineTaskName)) {
+    return 'skipped';
+  }
+  const taskRef = run.status?.childReferences?.find((child) =>
+    child.pipelineTaskName === pipelineTaskName && child.kind === 'TaskRun');
+  if (!taskRef) {
+    return runFinished ? 'run-finished' : 'pending';
+  }
+  const task = await read('taskrun', taskRef.name);
+  const ownedByRun = task.metadata?.ownerReferences?.some((owner) => owner.uid === pipelineRunUID);
+  if (!ownedByRun) {
+    throw new SetupError('TaskRun does not belong to the expected PipelineRun.');
+  }
+  const condition = task.status?.conditions?.find((cond) => cond.type === 'Succeeded');
+  if (condition?.status === 'True') {
+    return 'succeeded';
+  }
+  if (condition?.status === 'False') {
+    return 'failed';
+  }
+  return 'pending';
 }

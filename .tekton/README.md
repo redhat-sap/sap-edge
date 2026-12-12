@@ -41,6 +41,7 @@ zips to upload.
 | `hcp-ossm3-single-eic-validation` | restricted | HCP KubeVirt, one Edge Node with one EIC on the shared mesh, optional ELM browser automation |
 | `hcp-ossm3-multi-eic-validation` | restricted | HCP KubeVirt, one Edge Node with one or two EICs on a dedicated mesh (topology A) |
 | `hcp-ossm3-multi-edge-node-validation` | restricted | HCP KubeVirt, two Edge Nodes with one EIC and a dedicated mesh each (topology B) |
+| `hcp-ossm3-mixed-edge-node-validation` | restricted | HCP KubeVirt, two Edge Nodes with dedicated meshes and three EICs (two on the first node, one on the second) |
 | `hcp-single-eic-validation` | full | HCP KubeVirt with PostgreSQL/Redis, EIC, endpoint tests, teardown |
 | `hcp-cloud-connector-validation` | full | as `hcp-single-eic-validation`, plus the SAP Cloud Connector configuration |
 | `aro-edgelm-validation`, `rosa-edgelm-validation` | full | cluster with Quay, ELM only (no databases), edgelm validation |
@@ -246,13 +247,14 @@ in SAP Integration Suite and check that every Edge Integration Cell runtime of
 the cluster shows a healthy status, with no errors. Then delete every EIC
 deployment of the cluster in ELM (Operations > Delete) and remove its Edge
 Node(s) (Remove, confirm with the node name): the teardown deletes only the
-cluster, not its ELM entries. ROKS and `hcp-ossm3-single-eic-validation` with
-`sapBrowserMode` on do this in `sap-browser-teardown` after the approval.
+cluster, not its ELM entries. With `sapBrowserMode` on, ROKS does this in
+`sap-browser-teardown` after approval, and `hcp-ossm3-single-eic-validation` does
+it in the same `sap-browser-session` pod.
 Approving starts the teardown.
 
 ## Multi-EIC restricted resources
 
-Two pipelines deploy more than one Edge Integration Cell (EIC) on one cluster:
+Three pipelines deploy multiple Edge Integration Cells (EICs) on one cluster.
 
 - **Topology A, shared core:** `hcp-ossm3-multi-eic-validation-pipeline`. One
   Edge Node (a shared `edgelm`), one dedicated mesh, N cells (`cellCount`,
@@ -260,6 +262,10 @@ Two pipelines deploy more than one Edge Integration Cell (EIC) on one cluster:
 - **Topology B, 1:1:1 stacks:** `hcp-ossm3-multi-edge-node-validation-pipeline`. An
   Edge Node, ELM and mesh per cell, two stacks (KBA 7149262 "Scenario 2:
   Multiple Edge Nodes with Dedicated Meshes"; ELM 1.64 and EIC 8.48 or later).
+- **Mixed layout:** `hcp-ossm3-mixed-edge-node-validation-pipeline`. Edge Node 1
+  (`edgelm-1`) runs cells 1 and 2. Edge Node 2 (`edgelm-2`) runs cell 3. Each Edge
+  Node has its own dedicated mesh and restricted kubeconfig, with the same minimum
+  releases as topology B. The PR PipelineRun provisions one hosted cluster.
 
 SAP's restricted-resources bundles create their namespaces with the labels
 `edgelm.sap.com/product=edgelm` and `edgelm.sap.com/edge-node-id=<uuid>`, and
@@ -273,18 +279,23 @@ cluster, so the ELM bundle is applied first.
 Cell N appends `-N` to each base name. The names are chosen when the bundle is
 generated in ELM and must follow this scheme:
 
-| Role                | Base name             | Cell/stack 1            | Cell/stack 2            |
-|---------------------|-----------------------|-------------------------|-------------------------|
-| main                | `edge-icell`          | `edge-icell-1`          | `edge-icell-2`          |
-| secrets             | `edge-icell-secrets`  | `edge-icell-secrets-1`  | `edge-icell-secrets-2`  |
-| ela                 | `edge-icell-ela`      | `edge-icell-ela-1`      | `edge-icell-ela-2`      |
-| services            | `edge-icell-services` | `edge-icell-services-1` | `edge-icell-services-2` |
-| gateways            | `istio-gateways`      | `istio-gateways-1`      | `istio-gateways-2`      |
-| edgelm (topology A) | `edgelm`              | shared `edgelm`         | shared `edgelm`         |
-| edgelm (topology B) | `edgelm`              | `edgelm-1`              | `edgelm-2`              |
+| Role | Cell 1 | Cell 2 | Cell 3 (mixed layout) |
+|---|---|---|---|
+| main | `edge-icell-1` | `edge-icell-2` | `edge-icell-3` |
+| secrets | `edge-icell-secrets-1` | `edge-icell-secrets-2` | `edge-icell-secrets-3` |
+| ela | `edge-icell-ela-1` | `edge-icell-ela-2` | `edge-icell-ela-3` |
+| services | `edge-icell-services-1` | `edge-icell-services-2` | `edge-icell-services-3` |
+| gateways | `istio-gateways-1` | `istio-gateways-2` | `istio-gateways-3` |
+| ELM (topology A) | shared `edgelm` | shared `edgelm` | |
+| ELM (topology B) | `edgelm-1` | `edgelm-2` | |
+| ELM (mixed layout) | `edgelm-1` | `edgelm-1` | `edgelm-2` |
 
-The tasks find the role by stripping the trailing `-<digits>`, for example
-`edge-icell-services-2` → `edge-icell-services`.
+In a multi-stack run, each `edgelm-N` defines a stack. The shared multi-stack
+tasks assign SAP namespaces to the stack whose ELM namespace has the same
+`edgelm.sap.com/edge-node-id`. The cell suffix identifies the cell across the
+cluster, independently of the stack number. For example, `edge-icell-2` joins
+`edgelm-1` on mesh `sap-mesh-istio-1` in the mixed layout. The tasks strip the
+cell suffix to determine the namespace role for SCC annotations.
 
 ### S3 layout
 
@@ -304,23 +315,32 @@ restricted-resources/hcp-eli-multi-node-pr<N>/
   edge-icell-1/   restricted-resources-Edge_Integration_Cell-<ver>.zip
   elm-2/          restricted-resources-Edge_Lifecycle_Management-<ver>.zip
   edge-icell-2/   restricted-resources-Edge_Integration_Cell-<ver>.zip
+
+# Mixed layout (cells 1 and 2 on Edge Node 1, cell 3 on Edge Node 2)
+restricted-resources/hcp-eli-mixed-node-pr<N>/
+  elm-1/          restricted-resources-Edge_Lifecycle_Management-<ver>.zip
+  edge-icell-1/   restricted-resources-Edge_Integration_Cell-<ver>.zip
+  edge-icell-2/   restricted-resources-Edge_Integration_Cell-<ver>.zip
+  elm-2/          restricted-resources-Edge_Lifecycle_Management-<ver>.zip
+  edge-icell-3/   restricted-resources-Edge_Integration_Cell-<ver>.zip
 ```
 
 - One bundle zip per folder; the latest version in a folder wins. To add a
-  cell, add a folder; to upgrade a cell, put the newer zip into its folder.
-- Both pipelines create the folders of `elmZipFolders` (topology A `elm`,
-  topology B `elm-1 elm-2`) and `eicZipFolders` (`edge-icell-1 edge-icell-2`;
-  topology A with `cellCount: "1"` lists only `edge-icell-1`) and apply them in
+  cell to a pipeline that supports it, list its folder in `eicZipFolders`. To
+  upgrade a cell, put the newer zip into its folder.
+- The pipelines create the folders in `elmZipFolders` and `eicZipFolders` as
+  shown above. Topology A with `cellCount: "1"` lists only `edge-icell-1` in
+  `eicZipFolders`. The pipelines apply the bundles in
   two passes, because the EIC zips can only be downloaded after the Edge Node
   is registered:
   1. `wait-elm-zip` waits until each ELM folder holds a zip and
      `apply-elm-resources` applies them. Then the mesh, the `edgelm` labels and
-     the restricted kubeconfig follow (topology B: one mesh and one kubeconfig
+     the restricted kubeconfig follow (multi-stack layouts use one mesh and one kubeconfig
      per Edge Node), then PostgreSQL and Redis/Valkey.
-  2. Register the Edge Node (topology B: both) with its kubeconfig, deploy EIC
-     in ELM and upload the EIC zips: `wait-eic-zip` waits for them,
+  2. Register each Edge Node with its own kubeconfig, deploy its EICs in ELM,
+     and upload the EIC zips. `wait-eic-zip` waits for them,
      `apply-eic-resources` applies them, and the EIC namespaces join the mesh
-     (topology A: `prepare-namespaces-eic` and `configure-mesh-eic`, topology B:
+     (topology A: `prepare-namespaces-eic` and `configure-mesh-eic`, multi-stack layouts:
      `prepare-namespaces-multi-stack-eic`). Confirm the EIC resources in ELM
      once `approval-elm-eic-iflow-deployed` is waiting.
 
@@ -356,9 +376,10 @@ prepare-restricted-resources-prefix (archiveExisting: "true")
 | Pipeline | S3 folders | Notes |
 |---|---|---|
 | `roks-ossm3-single-eic-validation` | `restricted-resources/<clusterName>/elm/`, `edge-icell/` | archives earlier zips at start and EIC zips after Round 1; `watch-eic-upgrade-resources` handles Round 2 upgrades |
-| `hcp-ossm3-single-eic-validation` | `restricted-resources/<hostedClusterName>/elm/`, `edge-icell/` | EIC wait after PostgreSQL/Redis; the optional `sap-browser-deploy` uploads both zips; Round 2 upgrades watched in parallel |
+| `hcp-ossm3-single-eic-validation` | `restricted-resources/<hostedClusterName>/elm/`, `edge-icell/` | EIC wait after PostgreSQL/Redis; one optional `sap-browser-session` covers deploy, upgrade, and teardown; Round 2 upgrades watched in parallel |
 | `hcp-ossm3-multi-eic-validation` | `restricted-resources/<hostedClusterName>/elm/`, `edge-icell-N/` | see the topology A notes above |
 | `hcp-ossm3-multi-edge-node-validation` | `restricted-resources/<hostedClusterName>/elm-N/`, `edge-icell-N/` | see the topology B notes above |
+| `hcp-ossm3-mixed-edge-node-validation` | `restricted-resources/<hostedClusterName>/elm-1/`, `elm-2/`, `edge-icell-1/` through `edge-icell-3/` | Cells 1 and 2 use Edge Node 1. Cell 3 uses Edge Node 2. |
 | `aro-ossm3-single-eic-validation`, `rosa-ossm3-single-eic-validation` | `restricted-resources/<cluster name>/elm/`, `edge-icell/` | EIC wait after the Quay registry; `skipEicValidation: "true"` skips the second pass and Round 2 watcher |
 
 Every OSSM3 pipeline archives earlier zips into `<s3Prefix>archive/` at pipeline
@@ -451,10 +472,14 @@ result `image`:
   the empty result).
 - `image` set: that image as is, nothing is built or checked.
 - Otherwise `<repository>:sap-browser-<hash>`, where `<hash>` is the first 12 hex
-  digits of a sha256 over the files tracked in git under `package-lock.json` and
-  `hack/sap-browser/` (a `sha256  path` line per file, sorted by path). The same
-  revision of these files always gives the same tag; other changes in the
-  repository do not trigger a build. Default `repository`:
+  digits of a sha256 over the tracked image and runtime files: `package-lock.json`,
+  `hack/sap-browser/Containerfile`, `hack/sap-browser/entrypoint.sh`,
+  `hack/sap-browser/control.mjs`, `hack/sap-browser/session.mjs`, and
+  `hack/sap-browser/inputs.mjs` (a `sha256  path` line per file, sorted by path).
+  The same revision of these files always gives the same tag; edits to flow/page
+  scripts, tests, docs, or other files in the repository reuse the cached image
+  because the browser task runs helper scripts from the bound `source` workspace.
+  Default `repository`:
   `quay.apps.eic.ocp.sap.local/sap_elm_eic/sap-browser` (public).
 
 **Before the first run** the repository `sap_elm_eic/sap-browser` must exist
@@ -476,9 +501,10 @@ the build.
 **The task never fails the run.** On any failure (tag check, build, push,
 pull check, missing Secret keys) it logs the reason and "No SAP browser runner
 image: the browser tasks are skipped and the run continues on the manual
-path", leaves the result `image` empty and exits 0, so `sap-browser-deploy`
-and `sap-browser-teardown` are skipped by their `when` and you do the ELM
-steps by hand. The result is non-empty only for a given image, a tag already
+path", leaves the result `image` empty and exits 0, so the optional browser
+tasks (`sap-browser-session` / `wait-sap-browser-deploy` on HCP, or
+`sap-browser-deploy` and `sap-browser-teardown` on ROKS) are skipped by their
+`when` and you do the ELM steps by hand. The result is non-empty only for a given image, a tag already
 in the registry, or a pushed image that passed the pull check.
 
 **Build method:** a buildah step (`registry.redhat.io/rhel9/buildah`, chroot

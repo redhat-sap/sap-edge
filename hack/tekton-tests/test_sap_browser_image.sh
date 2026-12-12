@@ -30,6 +30,10 @@ make_workspace() {
   mkdir -p "${WS}/hack/sap-browser" "${WS}/hack/other"
   printf '{"lockfileVersion": 3}\n' > "${WS}/package-lock.json"
   printf 'FROM node:24-bookworm-slim\n' > "${WS}/hack/sap-browser/Containerfile"
+  printf '#!/usr/bin/env bash\n' > "${WS}/hack/sap-browser/entrypoint.sh"
+  printf 'console.log("control")\n' > "${WS}/hack/sap-browser/control.mjs"
+  printf 'export function waitForFinish() {}\n' > "${WS}/hack/sap-browser/session.mjs"
+  printf 'export class SetupError extends Error {}\n' > "${WS}/hack/sap-browser/inputs.mjs"
   printf 'console.log("flow")\n' > "${WS}/hack/sap-browser/elm-flow.mjs"
   printf 'echo other\n' > "${WS}/hack/other/script.sh"
   printf '{"name": "sap-edge"}\n' > "${WS}/package.json"
@@ -153,16 +157,25 @@ expect_no_image() {
 }
 
 # Expected tag: first 12 hex of sha256 over the sorted "sha256  path" lines
-# of the tracked files package-lock.json and hack/sap-browser/**
+# of the tracked image/runtime inputs
+IMAGE_INPUTS=(
+  package-lock.json
+  hack/sap-browser/Containerfile
+  hack/sap-browser/entrypoint.sh
+  hack/sap-browser/control.mjs
+  hack/sap-browser/session.mjs
+  hack/sap-browser/inputs.mjs
+)
+
 expected_image() {
-  python3 -I - "${WS}" "${REPOSITORY}" <<'PY'
+  python3 -I - "${WS}" "${REPOSITORY}" "${IMAGE_INPUTS[@]}" <<'PY'
 import hashlib
 import subprocess
 import sys
 
-ws, repository = sys.argv[1], sys.argv[2]
+ws, repository, *inputs = sys.argv[1:]
 paths = subprocess.run(
-    ["git", "-C", ws, "ls-files", "-z", "--", "package-lock.json", "hack/sap-browser"],
+    ["git", "-C", ws, "ls-files", "-z", "--", *inputs],
     check=True, capture_output=True,
 ).stdout.decode().split("\0")
 lines = ""
@@ -307,24 +320,32 @@ WANT=$(expected_image)
 # Not the result yet: only an image in the registry (checked or pushed and pulled) is
 [[ -f "${RESULTS_DIR}/image" && -z "$(result image)" ]] || fail "compute-tag must leave the result empty, got '$(result image)'"
 FIRST="${WANT}"
-# Untracked files and files outside the covered paths do not change the tag
+# Untracked files, flow/page scripts, and files outside the covered paths do not change the tag
 printf 'scratch\n' > "${WS}/hack/sap-browser/untracked.txt"
 printf 'echo changed\n' > "${WS}/hack/other/script.sh"
 printf '{"name": "changed"}\n' > "${WS}/package.json"
-run_step compute-tag
-expect_success
-[[ "$(candidate)" == "${FIRST}" ]] || fail "untracked or uncovered files changed the tag: '$(candidate)'"
-# A covered file changes the tag
 printf 'console.log("flow v2")\n' > "${WS}/hack/sap-browser/elm-flow.mjs"
 run_step compute-tag
 expect_success
-[[ "$(candidate)" != "${FIRST}" ]] || fail "a change in hack/sap-browser must change the tag"
-[[ "$(candidate)" == "$(expected_image)" ]] || fail "image should be '$(expected_image)', got '$(candidate)'"
-printf '{"lockfileVersion": 3, "x": 1}\n' > "${WS}/package-lock.json"
-SECOND="$(candidate)"
+[[ "$(candidate)" == "${FIRST}" ]] || fail "untracked, flow script, or uncovered files changed the tag: '$(candidate)'"
+# Covered image/runtime files change the tag
+printf '#!/usr/bin/env bash\n# v2\n' > "${WS}/hack/sap-browser/entrypoint.sh"
 run_step compute-tag
 expect_success
-[[ "$(candidate)" != "${SECOND}" ]] || fail "a change in package-lock.json must change the tag"
+[[ "$(candidate)" != "${FIRST}" ]] || fail "a change in entrypoint.sh must change the tag"
+[[ "$(candidate)" == "$(expected_image)" ]] || fail "image should be '$(expected_image)', got '$(candidate)'"
+SECOND="$(candidate)"
+printf 'FROM node:24-bookworm-slim\n# v2\n' > "${WS}/hack/sap-browser/Containerfile"
+run_step compute-tag
+expect_success
+[[ "$(candidate)" != "${SECOND}" ]] || fail "a change in Containerfile must change the tag"
+[[ "$(candidate)" == "$(expected_image)" ]] || fail "image should be '$(expected_image)', got '$(candidate)'"
+THIRD="$(candidate)"
+printf '{"lockfileVersion": 3, "x": 1}\n' > "${WS}/package-lock.json"
+run_step compute-tag
+expect_success
+[[ "$(candidate)" != "${THIRD}" ]] || fail "a change in package-lock.json must change the tag"
+[[ "$(candidate)" == "$(expected_image)" ]] || fail "image should be '$(expected_image)', got '$(candidate)'"
 # The repository is validated (it ends up in a Pod manifest)
 setup
 REPOSITORY_SAVED="${REPOSITORY}"

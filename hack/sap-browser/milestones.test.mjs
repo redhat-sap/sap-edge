@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { SetupError } from './inputs.mjs';
-import { waitForPipelineTask } from './milestones.mjs';
+import { waitForApprovalGate, waitForPipelineTask, getTaskRunState } from './milestones.mjs';
 
 const successfulTask = {
   metadata: { ownerReferences: [{ uid: 'run-uid' }] },
@@ -195,4 +195,145 @@ test('rejects_when_run_stopping', async () => {
       `Should keep waiting for reason: ${reason}`
     );
   }
+});
+
+test('approval_gate_approved_and_rejected', async () => {
+  for (const [status, expected] of [['True', 'approved'], ['False', 'rejected']]) {
+    let calls = 0;
+    const reader = async (kind, name) => {
+      calls++;
+      if (kind === 'pipelinerun' && name === 'run-1') {
+        return {
+          metadata: { uid: 'run-uid' },
+          status: {
+            childReferences: calls < 3
+              ? []
+              : [{ name: 'gate-run-1', kind: 'CustomRun', pipelineTaskName: 'approval-teardown' }],
+          },
+        };
+      }
+      if (kind === 'customrun' && name === 'gate-run-1') {
+        return {
+          metadata: { ownerReferences: [{ uid: 'run-uid' }] },
+          status: { conditions: [{ type: 'Succeeded', status }] },
+        };
+      }
+      throw new Error(`Unexpected read: ${kind}/${name}`);
+    };
+    let waits = 0;
+    const result = await waitForApprovalGate(reader, {
+      pipelineRun: 'run-1',
+      pipelineRunUID: 'run-uid',
+      approvalTaskName: 'approval-teardown',
+      intervalMs: 5,
+      onWait: () => { waits++; },
+    });
+    assert.equal(result, expected);
+    assert.ok(waits >= 2);
+  }
+});
+
+test('approval_gate_wait_for_pending_returns_when_customrun_starts', async () => {
+  const reader = async (kind, name) => {
+    if (kind === 'pipelinerun' && name === 'run-1') {
+      return {
+        metadata: { uid: 'run-uid' },
+        status: {
+          childReferences: [{ name: 'gate-run-2', kind: 'CustomRun', pipelineTaskName: 'approval-second-test-round' }],
+        },
+      };
+    }
+    if (kind === 'customrun' && name === 'gate-run-2') {
+      return {
+        metadata: { ownerReferences: [{ uid: 'run-uid' }] },
+        status: { conditions: [{ type: 'Succeeded', status: 'Unknown', reason: 'Pending' }] },
+      };
+    }
+    throw new Error(`Unexpected read: ${kind}/${name}`);
+  };
+  assert.equal(
+    await waitForApprovalGate(reader, {
+      pipelineRun: 'run-1',
+      pipelineRunUID: 'run-uid',
+      approvalTaskName: 'approval-second-test-round',
+      waitForPending: true,
+      intervalMs: 5,
+    }),
+    'pending'
+  );
+});
+
+test('approval_gate_skipped_stopping_and_finished', async () => {
+  const skipped = await waitForApprovalGate(async () => ({
+    metadata: { uid: 'run-uid' },
+    status: { skippedTasks: [{ name: 'approval-teardown' }], childReferences: [] },
+  }), { pipelineRun: 'run-1', pipelineRunUID: 'run-uid', approvalTaskName: 'approval-teardown', intervalMs: 5 });
+  assert.equal(skipped, 'skipped');
+
+  for (const reason of ['PipelineRunStopping', 'CancelledRunningFinally', 'StoppedRunningFinally', 'Cancelled']) {
+    const stopping = await waitForApprovalGate(async () => ({
+      metadata: { uid: 'run-uid' },
+      status: { conditions: [{ type: 'Succeeded', status: 'Unknown', reason }], childReferences: [] },
+    }), { pipelineRun: 'run-1', pipelineRunUID: 'run-uid', approvalTaskName: 'approval-teardown', intervalMs: 5 });
+    assert.equal(stopping, 'run-stopping');
+  }
+
+  const finished = await waitForApprovalGate(async () => ({
+    metadata: { uid: 'run-uid' },
+    status: { conditions: [{ type: 'Succeeded', status: 'False' }], childReferences: [] },
+  }), { pipelineRun: 'run-1', pipelineRunUID: 'run-uid', approvalTaskName: 'approval-teardown', intervalMs: 5 });
+  assert.equal(finished, 'run-finished');
+});
+
+test('approval_gate_validates_uid_owner_and_abort', async () => {
+  await assert.rejects(
+    waitForApprovalGate(async () => ({ metadata: { uid: 'other-uid' } }), {
+      pipelineRun: 'run-1', pipelineRunUID: 'run-uid', approvalTaskName: 'approval-teardown', intervalMs: 5,
+    }),
+    /UID/
+  );
+
+  await assert.rejects(
+    waitForApprovalGate(async (kind) => {
+      if (kind === 'pipelinerun') {
+        return {
+          metadata: { uid: 'run-uid' },
+          status: { childReferences: [{ name: 'gate-run-1', kind: 'CustomRun', pipelineTaskName: 'approval-teardown' }] },
+        };
+      }
+      return { metadata: { ownerReferences: [{ uid: 'other-uid' }] }, status: {} };
+    }, { pipelineRun: 'run-1', pipelineRunUID: 'run-uid', approvalTaskName: 'approval-teardown', intervalMs: 5 }),
+    /CustomRun does not belong/
+  );
+
+  const abort = new AbortController();
+  const reason = new Error('aborted');
+  const wait = waitForApprovalGate(async () => ({ metadata: { uid: 'run-uid' }, status: { childReferences: [] } }), {
+    pipelineRun: 'run-1', pipelineRunUID: 'run-uid', approvalTaskName: 'approval-teardown', intervalMs: 100, signal: abort.signal,
+  });
+  await delay(15);
+  abort.abort(reason);
+  await assert.rejects(wait, (err) => err === reason);
+});
+
+test('get_task_run_state', async () => {
+  assert.equal(await getTaskRunState(async () => ({
+    metadata: { uid: 'run-uid' },
+    status: { conditions: [{ type: 'Succeeded', status: 'Unknown', reason: 'PipelineRunStopping' }] },
+  }), { pipelineRun: 'run-1', pipelineRunUID: 'run-uid', pipelineTaskName: 'watch-eic-upgrade-resources' }), 'run-stopping');
+
+  assert.equal(await getTaskRunState(async (kind) => {
+    if (kind === 'pipelinerun') {
+      return {
+        metadata: { uid: 'run-uid' },
+        status: { childReferences: [{ name: 'watch-1', kind: 'TaskRun', pipelineTaskName: 'watch-eic-upgrade-resources' }] },
+      };
+    }
+    return successfulTask;
+  }, { pipelineRun: 'run-1', pipelineRunUID: 'run-uid', pipelineTaskName: 'watch-eic-upgrade-resources' }), 'succeeded');
+
+  assert.equal(await getTaskRunState(async () => ({
+    metadata: { uid: 'run-uid' },
+    status: { childReferences: [] },
+  }), { pipelineRun: 'run-1', pipelineRunUID: 'run-uid', pipelineTaskName: 'watch-eic-upgrade-resources' }), 'pending');
 });

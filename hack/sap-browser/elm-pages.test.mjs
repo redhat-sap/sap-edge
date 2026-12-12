@@ -98,6 +98,19 @@ test('state_initialized_on_deployments_tab', async () => {
   } finally { await page.close(); }
 });
 
+test('state_added_when_initialize_tab_visible_alongside_hidden_deployments', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  try {
+    await page.setContent(`
+      <div role="tab">Initialize Edge Node</div>
+      <div role="tab" style="display: none">Deployments</div>
+    `);
+    const state = await elmPages.edgeNodeState(page, 'hcp-x');
+    assert.equal(state, 'added');
+  } finally { await page.close(); }
+});
+
 test('state_returns_unknown_status_text', async () => {
   const page = await browser.newPage();
   page.setDefaultTimeout(3000);
@@ -350,6 +363,118 @@ test('elm_zip_downloaded_and_confirmed', async () => {
   }
 });
 
+test('elm_zip_confirm_matches_ui5_pseudo_element_label', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  const dir = await mkdtemp(join(tmpdir(), 'elm-zip-ui5-test-'));
+  try {
+    await page.setContent(`
+      <style>.sapMLabelColonAndRequired::after { content: "*"; }</style>
+      <div id="confirm" role="checkbox" aria-checked="false" aria-labelledby="confirm-label" tabindex="0" style="display: inline-block;">
+        <label id="confirm-label"><bdi>I confirm that I have downloaded and applied resources.</bdi><span class="sapMLabelColonAndRequired"></span></label>
+      </div>
+      <button id="download-btn">Download Kubernetes Resources</button>
+      <dialog id="dialog" hidden>
+        <button id="download-action" title="Default Action">Download</button>
+      </dialog>
+      <button id="next">Next Step</button>
+      <output id="next-clicked">false</output>
+      <script>
+        const confirmBox = document.getElementById('confirm');
+        confirmBox.onclick = () => {
+          confirmBox.setAttribute('aria-checked', confirmBox.getAttribute('aria-checked') === 'true' ? 'false' : 'true');
+        };
+        document.getElementById('download-btn').onclick = () => {
+          const dialog = document.getElementById('dialog');
+          dialog.hidden = false;
+          dialog.style.display = 'block';
+        };
+        document.getElementById('download-action').onclick = () => {
+          const a = document.createElement('a');
+          a.href = 'data:application/zip;base64,' + btoa('fake-elm-zip');
+          a.download = 'restricted-resources-Edge_Lifecycle_Management-1.65.0.zip';
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+        };
+        document.getElementById('next').onclick = () => { document.getElementById('next-clicked').textContent = 'true'; };
+      </script>
+    `);
+
+    const zipPath = await elmPages.downloadElmZip(page, { clusterName: 'hcp-x', dir });
+    assert.match(zipPath, /restricted-resources-Edge_Lifecycle_Management-.*\.zip$/);
+    assert.equal(await page.locator('#confirm').getAttribute('aria-checked'), 'true');
+    assert.equal(await page.locator('#next-clicked').innerText(), 'true');
+  } finally {
+    await page.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('elm_zip_checks_confirm_before_download_and_handles_auto_advance', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  const dir = await mkdtemp(join(tmpdir(), 'elm-zip-advance-test-'));
+  try {
+    await page.setContent(`
+      <section id="prerequisites">
+        <div id="confirm" role="checkbox" aria-checked="false" aria-labelledby="confirm-label" tabindex="0" style="display: inline-block;">
+          <label id="confirm-label"><bdi>I confirm that I have downloaded and applied resources.</bdi></label>
+        </div>
+        <button id="download-btn">Download Kubernetes Resources</button>
+        <button id="next" disabled>Next Step</button>
+      </section>
+      <section id="cloud-connector" hidden>
+        <label>Context Password<input id="password" type="password"></label>
+      </section>
+      <dialog id="dialog" hidden>
+        <button id="download-action" title="Default Action">Download</button>
+      </dialog>
+      <output id="events"></output>
+      <script>
+        const events = [];
+        const record = (name) => {
+          events.push(name);
+          document.getElementById('events').textContent = JSON.stringify(events);
+        };
+        const confirmBox = document.getElementById('confirm');
+        confirmBox.onclick = () => {
+          confirmBox.setAttribute('aria-checked', 'true');
+          record('confirm');
+        };
+        document.getElementById('download-btn').onclick = () => {
+          record('download-btn');
+          const dialog = document.getElementById('dialog');
+          dialog.hidden = false;
+          dialog.style.display = 'block';
+        };
+        document.getElementById('download-action').onclick = () => {
+          record('download');
+          const a = document.createElement('a');
+          a.href = 'data:application/zip;base64,' + btoa('fake-elm-zip');
+          a.download = 'restricted-resources-Edge_Lifecycle_Management-1.65.0.zip';
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          document.getElementById('dialog').hidden = true;
+          document.getElementById('dialog').style.display = 'none';
+          document.getElementById('prerequisites').hidden = true;
+          document.getElementById('cloud-connector').hidden = false;
+        };
+        document.getElementById('next').onclick = () => record('next');
+      </script>
+    `);
+
+    const zipPath = await elmPages.downloadElmZip(page, { clusterName: 'hcp-x', dir });
+    assert.match(zipPath, /restricted-resources-Edge_Lifecycle_Management-.*\.zip$/);
+    const events = JSON.parse(await page.locator('#events').innerText());
+    assert.deepEqual(events, ['confirm', 'download-btn', 'download']);
+  } finally {
+    await page.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('cloud_connector_returns_context_cfg', async () => {
   const page = await browser.newPage();
   page.setDefaultTimeout(3000);
@@ -397,6 +522,66 @@ test('cloud_connector_returns_context_cfg', async () => {
     assert.equal(fileContent, expectedContent);
     assert.match(await page.locator('#kube-name').innerText(), /test-kubeconfig.*\.yaml/);
     assert.equal(await page.locator('#password').inputValue(), 'test-password');
+  } finally {
+    await page.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('cloud_connector_advances_from_prerequisites_after_reload', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  const dir = await mkdtemp(join(tmpdir(), 'cloud-connector-reload-test-'));
+  const kubeconfigFile = join(dir, `test-kubeconfig-${Date.now()}.yaml`);
+  await writeFile(kubeconfigFile, 'fake-kubeconfig\n');
+  try {
+    await page.setContent(`
+      <section id="prerequisites">
+        <div id="confirm" role="checkbox" aria-checked="false" aria-labelledby="confirm-label" tabindex="0" style="display: inline-block;">
+          <label id="confirm-label"><bdi>I confirm that I have downloaded and applied resources.</bdi></label>
+        </div>
+        <button id="next">Next Step</button>
+      </section>
+      <section id="cloud-connector" hidden>
+        <div aria-label="Browse or drop a file">
+          <div title="Browse or drop a file">
+            <input type="file" id="kubeconfig-upload" role="button" aria-label="Kubeconfig File">
+          </div>
+        </div>
+        <label>Context Password<input id="password" type="password"></label>
+        <button id="download-btn">Download Bootstrapping File</button>
+        <output id="kube-name"></output>
+      </section>
+      <script>
+        const confirmBox = document.getElementById('confirm');
+        confirmBox.onclick = () => confirmBox.setAttribute('aria-checked', 'true');
+        document.getElementById('next').onclick = () => {
+          document.getElementById('prerequisites').hidden = true;
+          document.getElementById('cloud-connector').hidden = false;
+        };
+        document.getElementById('kubeconfig-upload').addEventListener('input', (e) => {
+          if (e.target.files?.[0]) document.getElementById('kube-name').textContent = e.target.files[0].name;
+        });
+        document.getElementById('download-btn').onclick = () => {
+          const a = document.createElement('a');
+          a.href = 'data:application/octet-stream;base64,' + btoa('context-cfg-after-reload');
+          a.download = 'context.cfg';
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+        };
+      </script>
+    `);
+
+    const contextPath = await elmPages.setUpCloudConnector(page, {
+      clusterName: 'hcp-x',
+      kubeconfigFile,
+      password: 'reload-password',
+      dir,
+    });
+    assert.match(contextPath, /context\.cfg$/);
+    assert.equal(await readFile(contextPath, 'utf8'), 'context-cfg-after-reload');
+    assert.match(await page.locator('#kube-name').innerText(), /test-kubeconfig.*\.yaml/);
   } finally {
     await page.close();
     await rm(dir, { recursive: true, force: true });
@@ -1208,6 +1393,48 @@ test('elm_cli_download_saved', async () => {
     const elmPath = await elmPages.downloadElmCli(page, { dir, timeoutMs: 5000 });
     assert.ok(elmPath.startsWith(dir));
     assert.ok(elmPath.includes('ELMB00'));
+  } finally {
+    await page.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('elm_cli_download_clicks_linux_tab_and_download_link', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  const dir = await mkdtemp(join(tmpdir(), 'elm-cli-tab-test-'));
+  const logs = [];
+  try {
+    await page.goto('about:blank');
+    await page.setContent(`
+      <div id="linux-tab" role="tab">Linux</div>
+      <div id="linux-panel" hidden>
+        <a id="download-link" href="#">Download</a>
+      </div>
+      <script>
+        document.getElementById('linux-tab').onclick = () => {
+          document.getElementById('linux-panel').hidden = false;
+        };
+        document.getElementById('download-link').onclick = (e) => {
+          e.preventDefault();
+          const a = document.createElement('a');
+          a.href = 'data:application/zip;base64,' + btoa('fake-elm-cli-zip');
+          a.download = 'ELMB00_62-70005758.ZIP';
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+        };
+      </script>
+    `);
+
+    const elmPath = await elmPages.downloadElmCli(page, {
+      dir,
+      timeoutMs: 5000,
+      log: (msg) => logs.push(msg),
+    });
+    assert.equal(elmPath, join(dir, 'ELMB00_62-70005758.ZIP'));
+    assert.equal(await readFile(elmPath, 'utf8'), 'fake-elm-cli-zip');
+    assert.ok(logs.some((line) => line.includes('SAP Software Center') && line.includes('tools/elm/')));
   } finally {
     await page.close();
     await rm(dir, { recursive: true, force: true });

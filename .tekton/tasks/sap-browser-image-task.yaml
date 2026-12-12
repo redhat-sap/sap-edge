@@ -13,8 +13,12 @@ spec:
     Provides the SAP browser runner image as the result image. With mode
     disabled the result is empty and nothing runs; with a given image the
     result is that image. Otherwise the image is
-    <repository>:sap-browser-<first 12 hex of a sha256 over the tracked files
-    package-lock.json and hack/sap-browser/**> (sorted paths and contents). If
+    <repository>:sap-browser-<first 12 hex of a sha256 over the tracked image
+    and runtime files: package-lock.json, hack/sap-browser/Containerfile,
+    hack/sap-browser/entrypoint.sh, hack/sap-browser/control.mjs,
+    hack/sap-browser/session.mjs, and hack/sap-browser/inputs.mjs> (sorted
+    paths and contents; flow/page scripts run from the bound source
+    workspace). If
     that tag is not in the registry yet, buildah builds it from
     hack/sap-browser/Containerfile with the repository root as context and
     pushes it with the Quay robot account of the Secret pushSecretName (keys
@@ -131,13 +135,22 @@ spec:
         # The workspace belongs to the git-clone user
         GIT=(git -c "safe.directory=*")
         "${GIT[@]}" rev-parse --is-inside-work-tree > /dev/null 2>&1 || fail "The source workspace is not a git checkout"
-        for FILE in package-lock.json hack/sap-browser/Containerfile; do
+        IMAGE_INPUTS=(
+          package-lock.json
+          hack/sap-browser/Containerfile
+          hack/sap-browser/entrypoint.sh
+          hack/sap-browser/control.mjs
+          hack/sap-browser/session.mjs
+          hack/sap-browser/inputs.mjs
+        )
+        for FILE in "${IMAGE_INPUTS[@]}"; do
           "${GIT[@]}" ls-files --error-unmatch -- "${FILE}" > /dev/null 2>&1 || fail "${FILE} is not tracked in the source workspace"
         done
 
         # Content hash: sha256 over the "sha256  path" lines of the tracked
-        # files, in byte order of their paths
-        CONTENT_HASH=$("${GIT[@]}" ls-files -z -- package-lock.json hack/sap-browser \
+        # image/runtime files, in byte order of their paths. Flow/page scripts
+        # run from the bound source workspace, so editing them reuses the image.
+        CONTENT_HASH=$("${GIT[@]}" ls-files -z -- "${IMAGE_INPUTS[@]}" \
           | LC_ALL=C sort -z | xargs -0 sha256sum -- | sha256sum | cut -c1-12)
         [[ "${CONTENT_HASH}" =~ ^[0-9a-f]{12}$ ]] || fail "Could not compute the content hash"
 

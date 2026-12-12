@@ -9,6 +9,7 @@ const accountDirectory = '/var/run/secrets/kubernetes.io/serviceaccount';
 const resourcePaths = {
   pipelinerun: '/apis/tekton.dev/v1',
   taskrun: '/apis/tekton.dev/v1',
+  customrun: '/apis/tekton.dev/v1beta1',
   secret: '/api/v1',
   service: '/api/v1',
   serviceaccount: '/api/v1',

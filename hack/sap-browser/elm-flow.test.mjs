@@ -191,6 +191,7 @@ test('fresh_run_order', async () => {
       { method: 'setUpCloudConnector', clusterName: 'test-cluster', kubeconfigFile: join(dir, 'edgelm-kubeconfig.yaml'), password: 'test-password', dir },
       { fetchElm: dir },
       { elmInit: { elmPath: join(dir, 'elm'), contextFile: join(dir, 'context.yaml'), password: 'test-password', cwd: dir, log: ctx.log } },
+      { reload: true },
       { loadCells: true },
       { method: 'eicDeploymentStatus', clusterName: 'test-cluster', deployment: 'pr-123-eic' },
       { method: 'deployEic', clusterName: 'test-cluster', cell },
@@ -1254,6 +1255,7 @@ test('two_cells_order', async () => {
       { waitForTask: 'generate-sa-based-kubeconfig' },
       { method: 'setUpCloudConnector' },
       { elmInit: true },
+      { reload: true },
       { loadCells: true },
       // Deploy cell 1 (status check → deploy)
       { method: 'eicDeploymentStatus', deployment: 'pr-123-eic-1' },

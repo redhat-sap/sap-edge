@@ -272,7 +272,7 @@ exit 0
     assert.ok(!fullLog.includes('AWS_SECRET_ACCESS_KEY'), 'AWS credentials should not be in env');
     assert.ok(fullLog.includes('HOME='), 'HOME should be in env');
     assert.ok(fullLog.includes('PATH='), 'PATH should be in env');
-    assert.ok(fullLog.includes('TERM=dumb'), 'TERM should be dumb');
+    assert.ok(fullLog.includes('TERM=xterm-256color'), 'TERM should be xterm-256color');
 
     delete process.env.AWS_ACCESS_KEY_ID;
     delete process.env.AWS_SECRET_ACCESS_KEY;
@@ -462,7 +462,7 @@ test('linux_child_env_exact_keys', async () => {
 
   assert.deepEqual(Object.keys(capturedEnv).sort(), ['HOME', 'PATH', 'TERM']);
   assert.equal(capturedEnv.HOME, cwd);
-  assert.equal(capturedEnv.TERM, 'dumb');
+  assert.equal(capturedEnv.TERM, 'xterm-256color');
   assert.equal(capturedEnv.PATH, process.env.PATH);
 });
 
@@ -499,6 +499,40 @@ test('linux_prompt_split_across_chunks', async () => {
   // The split prompt "Context Pass" + "word: " should have already triggered the write
   assert.equal(savedChild.writesBeforeChunk3, 1);
   // And it should be the only write (not triggered again by "password" in chunk 3)
+  assert.deepEqual(savedChild.stdinWrites, [password + '\n']);
+});
+
+test('linux_waits_for_password_colon_not_banner', async () => {
+  const password = 'test-password';
+  let savedChild;
+
+  const spawnImpl = () => {
+    const child = fakeChild();
+    savedChild = child;
+    setImmediate(() => {
+      child.stdout.emit('data', Buffer.from('*   Context Password   *\nEnter the password to decrypt the context file.\nChoose action (Help [F1])\n'));
+      child.writesAfterBanner = (child.stdinWrites || []).length;
+      child.stdout.emit('data', Buffer.from('  Enter Context Password: '));
+      child.writesAfterPrompt = (child.stdinWrites || []).length;
+      child.stdout.emit('data', Buffer.from('Done\n'));
+      child.emit('exit', 0, null);
+      child.emit('close');
+    });
+    return child;
+  };
+
+  await runElmInit({
+    elmPath: '/tmp/elm',
+    contextFile: '/tmp/context.cfg',
+    password,
+    cwd: '/tmp',
+    platform: 'linux',
+    spawnImpl,
+    log: () => {},
+  });
+
+  assert.equal(savedChild.writesAfterBanner, 0);
+  assert.equal(savedChild.writesAfterPrompt, 1);
   assert.deepEqual(savedChild.stdinWrites, [password + '\n']);
 });
 
@@ -997,5 +1031,73 @@ test('fetch_without_fallback_still_reports_missing_cli', async () => {
     );
   } finally {
     await rm(folder, { recursive: true, force: true });
+  }
+});
+
+test('fetch_extracts_uppercase_zip_from_s3', async () => {
+  const buildFolder = await mkdtemp(join(tmpdir(), 'elm-zip-build-'));
+  const extractFolder = await mkdtemp(join(tmpdir(), 'elm-zip-extract-'));
+  try {
+    const elmScript = join(buildFolder, 'elm');
+    await writeFile(elmScript, '#!/bin/sh\necho "elm from zip"\n');
+    await chmod(elmScript, 0o644);
+    const zipFile = join(buildFolder, 'ELMB00_62-70005758.ZIP');
+    await execute('zip', ['-j', zipFile, elmScript]);
+
+    const mockS3 = {
+      list: async () => [
+        { key: 'tools/elm/ELMB00_62-70005758.ZIP', lastModified: '2026-10-26T10:00:00Z', size: 1024 },
+      ],
+      get: async (key, destFile) => {
+        assert.equal(key, 'tools/elm/ELMB00_62-70005758.ZIP');
+        await execute('cp', [zipFile, destFile]);
+      },
+    };
+
+    const elmPath = await fetchElmCli(mockS3, extractFolder);
+    assert.equal(elmPath, join(extractFolder, 'elm'));
+    const { stdout } = await execute(elmPath, []);
+    assert.equal(stdout.trim(), 'elm from zip');
+  } finally {
+    await rm(buildFolder, { recursive: true, force: true });
+    await rm(extractFolder, { recursive: true, force: true });
+  }
+});
+
+test('fetch_browser_fallback_extracts_uppercase_zip_and_caches', async () => {
+  const buildFolder = await mkdtemp(join(tmpdir(), 'elm-fb-build-'));
+  const workFolder = await mkdtemp(join(tmpdir(), 'elm-fb-work-'));
+  try {
+    const elmScript = join(buildFolder, 'elm');
+    await writeFile(elmScript, '#!/bin/sh\necho "elm from zip"\n');
+    await chmod(elmScript, 0o644);
+    const srcZip = join(buildFolder, 'ELMB00_62-70005758.ZIP');
+    await execute('zip', ['-j', srcZip, elmScript]);
+
+    const cached = [];
+    const mockS3 = {
+      list: async () => [],
+      put: async (file, key) => {
+        cached.push({ file, key });
+      },
+    };
+
+    const downloadInBrowser = async () => {
+      const destZip = join(workFolder, 'ELMB00_62-70005758.ZIP');
+      await execute('cp', [srcZip, destZip]);
+      return destZip;
+    };
+
+    const elmPath = await fetchElmCli(mockS3, workFolder, { downloadInBrowser });
+    assert.equal(elmPath, join(workFolder, 'elm'));
+    assert.deepEqual(cached, [{
+      file: join(workFolder, 'ELMB00_62-70005758.ZIP'),
+      key: 'tools/elm/ELMB00_62-70005758.ZIP',
+    }]);
+    const { stdout } = await execute(elmPath, []);
+    assert.equal(stdout.trim(), 'elm from zip');
+  } finally {
+    await rm(buildFolder, { recursive: true, force: true });
+    await rm(workFolder, { recursive: true, force: true });
   }
 });

@@ -409,7 +409,7 @@ manager = "hcp-sap-browser-access-manager"
 if ("ServiceAccount", runner) not in docs:
     errors.append(f"ServiceAccount {runner} missing")
 want_rules = [
-    {"apiGroups": ["tekton.dev"], "resources": ["pipelineruns", "taskruns"], "verbs": ["get"]},
+    {"apiGroups": ["tekton.dev"], "resources": ["pipelineruns", "taskruns", "customruns"], "verbs": ["get"]},
     {"apiGroups": [""], "resources": ["services"], "verbs": ["create", "get", "delete"]},
     {"apiGroups": ["route.openshift.io"], "resources": ["routes"], "verbs": ["create", "get", "delete"]},
     {"apiGroups": [""], "resources": ["serviceaccounts"], "verbs": ["get", "patch"], "resourceNames": [runner]},
@@ -490,8 +490,10 @@ expected_params = {
     "obcName": MISSING,
     "clusterEdgeNodeId": "",
     "runnerServiceAccount": "hcp-sap-browser-runner",
-    "sessionMinutes": "360",
+    "sessionMinutes": "",
     "loginMinutes": "30",
+    "keepAliveMinutes": "10",
+    "skipTeardown": "false",
 }
 if params.keys() != expected_params.keys():
     errors.append(f"params differ: extra {sorted(params.keys() - expected_params.keys())}, missing {sorted(expected_params.keys() - params.keys())}")
@@ -499,8 +501,8 @@ for name, default in expected_params.items():
     if name in params and params[name] is not default and params[name] != default:
         errors.append(f"param {name}: default should be {'<none>' if default is MISSING else repr(default)}, got {params[name]!r}")
 
-if [r["name"] for r in spec.get("results", [])] != ["outcome"]:
-    errors.append("expected exactly the result 'outcome'")
+if [r["name"] for r in spec.get("results", [])] != ["outcome", "deployOutcome", "upgradeOutcome", "teardownOutcome"]:
+    errors.append("expected results ['outcome', 'deployOutcome', 'upgradeOutcome', 'teardownOutcome']")
 workspaces = spec.get("workspaces", [])
 if [w["name"] for w in workspaces] != ["source"] or workspaces[0].get("readOnly") is not True or workspaces[0].get("optional") is not True:
     errors.append("expected exactly the workspace 'source', readOnly and optional")
@@ -554,7 +556,12 @@ values = {
     "CLUSTER_EDGE_NODE_ID": "$(params.clusterEdgeNodeId)",
     "SAP_BROWSER_SESSION_MINUTES": "$(params.sessionMinutes)",
     "SAP_BROWSER_LOGIN_MINUTES": "$(params.loginMinutes)",
+    "SAP_BROWSER_KEEP_ALIVE_MINUTES": "$(params.keepAliveMinutes)",
+    "SKIP_TEARDOWN": "$(params.skipTeardown)",
     "SAP_BROWSER_RESULT_PATH": "$(results.outcome.path)",
+    "SAP_BROWSER_DEPLOY_OUTCOME_PATH": "$(results.deployOutcome.path)",
+    "SAP_BROWSER_UPGRADE_OUTCOME_PATH": "$(results.upgradeOutcome.path)",
+    "SAP_BROWSER_TEARDOWN_OUTCOME_PATH": "$(results.teardownOutcome.path)",
 }
 field_refs = {"POD_NAME": "metadata.name", "POD_UID": "metadata.uid", "POD_SERVICE_ACCOUNT": "spec.serviceAccountName"}
 secret_refs = {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}
@@ -633,6 +640,9 @@ export SAP_BROWSER_ENTRYPOINT=false
 run_browser_step
 expect_success
 [[ "$(result outcome)" == "failed" ]] || { echo "${TASK_OUT}"; fail "outcome should be 'failed' when the entrypoint fails, got '$(result outcome)'"; }
+[[ "$(result deployOutcome)" == "failed" ]] || { echo "${TASK_OUT}"; fail "deployOutcome should be 'failed', got '$(result deployOutcome)'"; }
+[[ "$(result upgradeOutcome)" == "not-run" ]] || { echo "${TASK_OUT}"; fail "upgradeOutcome should be 'not-run', got '$(result upgradeOutcome)'"; }
+[[ "$(result teardownOutcome)" == "not-run" ]] || { echo "${TASK_OUT}"; fail "teardownOutcome should be 'not-run', got '$(result teardownOutcome)'"; }
 FAKE_ENTRYPOINT="${FAKE_BIN}/entrypoint-handed-over.sh"
 printf "printf 'handed-over' > \"\${SAP_BROWSER_RESULT_PATH}\"\nexit 3\n" > "${FAKE_ENTRYPOINT}"
 export SAP_BROWSER_ENTRYPOINT="${FAKE_ENTRYPOINT}"

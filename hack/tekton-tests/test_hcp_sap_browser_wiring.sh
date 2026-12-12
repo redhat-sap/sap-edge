@@ -37,8 +37,9 @@ expected = {
     "sapBrowserImage": "",
     "sapElmUrl": "",
     "sapBrowserHA": "false",
-    "sapBrowserSessionMinutes": "360",
+    "sapBrowserSessionMinutes": "",
     "sapBrowserLoginMinutes": "30",
+    "sapBrowserKeepAliveMinutes": "10",
     "oauthProxyImage": "registry.redhat.io/openshift4/ose-oauth-proxy-rhel9:v4.20",
     "sapEicSolution": "Edge Integration Cell (dev)",
     "sapEicKeyAlias": "slv-ic",
@@ -60,8 +61,8 @@ for stale in ("review-registration", "or run"):
     if stale in mode:
         errors.append(f"sapBrowserMode description still names the old mode {stale.split()[-1]!r}")
 session = params.get("sapBrowserSessionMinutes", {}).get("description", "")
-if "1-600" not in session:
-    errors.append("sapBrowserSessionMinutes description must give the allowed range 1-600")
+if "1-20160" not in session:
+    errors.append("sapBrowserSessionMinutes description must give the allowed range 1-20160")
 
 if errors:
     print("\n".join(errors))
@@ -150,22 +151,29 @@ expected = {
         # .kubeconfig-rewrite.sh for a remote hub
         "workspaces": full_workspace,
     },
-    "sap-browser-deploy": {
+    "sap-browser-session": {
         "taskRef": "hcp-sap-browser",
         "when": when_enabled,
         "runAfter": {"sap-browser-access"},
-        "params": {**browser_params, "phase": "deploy",
+        "params": {**browser_params, "phase": "run",
+                   "keepAliveMinutes": "$(params.sapBrowserKeepAliveMinutes)",
+                   "skipTeardown": "$(params.skipTeardown)",
                    "clusterEdgeNodeId": "$(tasks.sap-browser-access.results.clusterEdgeNodeId)",
                    "proxyConfigured": "$(tasks.sap-browser-access.results.proxyConfigured)"},
         "workspaces": helper_code_only,
     },
-    "sap-browser-teardown": {
-        "taskRef": "hcp-sap-browser",
-        # skipTeardown keeps the cluster, so its Edge Node and EIC stay too
-        "when": when_enabled + [{"input": "$(params.skipTeardown)", "operator": "in", "values": ["false"]}],
-        "runAfter": {"approval-teardown"},
-        "params": {**browser_params, "phase": "teardown"},
-        "workspaces": helper_code_only,
+    "wait-sap-browser-deploy": {
+        "taskRef": "hcp-wait-sap-browser-deploy",
+        "when": when_enabled,
+        "runAfter": {"sap-browser-access"},
+        "params": {
+            "obcName": "$(params.obcName)",
+            "s3Prefix": "$(params.s3Prefix)",
+            "pipelineRun": "$(context.pipelineRun.name)",
+            "pipelineRunUID": "$(context.pipelineRun.uid)",
+            "browserTaskName": "sap-browser-session",
+        },
+        "workspaces": None,
     },
 }
 for name, want in expected.items():
@@ -183,36 +191,24 @@ for name, want in expected.items():
           f"{name}: workspaces should be {want['workspaces']}, got {task.get('workspaces')}")
     check("retries" not in task, f"{name}: no retries (a rerun could repeat SAP actions or builds)")
 
-check("sap-browser" not in tasks, "the port-forward task sap-browser must be replaced")
+for gone in ("sap-browser", "sap-browser-deploy", "sap-browser-teardown"):
+    check(gone not in tasks, f"the old task {gone} must be replaced")
 
-
-def minutes(duration):
-    total = 0
-    for value, unit in re.findall(r"(\d+)([hms])", duration or ""):
-        total += int(value) * {"h": 60, "m": 1, "s": 1 / 60}[unit]
-    return total
-
-
-# The deploy session may run up to 600 minutes; its task gets an hour more for
-# scheduling and image pull. The teardown session keeps the run's task timeout.
-deploy_timeout = tasks.get("sap-browser-deploy", {}).get("timeout")
-check(minutes(deploy_timeout) >= 600 + 60,
-      f"sap-browser-deploy: timeout must be at least the longest session (600 minutes) plus 1h, got {deploy_timeout!r}")
-check("timeout" not in tasks.get("sap-browser-teardown", {}),
-      "sap-browser-teardown: no task timeout (a timed-out task would also skip teardown-hosted-cluster)")
+check("timeout" not in tasks.get("sap-browser-session", {}),
+      "sap-browser-session: no task timeout (inherits PipelineRun task timeout across multi-day gates)")
 
 check("sap-browser-access" in tasks.get("apply-elm-resources", {}).get("runAfter", []),
       "apply-elm-resources must list sap-browser-access in runAfter")
-# The deploy session uploads the EIC zip and then waits for configure-mesh-eic,
-# so wait-eic-zip must not wait for it (deadlock until the session limit); the
-# gate does, so it opens once the session deployed EIC and the iFlows.
+# The session uploads the EIC zip and then waits for configure-mesh-eic,
+# so wait-eic-zip must not wait for it (deadlock); wait-sap-browser-deploy gates
+# approval-elm-eic-iflow-deployed once the deploy browser part finishes.
 check(set(tasks.get("wait-eic-zip", {}).get("runAfter", [])) == {"get-all-accesses"},
       f"wait-eic-zip runAfter should be [get-all-accesses], got {tasks.get('wait-eic-zip', {}).get('runAfter')}")
-check(set(tasks.get("approval-elm-eic-iflow-deployed", {}).get("runAfter", [])) == {"configure-mesh-eic", "enable-monitoring", "sap-browser-deploy"},
-      "approval-elm-eic-iflow-deployed runAfter should be [configure-mesh-eic, enable-monitoring, sap-browser-deploy], "
+check(set(tasks.get("approval-elm-eic-iflow-deployed", {}).get("runAfter", [])) == {"configure-mesh-eic", "enable-monitoring", "wait-sap-browser-deploy"},
+      "approval-elm-eic-iflow-deployed runAfter should be [configure-mesh-eic, enable-monitoring, wait-sap-browser-deploy], "
       f"got {tasks.get('approval-elm-eic-iflow-deployed', {}).get('runAfter')}")
-check(set(tasks.get("teardown-hosted-cluster", {}).get("runAfter", [])) == {"approval-teardown", "sap-browser-teardown"},
-      "teardown-hosted-cluster runAfter should be [approval-teardown, sap-browser-teardown], "
+check(set(tasks.get("teardown-hosted-cluster", {}).get("runAfter", [])) == {"approval-teardown", "sap-browser-session"},
+      "teardown-hosted-cluster runAfter should be [approval-teardown, sap-browser-session], "
       f"got {tasks.get('teardown-hosted-cluster', {}).get('runAfter')}")
 
 for name, task in tasks.items():
@@ -220,16 +216,17 @@ for name, task in tasks.items():
         check("when" not in task, f"ApprovalTask {name} must not carry when")
 
 RESULT_REF = re.compile(r"\$\(tasks\.([^.]+)\.results\.")
-# Only the browser tasks read the image and access results
+# Only sap-browser-session reads sap-browser-access results; wait-sap-browser-deploy
+# shares the sap-browser-image `when` guard so it skips whenever the session skips.
 for name, task in {**tasks, **finally_tasks}.items():
     sources = set(RESULT_REF.findall(str(task)))
-    if name not in ("sap-browser-deploy", "sap-browser-teardown"):
+    if name not in ("sap-browser-session", "wait-sap-browser-deploy"):
         check(not sources & {"sap-browser-image", "sap-browser-access"},
               f"{name} must not consume sap-browser-image or sap-browser-access results")
-check(set(RESULT_REF.findall(str(tasks.get("sap-browser-deploy", {})))) == {"sap-browser-image", "sap-browser-access"},
-      "sap-browser-deploy should read results of sap-browser-image and sap-browser-access only")
-check(set(RESULT_REF.findall(str(tasks.get("sap-browser-teardown", {})))) == {"sap-browser-image"},
-      "sap-browser-teardown should read results of sap-browser-image only")
+check(set(RESULT_REF.findall(str(tasks.get("sap-browser-session", {})))) == {"sap-browser-image", "sap-browser-access"},
+      "sap-browser-session should read results of sap-browser-image and sap-browser-access only")
+check(set(RESULT_REF.findall(str(tasks.get("wait-sap-browser-deploy", {})))) == {"sap-browser-image"},
+      "wait-sap-browser-deploy should read results of sap-browser-image only")
 
 # A task skipped by its own `when` does not block its dependents, but a task
 # whose result is missing is skipped too, and that skip cascades. So no task
@@ -257,9 +254,9 @@ check(not (ancestors("sap-browser-access") & apply_tasks),
       f"sap-browser-access must not run after an apply: ancestors {sorted(ancestors('sap-browser-access'))}")
 for name in sorted(apply_tasks):
     check("sap-browser-access" in ancestors(name), f"{name} must run after sap-browser-access")
-check(not (ancestors("sap-browser-deploy") & apply_tasks),
-      "sap-browser-deploy must start before the applies (it produces the zips)")
-# The pipeline tasks the deploy session waits for (hcp-pipeline.mjs, single
+check(not (ancestors("sap-browser-session") & apply_tasks),
+      "sap-browser-session must start before the applies (it produces the zips)")
+# The pipeline tasks the deploy part waits for (hcp-pipeline.mjs, single
 # EIC) must not wait for the session themselves
 with open(os.path.join(repo, "hack", "sap-browser", "hcp-pipeline.mjs"), encoding="utf-8") as f:
     hcp_entry = f.read()
@@ -267,8 +264,8 @@ waited = {"generate-sa-based-kubeconfig", "get-all-accesses", "configure-mesh-ei
 for name in sorted(waited):
     check(f"'{name}'" in hcp_entry, f"hcp-pipeline.mjs no longer waits for {name}: update this test")
     check(name in tasks, f"task {name} (waited for by the deploy session) missing")
-    check("sap-browser-deploy" not in ancestors(name),
-          f"{name} runs after sap-browser-deploy, which waits for it: deadlock until the session limit")
+    check("sap-browser-session" not in ancestors(name),
+          f"{name} runs after sap-browser-session, which waits for it: deadlock")
 
 # With subPath hack/sap-browser the helper code sits at the workspace root
 helper_dir = os.path.join(repo, "hack", "sap-browser")
@@ -312,7 +309,7 @@ for stale in (r"review-registration", r"(?<![a-z-])sap-browser-runner", r"pipeli
         errors.append(f"run file still mentions {stale!r}")
 
 lines = text.splitlines()
-for name in ("sapElmUrl",):
+for name in ("sapElmUrl", "sapBrowserKeepAliveMinutes"):
     if not any(line.strip() == f"# - name: {name}" for line in lines):
         errors.append(f"commented example for {name} missing")
 
@@ -342,8 +339,7 @@ else:
         errors.append(f"commented taskRunSpecs is not valid YAML when uncommented: {exc}")
         specs = []
     want = [
-        {"pipelineTaskName": "sap-browser-deploy", "serviceAccountName": "hcp-sap-browser-runner"},
-        {"pipelineTaskName": "sap-browser-teardown", "serviceAccountName": "hcp-sap-browser-runner"},
+        {"pipelineTaskName": "sap-browser-session", "serviceAccountName": "hcp-sap-browser-runner"},
     ]
     if specs != want:
         errors.append(f"commented taskRunSpecs should be {want}, got {specs}")

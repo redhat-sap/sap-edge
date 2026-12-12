@@ -10,7 +10,9 @@ import { loadRestrictedKubeconfig } from './roks-inputs.mjs';
 
 export { chromiumLaunchOptions } from './browser-session.mjs';
 
-const HCP_SESSION_LIMIT_MINUTES = 600;
+const HCP_MAX_SESSION_MINUTES = 20160;
+const HCP_FLOW_TIMEOUT_MINUTES = 360;
+const HCP_PHASES = ['deploy', 'upgrade', 'teardown', 'run'];
 const SINGLE_PIPELINE = 'hcp-ossm3-single-eic-validation-pipeline';
 const DEDICATED_PIPELINE = 'hcp-ossm3-multi-eic-validation-pipeline';
 const DATASTORE_TYPES = ['redis', 'valkey-standalone', 'valkey-cluster'];
@@ -33,7 +35,7 @@ function flag(env, key) {
 
 export function hcpPipelineOptions(env) {
   const pod = pipelinePodOptions(env);
-  const phase = browserPhase(env);
+  const phase = browserPhase(env, HCP_PHASES);
   if (!/^[a-z](?:[a-z0-9-]*[a-z0-9])?$/.test(env.HOSTED_CLUSTER_NAME ?? '')) throw new SetupError('Missing or invalid HOSTED_CLUSTER_NAME.');
   if (!/^restricted-resources\/[a-z0-9][a-z0-9.-]*\/$/.test(env.S3_PREFIX ?? '')) {
     throw new SetupError('S3_PREFIX must be restricted-resources/<folder>/.');
@@ -49,23 +51,34 @@ export function hcpPipelineOptions(env) {
   }
   const sharedFsStorageClass = env.SHARED_FS_STORAGE_CLASS || 'nfs-rwx';
   if (!kubernetesName.test(sharedFsStorageClass)) throw new SetupError('Invalid SHARED_FS_STORAGE_CLASS.');
-  const { sessionMinutes, loginMinutes } = sessionLimits(env, { limitMinutes: HCP_SESSION_LIMIT_MINUTES, defaultMinutes: 360 });
+  const { sessionMinutes, loginMinutes } = sessionLimits(env, {
+    limitMinutes: HCP_MAX_SESSION_MINUTES,
+    defaultMinutes: null,
+    optional: true,
+  });
+  const keepAliveMinutes = Number(env.SAP_BROWSER_KEEP_ALIVE_MINUTES || 10);
+  if (!Number.isFinite(keepAliveMinutes) || keepAliveMinutes < 1 || keepAliveMinutes > 1440) {
+    throw new SetupError('SAP_BROWSER_KEEP_ALIVE_MINUTES must be 1-1440 minutes.');
+  }
   const options = {
     ...pod, phase, clusterName: env.HOSTED_CLUSTER_NAME, s3Prefix: env.S3_PREFIX,
     cellCount: env.CELL_COUNT ? Number(env.CELL_COUNT) : 0,
     datastoreType: env.DATASTORE_TYPE,
     highAvailability: flag(env, 'HIGH_AVAILABILITY'),
     proxy: flag(env, 'PROXY_CONFIGURED'),
+    skipTeardown: flag(env, 'SKIP_TEARDOWN'),
     deploymentPrefix: env.DEPLOYMENT_NAME_PREFIX,
     solution, keyAlias: env.SAP_EIC_KEY_ALIAS ?? '', sharedFsStorageClass,
     installVersion: env.SAP_EIC_INSTALL_VERSION ?? '', upgradeVersion: env.SAP_EIC_UPGRADE_VERSION ?? '',
     registrySecret: env.REGISTRY_SECRET ?? '',
-    sessionMinutes, loginMinutes,
+    sessionMinutes, loginMinutes, keepAliveMinutes,
   };
   // Every automated phase reads the cells and the bucket (teardown: the ownership record).
   if (pod.mode === 'auto') {
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(options.keyAlias)) throw new SetupError('Missing or invalid SAP_EIC_KEY_ALIAS.');
-    if (phase === 'deploy' && !kubernetesName.test(options.registrySecret)) throw new SetupError('Missing or invalid REGISTRY_SECRET.');
+    if ((phase === 'deploy' || phase === 'run') && !kubernetesName.test(options.registrySecret)) {
+      throw new SetupError('Missing or invalid REGISTRY_SECRET.');
+    }
     options.bucket = bucketOptions(env, { purpose: 'the auto mode' });
   }
   return options;
@@ -201,7 +214,20 @@ async function loadHcpCells(read, options, { waitForTask, dir }) {
 export const hcpProfile = {
   name: 'hcp',
   options: hcpPipelineOptions,
-  sessionLimitMinutes: HCP_SESSION_LIMIT_MINUTES,
+  sessionLimitMinutes: null,
+  maxSessionMinutes: HCP_MAX_SESSION_MINUTES,
+  flowTimeoutMinutes: HCP_FLOW_TIMEOUT_MINUTES,
+  allowChainedRun: true,
+  outcomeResultPaths: (env) => ({
+    deploy: env.SAP_BROWSER_DEPLOY_OUTCOME_PATH,
+    upgrade: env.SAP_BROWSER_UPGRADE_OUTCOME_PATH,
+    teardown: env.SAP_BROWSER_TEARDOWN_OUTCOME_PATH,
+  }),
+  approvalGates: {
+    upgrade: 'approval-second-test-round',
+    upgradeWatcher: 'watch-eic-upgrade-resources',
+    teardown: 'approval-teardown',
+  },
   // The hub only hosts the cluster; the session reads the pipeline namespace on eic.
   hub: 'ignore',
   pipelines: [SINGLE_PIPELINE, DEDICATED_PIPELINE],
