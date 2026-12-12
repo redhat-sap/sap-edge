@@ -4,7 +4,7 @@
 import { randomBytes } from 'node:crypto';
 import { basename, join } from 'node:path';
 import { SetupError } from './inputs.mjs';
-import { fillRegistration, setBoxState, setCheckbox } from './registration.mjs';
+import { fillRegistration, setBoxState } from './registration.mjs';
 
 // The page of one Edge Node; the number is its ELM id
 const NODE_PAGE_URL = /#\/clusters\/(\d+)/;
@@ -90,7 +90,14 @@ export const elmPages = {
     const filename = download.suggestedFilename();
     const path = join(dir, basename(filename));
     await download.saveAs(path);
-    await setCheckbox(page, 'I confirm that I have downloaded and applied resources.', true);
+    // SAPUI5 can append pseudo-element or aria-labelledby text to this label,
+    // so match the prefix Playwright recorded rather than exact: true.
+    await setBoxState(
+      page,
+      page.getByRole('checkbox', { name: 'I confirm that I have' }),
+      'I confirm that I have downloaded and applied resources.',
+      true,
+    );
     await page.getByRole('button', { name: 'Next Step', exact: true }).click();
     return path;
   },

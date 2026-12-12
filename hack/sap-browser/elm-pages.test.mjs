@@ -350,6 +350,54 @@ test('elm_zip_downloaded_and_confirmed', async () => {
   }
 });
 
+test('elm_zip_confirm_matches_ui5_pseudo_element_label', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  const dir = await mkdtemp(join(tmpdir(), 'elm-zip-ui5-test-'));
+  try {
+    await page.setContent(`
+      <style>.sapMLabelColonAndRequired::after { content: "*"; }</style>
+      <div id="confirm" role="checkbox" aria-checked="false" aria-labelledby="confirm-label" tabindex="0" style="display: inline-block;">
+        <label id="confirm-label"><bdi>I confirm that I have downloaded and applied resources.</bdi><span class="sapMLabelColonAndRequired"></span></label>
+      </div>
+      <button id="download-btn">Download Kubernetes Resources</button>
+      <dialog id="dialog" hidden>
+        <button id="download-action" title="Default Action">Download</button>
+      </dialog>
+      <button id="next">Next Step</button>
+      <output id="next-clicked">false</output>
+      <script>
+        const confirmBox = document.getElementById('confirm');
+        confirmBox.onclick = () => {
+          confirmBox.setAttribute('aria-checked', confirmBox.getAttribute('aria-checked') === 'true' ? 'false' : 'true');
+        };
+        document.getElementById('download-btn').onclick = () => {
+          const dialog = document.getElementById('dialog');
+          dialog.hidden = false;
+          dialog.style.display = 'block';
+        };
+        document.getElementById('download-action').onclick = () => {
+          const a = document.createElement('a');
+          a.href = 'data:application/zip;base64,' + btoa('fake-elm-zip');
+          a.download = 'restricted-resources-Edge_Lifecycle_Management-1.65.0.zip';
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+        };
+        document.getElementById('next').onclick = () => { document.getElementById('next-clicked').textContent = 'true'; };
+      </script>
+    `);
+
+    const zipPath = await elmPages.downloadElmZip(page, { clusterName: 'hcp-x', dir });
+    assert.match(zipPath, /restricted-resources-Edge_Lifecycle_Management-.*\.zip$/);
+    assert.equal(await page.locator('#confirm').getAttribute('aria-checked'), 'true');
+    assert.equal(await page.locator('#next-clicked').innerText(), 'true');
+  } finally {
+    await page.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('cloud_connector_returns_context_cfg', async () => {
   const page = await browser.newPage();
   page.setDefaultTimeout(3000);
