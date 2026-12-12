@@ -174,7 +174,8 @@ function logDetails(error, logError) {
 }
 
 // Login check: the ELM origin, then the Edge Nodes heading.
-async function waitForLogin(page, options) {
+// Retries transient navigation errors (such as aborted SSO redirects) within the login timeout.
+async function waitForLogin(page, options, { signal, retryDelayMs = 1000 } = {}) {
   const origin = new URL(options.url).origin;
   const timeout = options.loginMinutes * 60000;
   try {
@@ -182,11 +183,34 @@ async function waitForLogin(page, options) {
   } catch {
     throw new SetupError('Chromium could not open the ELM URL.');
   }
-  try {
-    await page.waitForURL((url) => url.origin === origin, { timeout });
-    await page.getByRole('heading', { name: 'Edge Nodes', exact: true }).waitFor({ state: 'visible', timeout });
-  } catch {
-    throw new SetupError(`SAP login did not reach the ELM Edge Nodes page (limit ${options.loginMinutes} minutes).`);
+  const deadline = Date.now() + timeout;
+  while (true) {
+    signal?.throwIfAborted?.();
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      throw new SetupError(`SAP login did not reach the ELM Edge Nodes page (limit ${options.loginMinutes} minutes).`);
+    }
+    try {
+      await page.waitForURL((url) => url.origin === origin, { timeout: remaining, waitUntil: 'domcontentloaded' });
+      const headingTimeout = Math.max(deadline - Date.now(), 1);
+      await page.getByRole('heading', { name: 'Edge Nodes', exact: true }).waitFor({ state: 'visible', timeout: headingTimeout });
+      break;
+    } catch (error) {
+      if (signal?.aborted) throw signal.reason;
+      const msg = String(error?.message ?? '');
+      if (page.isClosed?.() || /Target (?:page, context or browser|closed)/i.test(msg)) {
+        throw new SetupError('Chromium was closed before SAP login finished.');
+      }
+      if (error?.name === 'TimeoutError' || /Timeout \d+ms exceeded/.test(msg) || Date.now() >= deadline) {
+        throw new SetupError(`SAP login did not reach the ELM Edge Nodes page (limit ${options.loginMinutes} minutes).`);
+      }
+      const waitMs = Math.min(retryDelayMs, Math.max(deadline - Date.now(), 0));
+      try {
+        await delay(waitMs, undefined, signal ? { signal } : undefined);
+      } catch {
+        if (signal?.aborted) throw signal.reason;
+      }
+    }
   }
   if (new URL(page.url()).origin !== origin) throw new SetupError('Unexpected SAP tenant.');
 }
@@ -243,6 +267,7 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
     keepAliveCheckTimeoutMs = 60000,
     heartbeatMs = 3600000,
     loginPollMs,
+    loginRetryDelayMs = 1000,
   } = deps;
   const flows = { deploy: runDeployFlow, upgrade: runUpgradeFlow, teardown: runTeardownFlow, ...deps.flows };
   const client = deps.client ?? inClusterClient(options.namespace);
@@ -357,7 +382,7 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
   };
 
   const checkElmReady = async (targetPage, timeoutMs) => {
-    await targetPage.waitForURL((url) => url.origin === origin, { timeout: timeoutMs });
+    await targetPage.waitForURL((url) => url.origin === origin, { timeout: timeoutMs, waitUntil: 'domcontentloaded' });
     await targetPage.getByRole('heading', { name: 'Edge Nodes', exact: true }).waitFor({ state: 'visible', timeout: timeoutMs });
     return new URL(targetPage.url()).origin === origin;
   };
@@ -518,7 +543,7 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
     context.setDefaultNavigationTimeout?.(90000);
     const page = await context.newPage();
     await writeStatus(directory, 'waiting-for-login', metadata);
-    await waitForLogin(page, options);
+    await waitForLogin(page, options, { signal: abort.signal, retryDelayMs: loginRetryDelayMs });
 
     if (mode === 'inspect') {
       await writeStatus(directory, 'inspecting', metadata);
@@ -550,7 +575,7 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
     const relogin = async () => {
       log('SAP ended the session: log in to SAP again in the browser shown.');
       await writeStatus(directory, 'waiting-for-login', metadata);
-      await waitForLogin(page, options);
+      await waitForLogin(page, options, { signal: abort.signal, retryDelayMs: loginRetryDelayMs });
       await writeStatus(directory, 'automating', metadata);
     };
     const common = {

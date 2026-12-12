@@ -82,6 +82,15 @@ export const elmPages = {
   },
 
   async downloadElmZip(page, { clusterName, dir }) {
+    const confirmBox = page.getByRole('checkbox', { name: 'I confirm that I have' });
+    // Check the confirmation box before downloading: clicking Download in the dialog
+    // automatically advances ELM to "Set Up Embedded Cloud Connector".
+    await setBoxState(
+      page,
+      confirmBox,
+      'I confirm that I have downloaded and applied resources.',
+      true,
+    );
     await page.getByRole('button', { name: 'Download Kubernetes Resources', exact: true }).click();
     const [download] = await Promise.all([
       page.waitForEvent('download'),
@@ -90,22 +99,32 @@ export const elmPages = {
     const filename = download.suggestedFilename();
     const path = join(dir, basename(filename));
     await download.saveAs(path);
-    // SAPUI5 can append pseudo-element or aria-labelledby text to this label,
-    // so match the prefix Playwright recorded rather than exact: true.
-    await setBoxState(
-      page,
-      page.getByRole('checkbox', { name: 'I confirm that I have' }),
-      'I confirm that I have downloaded and applied resources.',
-      true,
-    );
-    await page.getByRole('button', { name: 'Next Step', exact: true }).click();
+    // ELM normally jumps straight to "Set Up Embedded Cloud Connector" after Download;
+    // only click Next Step if still on Prerequisites.
+    const cloudConnector = page.getByRole('textbox', { name: 'Context Password', exact: true });
+    const advanced = await cloudConnector.waitFor({ state: 'visible', timeout: 3000 }).then(() => true, () => false);
+    if (!advanced && await confirmBox.isVisible()) {
+      await page.getByRole('button', { name: 'Next Step', exact: true }).click();
+    }
     return path;
   },
 
   async setUpCloudConnector(page, { clusterName, kubeconfigFile, password, dir }) {
+    const confirmBox = page.getByRole('checkbox', { name: 'I confirm that I have' });
+    const passwordBox = page.getByRole('textbox', { name: 'Context Password', exact: true });
+    await confirmBox.or(passwordBox).waitFor({ state: 'visible' });
+    if (await confirmBox.isVisible()) {
+      await setBoxState(
+        page,
+        confirmBox,
+        'I confirm that I have downloaded and applied resources.',
+        true,
+      );
+      await page.getByRole('button', { name: 'Next Step', exact: true }).click();
+    }
     await page.getByLabel('Browse or drop a file', { exact: true }).getByTitle('Browse or drop a file', { exact: true }).click();
     await page.getByRole('button', { name: 'Kubeconfig File', exact: true }).setInputFiles(kubeconfigFile);
-    await page.getByRole('textbox', { name: 'Context Password', exact: true }).fill(password);
+    await passwordBox.fill(password);
     const [download] = await Promise.all([
       page.waitForEvent('download'),
       page.getByRole('button', { name: 'Download Bootstrapping File', exact: true }).click(),
