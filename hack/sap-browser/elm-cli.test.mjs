@@ -272,7 +272,7 @@ exit 0
     assert.ok(!fullLog.includes('AWS_SECRET_ACCESS_KEY'), 'AWS credentials should not be in env');
     assert.ok(fullLog.includes('HOME='), 'HOME should be in env');
     assert.ok(fullLog.includes('PATH='), 'PATH should be in env');
-    assert.ok(fullLog.includes('TERM=dumb'), 'TERM should be dumb');
+    assert.ok(fullLog.includes('TERM=xterm-256color'), 'TERM should be xterm-256color');
 
     delete process.env.AWS_ACCESS_KEY_ID;
     delete process.env.AWS_SECRET_ACCESS_KEY;
@@ -462,7 +462,7 @@ test('linux_child_env_exact_keys', async () => {
 
   assert.deepEqual(Object.keys(capturedEnv).sort(), ['HOME', 'PATH', 'TERM']);
   assert.equal(capturedEnv.HOME, cwd);
-  assert.equal(capturedEnv.TERM, 'dumb');
+  assert.equal(capturedEnv.TERM, 'xterm-256color');
   assert.equal(capturedEnv.PATH, process.env.PATH);
 });
 
@@ -499,6 +499,40 @@ test('linux_prompt_split_across_chunks', async () => {
   // The split prompt "Context Pass" + "word: " should have already triggered the write
   assert.equal(savedChild.writesBeforeChunk3, 1);
   // And it should be the only write (not triggered again by "password" in chunk 3)
+  assert.deepEqual(savedChild.stdinWrites, [password + '\n']);
+});
+
+test('linux_waits_for_password_colon_not_banner', async () => {
+  const password = 'test-password';
+  let savedChild;
+
+  const spawnImpl = () => {
+    const child = fakeChild();
+    savedChild = child;
+    setImmediate(() => {
+      child.stdout.emit('data', Buffer.from('*   Context Password   *\nEnter the password to decrypt the context file.\nChoose action (Help [F1])\n'));
+      child.writesAfterBanner = (child.stdinWrites || []).length;
+      child.stdout.emit('data', Buffer.from('  Enter Context Password: '));
+      child.writesAfterPrompt = (child.stdinWrites || []).length;
+      child.stdout.emit('data', Buffer.from('Done\n'));
+      child.emit('exit', 0, null);
+      child.emit('close');
+    });
+    return child;
+  };
+
+  await runElmInit({
+    elmPath: '/tmp/elm',
+    contextFile: '/tmp/context.cfg',
+    password,
+    cwd: '/tmp',
+    platform: 'linux',
+    spawnImpl,
+    log: () => {},
+  });
+
+  assert.equal(savedChild.writesAfterBanner, 0);
+  assert.equal(savedChild.writesAfterPrompt, 1);
   assert.deepEqual(savedChild.stdinWrites, [password + '\n']);
 });
 
