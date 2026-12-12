@@ -98,6 +98,19 @@ test('state_initialized_on_deployments_tab', async () => {
   } finally { await page.close(); }
 });
 
+test('state_added_when_initialize_tab_visible_alongside_hidden_deployments', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  try {
+    await page.setContent(`
+      <div role="tab">Initialize Edge Node</div>
+      <div role="tab" style="display: none">Deployments</div>
+    `);
+    const state = await elmPages.edgeNodeState(page, 'hcp-x');
+    assert.equal(state, 'added');
+  } finally { await page.close(); }
+});
+
 test('state_returns_unknown_status_text', async () => {
   const page = await browser.newPage();
   page.setDefaultTimeout(3000);
