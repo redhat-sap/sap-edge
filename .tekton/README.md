@@ -472,10 +472,14 @@ result `image`:
   the empty result).
 - `image` set: that image as is, nothing is built or checked.
 - Otherwise `<repository>:sap-browser-<hash>`, where `<hash>` is the first 12 hex
-  digits of a sha256 over the files tracked in git under `package-lock.json` and
-  `hack/sap-browser/` (a `sha256  path` line per file, sorted by path). The same
-  revision of these files always gives the same tag; other changes in the
-  repository do not trigger a build. Default `repository`:
+  digits of a sha256 over the tracked image and runtime files: `package-lock.json`,
+  `hack/sap-browser/Containerfile`, `hack/sap-browser/entrypoint.sh`,
+  `hack/sap-browser/control.mjs`, `hack/sap-browser/session.mjs`, and
+  `hack/sap-browser/inputs.mjs` (a `sha256  path` line per file, sorted by path).
+  The same revision of these files always gives the same tag; edits to flow/page
+  scripts, tests, docs, or other files in the repository reuse the cached image
+  because the browser task runs helper scripts from the bound `source` workspace.
+  Default `repository`:
   `quay.apps.eic.ocp.sap.local/sap_elm_eic/sap-browser` (public).
 
 **Before the first run** the repository `sap_elm_eic/sap-browser` must exist
