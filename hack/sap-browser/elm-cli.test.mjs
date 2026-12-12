@@ -431,7 +431,7 @@ test('linux_argv_with_quote_escaping', async () => {
     '-q',
     '-e',
     '-c',
-    "stty rows 24 cols 120 && exec '/tmp/test'\\''s/elm' init -c '/tmp/context.cfg'",
+    "stty rows 500 cols 120 && exec '/tmp/test'\\''s/elm' init -c '/tmp/context.cfg'",
     '/dev/null',
   ]);
 });
@@ -534,6 +534,59 @@ test('linux_waits_for_password_colon_not_banner', async () => {
   assert.equal(savedChild.writesAfterBanner, 0);
   assert.equal(savedChild.writesAfterPrompt, 1);
   assert.deepEqual(savedChild.stdinWrites, [password + '\n']);
+});
+
+test('linux_advances_paginated_show_summary', async () => {
+  const password = 'test-password';
+  const logLines = [];
+  let savedChild;
+
+  const spawnImpl = () => {
+    const child = fakeChild();
+    savedChild = child;
+    child.stdin.on('writeChunk', (text) => {
+      if (text === `${password}\n`) {
+        setImmediate(() => {
+          child.stdout.emit('data', Buffer.from('Starting step "Show Summary"\n*  Parameter Summary   *\n...cert...\n--More--'));
+        });
+      } else if (text === '\n') {
+        setImmediate(() => {
+          child.stdout.emit('data', Buffer.from('\n  Choose action (Back [b], Next [n], Help [F1]): '));
+        });
+      } else if (text === 'n\n') {
+        setImmediate(() => {
+          child.stdout.emit('data', Buffer.from('\nelm init succeeded\n'));
+          child.emit('exit', 0, null);
+          child.emit('close');
+        });
+      }
+    });
+    const origWrite = child.stdin._write.bind(child.stdin);
+    child.stdin._write = (chunk, encoding, callback) => {
+      origWrite(chunk, encoding, () => {
+        child.stdin.emit('writeChunk', chunk.toString());
+        callback();
+      });
+    };
+    setImmediate(() => {
+      child.stdout.emit('data', Buffer.from('  Enter Context Password: '));
+    });
+    return child;
+  };
+
+  await runElmInit({
+    elmPath: '/tmp/elm',
+    contextFile: '/tmp/context.cfg',
+    password,
+    cwd: '/tmp',
+    platform: 'linux',
+    spawnImpl,
+    log: (line) => logLines.push(line),
+    summaryPagerDelayMs: 20,
+  });
+
+  assert.deepEqual(savedChild.stdinWrites, [`${password}\n`, '\n', 'n\n']);
+  assert.ok(logLines.includes('--More--'), `Expected buffered pager line to be logged: ${logLines.join('\n')}`);
 });
 
 test('linux_password_masked_in_logs', async () => {
