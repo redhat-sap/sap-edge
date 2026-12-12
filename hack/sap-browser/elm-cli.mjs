@@ -135,6 +135,7 @@ export async function runElmInit({
   platform = process.platform,
   log = console.log,
   answers = ELM_INIT_ANSWERS,
+  summaryPagerDelayMs = 2000,
 }) {
   const env = {
     PATH: process.env.PATH,
@@ -152,10 +153,11 @@ export async function runElmInit({
   } else {
     // Linux: script allocates a 0x0 PTY when its own stdin is a pipe; peterh/liner
     // rejects 0-column terminals in PasswordPrompt() with "function not supported".
+    // Use rows 500 so Show Summary does not paginate prematurely.
     const quotedElm = `'${elmPath.replace(/'/g, "'\\''")}'`;
     const quotedCfg = `'${contextFile.replace(/'/g, "'\\''")}'`;
     command = 'script';
-    args = ['-q', '-e', '-c', `stty rows 24 cols 120 && exec ${quotedElm} init -c ${quotedCfg}`, '/dev/null'];
+    args = ['-q', '-e', '-c', `stty rows 500 cols 120 && exec ${quotedElm} init -c ${quotedCfg}`, '/dev/null'];
   }
 
   if (platform === 'darwin') {
@@ -356,6 +358,8 @@ expect {
       let timeoutHandle;
       let killHandle;
       let unknownPromptHandle;
+      let summaryPagerHandle = null;
+      let summaryPagerEnters = 0;
       let exitCode = null;
       let exitSignal = null;
 
@@ -363,6 +367,7 @@ expect {
         if (timeoutHandle) clearTimeout(timeoutHandle);
         if (killHandle) clearTimeout(killHandle);
         if (unknownPromptHandle) clearTimeout(unknownPromptHandle);
+        if (summaryPagerHandle) clearTimeout(summaryPagerHandle);
       };
 
       const fail = (error) => {
@@ -444,6 +449,26 @@ expect {
         for (const line of lines) {
           const masked = line.split(password).join('***');
           log(masked);
+        }
+
+        // Show Summary can pause output mid-summary for a pager key before
+        // reaching "Choose action (Back [b], Next [n], Help [F1]):".
+        if (summaryPagerHandle) {
+          clearTimeout(summaryPagerHandle);
+          summaryPagerHandle = null;
+        }
+        if (cleanOutput.includes('Starting step "Show Summary"')
+            && !answeredPrompts.has('Choose action (Back [b], Next [n], Help [F1]):')
+            && summaryPagerEnters < 20) {
+          summaryPagerHandle = setTimeout(() => {
+            summaryPagerHandle = null;
+            if (lineBuffer) {
+              log(lineBuffer.split(password).join('***'));
+              lineBuffer = '';
+            }
+            summaryPagerEnters++;
+            child.stdin.write('\n');
+          }, summaryPagerDelayMs);
         }
       };
 
