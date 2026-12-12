@@ -139,7 +139,7 @@ export async function runElmInit({
   const env = {
     PATH: process.env.PATH,
     HOME: cwd,
-    TERM: 'dumb',
+    TERM: 'xterm-256color',
   };
 
   // On macOS, BSD script doesn't properly forward stdin, so use expect instead
@@ -176,7 +176,7 @@ set provider_answered 0
 set feedback_answered 0
 spawn "${escapedElm}" init -c "${escapedCfg}"
 expect {
-  -nocase -re "password" {
+  -nocase -re "password\\s*:" {
     send "${escapedPwd}\\r"
     exp_continue
   }
@@ -397,8 +397,8 @@ expect {
         // Try to match prompts
         const cleanOutput = stripEscapes(fullOutput);
 
-        // First, check for password prompt
-        if (!answeredPrompts.has('password') && cleanOutput.toLowerCase().includes('password')) {
+        // First, check for password prompt (wait for "Password:" rather than the header banner)
+        if (!answeredPrompts.has('password') && /password\s*:/i.test(cleanOutput)) {
           answeredPrompts.add('password');
           child.stdin.write(password + '\n');
           // Reset unknown prompt timer when we handle a known prompt
