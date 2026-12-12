@@ -1386,6 +1386,48 @@ test('elm_cli_download_saved', async () => {
   }
 });
 
+test('elm_cli_download_clicks_linux_tab_and_download_link', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  const dir = await mkdtemp(join(tmpdir(), 'elm-cli-tab-test-'));
+  const logs = [];
+  try {
+    await page.goto('about:blank');
+    await page.setContent(`
+      <div id="linux-tab" role="tab">Linux</div>
+      <div id="linux-panel" hidden>
+        <a id="download-link" href="#">Download</a>
+      </div>
+      <script>
+        document.getElementById('linux-tab').onclick = () => {
+          document.getElementById('linux-panel').hidden = false;
+        };
+        document.getElementById('download-link').onclick = (e) => {
+          e.preventDefault();
+          const a = document.createElement('a');
+          a.href = 'data:application/zip;base64,' + btoa('fake-elm-cli-zip');
+          a.download = 'ELMB00_62-70005758.ZIP';
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+        };
+      </script>
+    `);
+
+    const elmPath = await elmPages.downloadElmCli(page, {
+      dir,
+      timeoutMs: 5000,
+      log: (msg) => logs.push(msg),
+    });
+    assert.equal(elmPath, join(dir, 'ELMB00_62-70005758.ZIP'));
+    assert.equal(await readFile(elmPath, 'utf8'), 'fake-elm-cli-zip');
+    assert.ok(logs.some((line) => line.includes('SAP Software Center') && line.includes('tools/elm/')));
+  } finally {
+    await page.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('elm_cli_download_times_out', async () => {
   const page = await browser.newPage();
   page.setDefaultTimeout(3000);

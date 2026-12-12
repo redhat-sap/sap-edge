@@ -135,21 +135,23 @@ export const elmPages = {
     return path;
   },
 
-  async downloadElmCli(page, { dir, timeoutMs = 60000 }) {
+  async downloadElmCli(page, { dir, timeoutMs = 300000, log = console.log }) {
     // Click Linux tab to show the download link
-    await page.getByRole('button', { name: 'Linux', exact: true }).click();
+    await page.getByText('Linux', { exact: true }).click();
 
     // Use context-level waitForEvent to handle popups (SAP Download Center)
     try {
       const downloadPromise = page.context().waitForEvent('download', { timeout: timeoutMs });
 
-      // Find and click the download link (starts with "Download ELMB00_")
-      const downloadLink = page.locator('a[download^="ELMB00_"]').first();
+      const downloadLink = page.getByRole('link', { name: 'Download', exact: true })
+        .or(page.locator('a[download^="ELMB00_"]'))
+        .first();
       await downloadLink.click();
+      log('Complete the Linux x86_64 ELM CLI download in the SAP Software Center popup; it will be cached to tools/elm/ for future runs.');
 
       const download = await downloadPromise;
       const filename = download.suggestedFilename();
-      const path = join(dir, filename);
+      const path = join(dir, basename(filename));
       await download.saveAs(path);
       return path;
     } catch (error) {

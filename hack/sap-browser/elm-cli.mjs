@@ -40,6 +40,26 @@ export const ELM_INIT_ANSWERS = {
   },
 };
 
+async function extractElmBinary(downloadPath, dir) {
+  const lower = basename(downloadPath).toLowerCase();
+  let elmPath;
+
+  if (lower.endsWith('.sar')) {
+    throw new SetupError('SAR archives are not supported: extract the elm binary with SAPCAR and upload it, or a zip/tar.gz, to tools/elm/.');
+  } else if (lower.endsWith('.zip')) {
+    await execute('unzip', ['-o', downloadPath, '-d', dir]);
+    elmPath = await findElmBinary(dir);
+  } else if (lower.endsWith('.tar.gz') || lower.endsWith('.tgz')) {
+    await execute('tar', ['xzf', downloadPath, '-C', dir]);
+    elmPath = await findElmBinary(dir);
+  } else {
+    elmPath = downloadPath;
+  }
+
+  await chmod(elmPath, 0o700);
+  return elmPath;
+}
+
 export async function fetchElmCli(s3, dir, { downloadInBrowser } = {}) {
   const objects = await s3.list('tools/elm/');
   // Filter out directory markers (keys ending with /)
@@ -54,7 +74,7 @@ export async function fetchElmCli(s3, dir, { downloadInBrowser } = {}) {
       const key = `tools/elm/${filename}`;
       await s3.put(downloadedPath, key);
       console.log(`Cached ${key} to bucket`);
-      return downloadedPath;
+      return await extractElmBinary(downloadedPath, dir);
     }
     throw new SetupError('No elm CLI in tools/elm/ of the bucket. Download the Linux x86_64 ELM CLI from the SAP Software Download Center and upload it there.');
   }
@@ -70,27 +90,7 @@ export async function fetchElmCli(s3, dir, { downloadInBrowser } = {}) {
   await s3.get(key, downloadPath);
   console.log(`Downloaded ${key}`);
 
-  let elmPath;
-
-  // Handle different file types
-  if (filename.endsWith('.sar') || filename.endsWith('.SAR')) {
-    throw new SetupError('SAR archives are not supported: extract the elm binary with SAPCAR and upload it, or a zip/tar.gz, to tools/elm/.');
-  } else if (filename.endsWith('.zip')) {
-    // Extract zip
-    await execute('unzip', ['-o', downloadPath, '-d', dir]);
-    elmPath = await findElmBinary(dir);
-  } else if (filename.endsWith('.tar.gz') || filename.endsWith('.tgz')) {
-    // Extract tar.gz
-    await execute('tar', ['xzf', downloadPath, '-C', dir]);
-    elmPath = await findElmBinary(dir);
-  } else {
-    // Assume it's the binary itself
-    elmPath = downloadPath;
-  }
-
-  // Make executable
-  await chmod(elmPath, 0o700);
-  return elmPath;
+  return await extractElmBinary(downloadPath, dir);
 }
 
 async function findElmBinary(dir, depth = 0) {
