@@ -999,3 +999,71 @@ test('fetch_without_fallback_still_reports_missing_cli', async () => {
     await rm(folder, { recursive: true, force: true });
   }
 });
+
+test('fetch_extracts_uppercase_zip_from_s3', async () => {
+  const buildFolder = await mkdtemp(join(tmpdir(), 'elm-zip-build-'));
+  const extractFolder = await mkdtemp(join(tmpdir(), 'elm-zip-extract-'));
+  try {
+    const elmScript = join(buildFolder, 'elm');
+    await writeFile(elmScript, '#!/bin/sh\necho "elm from zip"\n');
+    await chmod(elmScript, 0o644);
+    const zipFile = join(buildFolder, 'ELMB00_62-70005758.ZIP');
+    await execute('zip', ['-j', zipFile, elmScript]);
+
+    const mockS3 = {
+      list: async () => [
+        { key: 'tools/elm/ELMB00_62-70005758.ZIP', lastModified: '2026-10-26T10:00:00Z', size: 1024 },
+      ],
+      get: async (key, destFile) => {
+        assert.equal(key, 'tools/elm/ELMB00_62-70005758.ZIP');
+        await execute('cp', [zipFile, destFile]);
+      },
+    };
+
+    const elmPath = await fetchElmCli(mockS3, extractFolder);
+    assert.equal(elmPath, join(extractFolder, 'elm'));
+    const { stdout } = await execute(elmPath, []);
+    assert.equal(stdout.trim(), 'elm from zip');
+  } finally {
+    await rm(buildFolder, { recursive: true, force: true });
+    await rm(extractFolder, { recursive: true, force: true });
+  }
+});
+
+test('fetch_browser_fallback_extracts_uppercase_zip_and_caches', async () => {
+  const buildFolder = await mkdtemp(join(tmpdir(), 'elm-fb-build-'));
+  const workFolder = await mkdtemp(join(tmpdir(), 'elm-fb-work-'));
+  try {
+    const elmScript = join(buildFolder, 'elm');
+    await writeFile(elmScript, '#!/bin/sh\necho "elm from zip"\n');
+    await chmod(elmScript, 0o644);
+    const srcZip = join(buildFolder, 'ELMB00_62-70005758.ZIP');
+    await execute('zip', ['-j', srcZip, elmScript]);
+
+    const cached = [];
+    const mockS3 = {
+      list: async () => [],
+      put: async (file, key) => {
+        cached.push({ file, key });
+      },
+    };
+
+    const downloadInBrowser = async () => {
+      const destZip = join(workFolder, 'ELMB00_62-70005758.ZIP');
+      await execute('cp', [srcZip, destZip]);
+      return destZip;
+    };
+
+    const elmPath = await fetchElmCli(mockS3, workFolder, { downloadInBrowser });
+    assert.equal(elmPath, join(workFolder, 'elm'));
+    assert.deepEqual(cached, [{
+      file: join(workFolder, 'ELMB00_62-70005758.ZIP'),
+      key: 'tools/elm/ELMB00_62-70005758.ZIP',
+    }]);
+    const { stdout } = await execute(elmPath, []);
+    assert.equal(stdout.trim(), 'elm from zip');
+  } finally {
+    await rm(buildFolder, { recursive: true, force: true });
+    await rm(workFolder, { recursive: true, force: true });
+  }
+});
