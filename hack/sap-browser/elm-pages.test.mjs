@@ -2488,3 +2488,60 @@ test('eicDeploymentStatus parses UI5 wide-viewport column row without popin', as
     await page.close();
   }
 });
+
+test('resumeEicDeployment retries swallowed Operations click and ignores stale hidden popover', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  try {
+    await page.setContent(`
+      <table role="grid" aria-label="All Deployments">
+        <tbody>
+          <tr>
+            <td><span>Edge Lifecycle Management</span></td>
+            <td>1.66.0-rc.2</td>
+            <td><button aria-label="Operations" data-deployment="Edge Lifecycle Management">...</button></td>
+          </tr>
+          <tr>
+            <td><span>pr-176-eic</span></td>
+            <td>8.49.18</td>
+            <td><button id="eic-ops" aria-label="Operations" data-deployment="pr-176-eic">...</button></td>
+          </tr>
+        </tbody>
+      </table>
+      <div id="sap-ui-static">
+        <div id="stale-popover" style="display: none">
+          <div>Resume Operation</div>
+        </div>
+        <div id="live-popover" style="display: none">
+          <div id="live-resume-op">Resume Operation</div>
+        </div>
+      </div>
+      <div id="resume-dialog" style="display: none">
+        <button id="confirm-resume">Resume</button>
+      </div>
+      <div id="resumed"></div>
+      <script>
+        let clicks = 0;
+        document.getElementById('eic-ops').onclick = () => {
+          clicks += 1;
+          if (clicks === 1) return; // Simulate first click swallowed by UI5 re-render/focus
+          document.getElementById('live-popover').style.display = 'block';
+        };
+        document.getElementById('live-resume-op').onclick = () => {
+          document.getElementById('resume-dialog').style.display = 'block';
+        };
+        document.getElementById('confirm-resume').onclick = () => {
+          document.getElementById('resumed').textContent = 'resumed:' + clicks;
+        };
+      </script>
+    `);
+
+    await elmPages.resumeEicDeployment(page, {
+      clusterName: 'hcp-eli-single-pr176',
+      deployment: 'pr-176-eic',
+    });
+    assert.equal(await page.locator('#resumed').innerText(), 'resumed:2');
+  } finally {
+    await page.close();
+  }
+});

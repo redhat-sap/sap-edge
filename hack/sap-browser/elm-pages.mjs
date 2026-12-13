@@ -222,22 +222,37 @@ export async function selectDropdownOption(page, trigger, value, { notOfferedMes
   await clickDropdownOption(page, dropdown, value, { notOfferedMessage });
 }
 
-async function openDeploymentOperations(page, deployment) {
+async function clickDeploymentOperation(page, deployment, menuItemText) {
   const table = page.getByRole('grid', { name: 'All Deployments', exact: true });
   const deploymentCell = table.getByText(deployment, { exact: true }).first();
   await deploymentCell.waitFor({ state: 'visible' });
 
-  const row = table.locator('tr, [role="row"]').filter({ has: page.getByText(deployment, { exact: true }) }).first();
-  if (await row.count() > 0) {
-    const rowOps = row.getByLabel('Operations', { exact: true }).first();
-    if (await rowOps.count() > 0) {
-      await rowOps.click();
+  // Ignore stale hidden #sap-ui-static popovers left over from earlier Operations opens.
+  const menuItem = page.getByText(menuItemText, { exact: true }).filter({ visible: true }).first();
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const row = table.locator('tr, [role="row"]').filter({ has: page.getByText(deployment, { exact: true }) }).first();
+    if (await row.count() > 0) {
+      const rowOps = row.getByLabel('Operations', { exact: true }).first();
+      if (await rowOps.count() > 0) {
+        await rowOps.click();
+      } else {
+        await deploymentCell.click();
+        await page.getByLabel('Operations', { exact: true }).first().click();
+      }
+    } else {
+      await deploymentCell.click();
+      await page.getByLabel('Operations', { exact: true }).first().click();
+    }
+
+    const appeared = await menuItem.waitFor({ state: 'visible', timeout: 5000 }).then(() => true).catch(() => false);
+    if (appeared) {
+      await menuItem.click();
       return;
     }
   }
 
-  await deploymentCell.click();
-  await page.getByLabel('Operations', { exact: true }).first().click();
+  await menuItem.click();
 }
 
 export const elmPages = {
@@ -551,10 +566,7 @@ export const elmPages = {
   },
 
   async downloadEicZip(page, { clusterName, deployment, dir }) {
-    await openDeploymentOperations(page, deployment);
-
-    // Click Download Kubernetes Resources
-    await page.getByText('Download Kubernetes Resources', { exact: true }).click();
+    await clickDeploymentOperation(page, deployment, 'Download Kubernetes Resources');
 
     // Click Download button and wait for download
     const [download] = await Promise.all([
@@ -572,10 +584,7 @@ export const elmPages = {
   },
 
   async resumeEicDeployment(page, { clusterName, deployment }) {
-    await openDeploymentOperations(page, deployment);
-
-    // Click Resume Operation
-    await page.getByText('Resume Operation', { exact: true }).click();
+    await clickDeploymentOperation(page, deployment, 'Resume Operation');
 
     // Click Resume button
     await page.getByRole('button', { name: 'Resume', exact: true }).click();
@@ -640,10 +649,7 @@ export const elmPages = {
   },
 
   async upgradeEic(page, { clusterName, deployment, version, log }) {
-    await openDeploymentOperations(page, deployment);
-
-    // Click Upgrade menu option (first occurrence)
-    await page.getByText('Upgrade', { exact: true }).first().click();
+    await clickDeploymentOperation(page, deployment, 'Upgrade');
 
     // Select the version from the list
     const versionList = page.locator('[id$="--versionsListUpgrade-list"]');
@@ -672,10 +678,7 @@ export const elmPages = {
   },
 
   async deleteEicDeployment(page, { clusterName, deployment }) {
-    await openDeploymentOperations(page, deployment);
-
-    // Click Delete menu option (first occurrence)
-    await page.getByText('Delete', { exact: true }).first().click();
+    await clickDeploymentOperation(page, deployment, 'Delete');
 
     // Confirm deletion with the Delete button
     await page.getByRole('button', { name: 'Delete', exact: true }).click();
