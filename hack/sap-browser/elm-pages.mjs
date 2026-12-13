@@ -70,15 +70,38 @@ export function resolveHighestEicVersion(rawTexts, spec) {
   return sorted[0];
 }
 
+async function resolveComboTrigger(page, arrowSelector, labelName) {
+  const arrow = page.locator(arrowSelector);
+  if (await arrow.count() > 0) {
+    return arrow.first();
+  }
+  const combobox = page.getByRole('combobox', { name: labelName }).first();
+  // In SAP UI5 sap.m.ComboBox, clicking the <input role="combobox"> only focuses text;
+  // clicking its sibling arrow icon inside the .sapMInputBase/.sapMSlt wrapper opens the popover.
+  const siblingArrow = combobox
+    .locator('xpath=ancestor::*[contains(@class,"sapMInputBase") or contains(@class,"sapMSlt")][1]')
+    .locator('[id$="-arrow"], .sapMInputBaseIcon, .sapMSltArrow');
+  if (await siblingArrow.count() > 0) {
+    return siblingArrow.first();
+  }
+  return combobox;
+}
+
 async function openDropdown(page, trigger) {
   await trigger.click();
   // SAP UI5 renders Select/ComboBox popups at document root (#sap-ui-static / .sapMPopover)
   // with role="listbox" and role="option", while unit-test fixtures nest a .list inside the trigger.
   const popoverList = page.locator(
-    '#sap-ui-static [role="listbox"]:visible, .sapMPopover:visible [role="listbox"], .sapMPopover:visible .sapMSelectList, .sapMDialog:visible [role="listbox"], [role="listbox"]:visible'
+    '#sap-ui-static [role="listbox"]:visible, .sapMPopover:visible [role="listbox"], .sapMPopover:visible .sapMSelectList, .sapMPopover:visible .sapMListUl, .sapMDialog:visible [role="listbox"], [role="listbox"]:visible'
   ).last();
   const inlineList = trigger.locator('.list:visible').first();
-  await popoverList.or(inlineList).waitFor({ state: 'visible', timeout: 10000 }).catch(() => {});
+  await popoverList.or(inlineList).waitFor({ state: 'visible', timeout: 2000 }).catch(() => {});
+
+  if (!(await popoverList.isVisible()) && !(await inlineList.isVisible())) {
+    // Fallback for ComboBox inputs when clicking didn't open the popover
+    await trigger.press('Alt+ArrowDown').catch(() => {});
+    await popoverList.or(inlineList).waitFor({ state: 'visible', timeout: 8000 }).catch(() => {});
+  }
 
   if (await popoverList.isVisible()) {
     return { list: popoverList, mode: 'popover' };
@@ -319,11 +342,7 @@ export const elmPages = {
 
     // Handle solution: if provided and not empty, check if it's offered
     if (cell.eic.solution) {
-      const solutionArrow = page.locator('[id$="--solutionsList-arrow"]');
-      // Prefer the arrow element when present so we click the specific control rather than a parent combobox wrapper.
-      const solutionCombo = await solutionArrow.count() > 0
-        ? solutionArrow.first()
-        : page.getByRole('combobox', { name: 'Solution' }).first();
+      const solutionCombo = await resolveComboTrigger(page, '[id$="--solutionsList-arrow"]', 'Solution');
       await selectDropdownOption(page, solutionCombo, cell.eic.solution, {
         notOfferedMessage: `Solution ${cell.eic.solution} is not offered by ELM.`,
       });
@@ -336,10 +355,7 @@ export const elmPages = {
     // Handle version: if provided and not empty, check if it's offered (or resolve auto/major.minor pair)
     let resolvedVersions = { installVersion: cell.eic.version || '', upgradeVersion: '' };
     if (cell.eic.version) {
-      const versionArrow = page.locator('[id$="--versionCombo-arrow"]');
-      const versionCombo = await versionArrow.count() > 0
-        ? versionArrow.first()
-        : page.getByRole('combobox', { name: 'Version' }).first();
+      const versionCombo = await resolveComboTrigger(page, '[id$="--versionCombo-arrow"]', 'Version');
       const dropdown = await openDropdown(page, versionCombo);
       if (isAutoVersionSpec(cell.eic.version)) {
         const offered = await readListOptionTexts(dropdown.list);
@@ -357,23 +373,29 @@ export const elmPages = {
     // Fill deployment name after solution/version selection so ELM doesn't overwrite it
     await page.getByRole('textbox', { name: 'Deployment Name', exact: true }).fill(cell.deployment);
 
-    // Step 1: Namespaces
+    // Step 1: Namespaces & Solution Properties (already inline on Solution Information in ELM;
+    // only click Next Step first when a fixture separates them onto a second screen)
+    const mainNsBox = page.getByRole('textbox', { name: 'Edge Integration Cell (main namespace)', exact: true });
+    if (!await mainNsBox.isVisible()) {
+      await page.getByRole('button', { name: 'Next Step', exact: true }).click();
+    }
+
+    await mainNsBox.fill(cell.eic.namespaces.main);
+    await page.getByRole('textbox', { name: 'Edge Security Artifact Secrets', exact: true }).fill(cell.eic.namespaces.secrets);
+    await page.getByRole('textbox', { name: 'Edge Local Authorization', exact: true }).fill(cell.eic.namespaces.ela);
+    await page.getByRole('textbox', { name: 'Default Virtual Host', exact: true }).fill(cell.eic.virtualHost);
+    await page.getByRole('textbox', { name: 'Default Virtual Host Key Alias', exact: true }).fill(cell.eic.keyAlias);
+
+    // Enable shared file system (Solution Properties is a sibling section outside namespacesForm in ELM)
+    const sharedFsCheckbox = page.getByRole('checkbox', { name: /Enable Shared File System/i })
+      .or(page.locator('[id$="--namespacesForm--Form--Grid"] input[type="checkbox"]'))
+      .first();
+    await setBoxState(page, sharedFsCheckbox, 'Enable Shared File System', true);
+    await page.getByRole('textbox', { name: /Shared File System Storage/i }).first().fill(cell.eic.sharedFsStorageClass);
+
+    // Step 2: Dependencies -> Step 3: Services
     await page.getByRole('button', { name: 'Next Step', exact: true }).click();
-
-    const namespacesForm = page.locator('[id$="--namespacesForm--Form--Grid"]');
-    await namespacesForm.getByRole('textbox', { name: 'Edge Integration Cell (main namespace)', exact: true }).fill(cell.eic.namespaces.main);
-    await namespacesForm.getByRole('textbox', { name: 'Edge Security Artifact Secrets', exact: true }).fill(cell.eic.namespaces.secrets);
-    await namespacesForm.getByRole('textbox', { name: 'Edge Local Authorization', exact: true }).fill(cell.eic.namespaces.ela);
-    await namespacesForm.getByRole('textbox', { name: 'Default Virtual Host', exact: true }).fill(cell.eic.virtualHost);
-    await namespacesForm.getByRole('textbox', { name: 'Default Virtual Host Key Alias', exact: true }).fill(cell.eic.keyAlias);
-
-    // Enable shared file system
-    const sharedFsCheckbox = namespacesForm.locator('input[type="checkbox"]').first();
-    await setBoxState(page, sharedFsCheckbox, 'Shared File System', true);
-    await namespacesForm.getByRole('textbox', { name: 'Shared File System Storage', exact: true }).fill(cell.eic.sharedFsStorageClass);
-
-    // Step 2: Services (click Next Step twice to skip step 2)
-    await page.getByRole('button', { name: 'Next Step', exact: true }).click();
+    await mainNsBox.waitFor({ state: 'hidden', timeout: 10000 }).catch(() => {});
     await page.getByRole('button', { name: 'Next Step', exact: true }).click();
 
     await page.getByRole('textbox', { name: 'Deployment Name', exact: true }).fill(cell.eic.servicesDeployment);
