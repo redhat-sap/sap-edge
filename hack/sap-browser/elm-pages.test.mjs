@@ -2436,3 +2436,55 @@ test('resumeEicDeployment scopes Operations button to target deployment row in m
     await page.close();
   }
 });
+
+test('eicDeploymentStatus parses UI5 popin row when colon is CSS-only (sapMLabelColonAndRequired)', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  try {
+    await page.setContent(`
+      <table role="grid" aria-label="All Deployments">
+        <tbody>
+          <tr>
+            <td><span>pr-176-eic</span></td>
+            <td>8.49.18</td>
+            <td><button aria-label="Operations">...</button></td>
+          </tr>
+          <tr class="sapMListTblSubRow">
+            <td colspan="3">
+              <div class="sapMLabelInner"><span><bdi>Last Operation Status</bdi></span><span data-colon=":" class="sapMLabelColonAndRequired"></span></div>
+              <div><a class="sapMLnk">Prepared</a></div>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    `);
+
+    const status = await elmPages.eicDeploymentStatus(page, { clusterName: 'hcp-eli-single-pr176', deployment: 'pr-176-eic' });
+    assert.deepEqual(status, { operation: 'Prepared', status: 'Prepared', version: '8.49.18' });
+  } finally {
+    await page.close();
+  }
+});
+
+test('eicDeploymentStatus parses UI5 wide-viewport column row without popin', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  try {
+    await page.setContent(`
+      <table role="grid" aria-label="All Deployments">
+        <tbody>
+          <tr>
+            <td>pr-176-eic</td>
+            <td>8.49.18</td>
+            <td>Prepared</td>
+          </tr>
+        </tbody>
+      </table>
+    `);
+
+    const status = await elmPages.eicDeploymentStatus(page, { clusterName: 'hcp-eli-single-pr176', deployment: 'pr-176-eic' });
+    assert.deepEqual(status, { operation: 'Prepared', status: 'Prepared', version: '8.49.18' });
+  } finally {
+    await page.close();
+  }
+});
