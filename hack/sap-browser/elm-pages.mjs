@@ -509,7 +509,18 @@ export const elmPages = {
     await page.getByRole('textbox', { name: 'Deployment Name', exact: true }).fill(cell.eic.gatewaysDeployment);
     await gatewaysNsBox.fill(cell.eic.namespaces.gateways);
 
-    // Load Balancer Provider is left untouched
+    await selectComboIfNeeded(page, 'Ingress Service Type', 'LoadBalancer');
+
+    // Check Client IP Preservation before selecting Load Balancer Provider in case toggling re-renders Properties.
+    const clientIpPreservation = cell.eic.clientIpPreservation ?? true;
+    const clientIpLabel = page.locator('bdi, label').filter({ hasText: /Client IP Preservation/i }).first();
+    const clientIpRole = page.getByRole('checkbox', { name: /Client IP Preservation/i }).first();
+    if (await clientIpRole.isVisible().catch(() => false) || await clientIpLabel.isVisible().catch(() => false)) {
+      const clientIpCheckbox = await resolveLabeledCheckbox(page, 'Client IP Preservation');
+      await setBoxState(page, clientIpCheckbox, 'Client IP Preservation', clientIpPreservation);
+    }
+
+    await selectComboIfNeeded(page, 'Load Balancer Provider', cell.eic.loadBalancerProvider || 'Other');
 
     // Final step: Review -> Deploy
     await page.getByRole('button', { name: 'Next Step', exact: true }).click();
