@@ -2298,3 +2298,141 @@ test('deploy_ui5_combobox_and_inline_step1_properties', async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+function buildUi5AllDeploymentsHtml() {
+  return `
+    <table role="grid" aria-label="All Deployments">
+      <thead>
+        <tr><th>Name</th><th>Version</th><th></th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><span>Edge Lifecycle Management</span></td>
+          <td>1.66.0-rc.2</td>
+          <td><button aria-label="Operations" data-deployment="Edge Lifecycle Management">...</button></td>
+        </tr>
+        <tr class="sapMListTblSubRow">
+          <td colspan="3"><div>Last Operation Status:</div><div>Successful</div></td>
+        </tr>
+        <tr>
+          <td><span>pr-176-eic</span></td>
+          <td>8.49.18</td>
+          <td><button aria-label="Operations" data-deployment="pr-176-eic">...</button></td>
+        </tr>
+        <tr class="sapMListTblSubRow">
+          <td colspan="3"><div>Last Operation Status:</div><div>Prepared</div></td>
+        </tr>
+        <tr>
+          <td><span>pr-176-eic-gateways</span></td>
+          <td>1.15.0</td>
+          <td><button aria-label="Operations" data-deployment="pr-176-eic-gateways">...</button></td>
+        </tr>
+        <tr class="sapMListTblSubRow">
+          <td colspan="3"><div>Last Operation Status:</div><div>Prepared</div></td>
+        </tr>
+        <tr>
+          <td><span>pr-176-eic-services</span></td>
+          <td>1.44.1</td>
+          <td><button aria-label="Operations" data-deployment="pr-176-eic-services">...</button></td>
+        </tr>
+        <tr class="sapMListTblSubRow">
+          <td colspan="3"><div>Last Operation Status:</div><div>Prepared</div></td>
+        </tr>
+      </tbody>
+    </table>
+    <div id="ops-menu" style="display: none">
+      <div id="selected-ops-deployment"></div>
+      <div id="download-k8s">Download Kubernetes Resources</div>
+      <div id="resume-op">Resume Operation</div>
+    </div>
+    <div id="download-dialog" style="display: none">
+      <button id="confirm-download" title="Default Action">Download</button>
+    </div>
+    <div id="resume-dialog" style="display: none">
+      <button id="confirm-resume">Resume</button>
+    </div>
+    <div id="resumed"></div>
+    <script>
+      let activeDeployment = '';
+      document.querySelectorAll('button[aria-label="Operations"]').forEach(btn => {
+        btn.onclick = () => {
+          activeDeployment = btn.dataset.deployment;
+          document.getElementById('selected-ops-deployment').textContent = activeDeployment;
+          document.getElementById('ops-menu').style.display = 'block';
+        };
+      });
+      document.getElementById('download-k8s').onclick = () => {
+        document.getElementById('download-dialog').style.display = 'block';
+      };
+      document.getElementById('confirm-download').onclick = () => {
+        const a = document.createElement('a');
+        a.href = 'data:application/zip,fake-eic-zip';
+        a.download = 'restricted-resources-' + activeDeployment + '.zip';
+        document.body.appendChild(a);
+        a.click();
+      };
+      document.getElementById('resume-op').onclick = () => {
+        document.getElementById('resume-dialog').style.display = 'block';
+      };
+      document.getElementById('confirm-resume').onclick = () => {
+        document.getElementById('resumed').textContent = activeDeployment;
+      };
+    </script>
+  `;
+}
+
+test('eicDeploymentStatus parses UI5 table rows with sapMListTblSubRow popin status', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  try {
+    await page.setContent(buildUi5AllDeploymentsHtml());
+
+    const eicStatus = await elmPages.eicDeploymentStatus(page, { clusterName: 'hcp-eli-single-pr176', deployment: 'pr-176-eic' });
+    assert.deepEqual(eicStatus, { operation: 'Prepared', status: 'Prepared', version: '8.49.18' });
+
+    const gatewaysStatus = await elmPages.eicDeploymentStatus(page, { clusterName: 'hcp-eli-single-pr176', deployment: 'pr-176-eic-gateways' });
+    assert.deepEqual(gatewaysStatus, { operation: 'Prepared', status: 'Prepared', version: '1.15.0' });
+
+    const missingStatus = await elmPages.eicDeploymentStatus(page, { clusterName: 'hcp-eli-single-pr176', deployment: 'pr-176-eic-missing' });
+    assert.equal(missingStatus, null);
+  } finally {
+    await page.close();
+  }
+});
+
+test('downloadEicZip scopes Operations button to target deployment row in multi-row UI5 table', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  const dir = await mkdtemp(join(tmpdir(), 'download-eic-ui5-'));
+  try {
+    await page.setContent(buildUi5AllDeploymentsHtml());
+
+    const zipPath = await elmPages.downloadEicZip(page, {
+      clusterName: 'hcp-eli-single-pr176',
+      deployment: 'pr-176-eic',
+      dir,
+    });
+    assert.equal(await page.locator('#selected-ops-deployment').innerText(), 'pr-176-eic');
+    assert.equal(zipPath, join(dir, 'restricted-resources-pr-176-eic.zip'));
+  } finally {
+    await page.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('resumeEicDeployment scopes Operations button to target deployment row in multi-row UI5 table', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  try {
+    await page.setContent(buildUi5AllDeploymentsHtml());
+
+    await elmPages.resumeEicDeployment(page, {
+      clusterName: 'hcp-eli-single-pr176',
+      deployment: 'pr-176-eic',
+    });
+    assert.equal(await page.locator('#selected-ops-deployment').innerText(), 'pr-176-eic');
+    assert.equal(await page.locator('#resumed').innerText(), 'pr-176-eic');
+  } finally {
+    await page.close();
+  }
+});
