@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 SAP edge team
 // SPDX-License-Identifier: Apache-2.0
 
-import { selectDropdownOption } from './elm-pages.mjs';
+import { openDropdown, resolveComboTrigger, selectDropdownOption } from './elm-pages.mjs';
 
 export const ARTIFACTS = [
   { pkg: 'APIMUsecases', artifact: 'ipfilterAPI' },
@@ -72,6 +72,118 @@ async function clickNavTreeItem(page, name) {
   await clickDismissingDialogs(page, page.getByRole('treeitem', { name, exact: true }).first());
 }
 
+async function revealRuntimeLocationSelect(page) {
+  const runtimeLocationSelect = page.locator('[id$="--selRuntimeLocation-arrow"]').filter({ visible: true }).first();
+  await runtimeLocationSelect.waitFor({ state: 'visible', timeout: 3000 }).catch(() => {});
+  if (await runtimeLocationSelect.isVisible().catch(() => false)) {
+    return runtimeLocationSelect;
+  }
+
+  // In narrow VNC viewports, SAP UI5 collapses the "Runtime:" select into an overflow "..." button.
+  const runtimeLabelOverflow = page.getByText('Runtime:', { exact: true })
+    .locator('xpath=following::button[1]')
+    .first();
+  if (await runtimeLabelOverflow.isVisible().catch(() => false)) {
+    await runtimeLabelOverflow.click();
+  } else {
+    const toolbarOverflow = page.locator('[id$="-overflowButton"]').filter({ visible: true }).first();
+    if (await toolbarOverflow.isVisible().catch(() => false)) {
+      await toolbarOverflow.click();
+    }
+  }
+
+  await runtimeLocationSelect.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
+  if (await runtimeLocationSelect.isVisible().catch(() => false)) {
+    return runtimeLocationSelect;
+  }
+  return await resolveComboTrigger(page, '[id$="--selRuntimeLocation-arrow"]', /^Runtime:?$/i);
+}
+
+async function clickOptionCheckbox(opt) {
+  const cb = opt.locator('[role="checkbox"], input[type="checkbox"], .sapMCb').first();
+  if (await cb.isVisible().catch(() => false)) {
+    await cb.click();
+    return;
+  }
+  await opt.click();
+}
+
+async function configureKeystoreRuntimes(page, runtimes) {
+  const runtimesTrigger = await resolveComboTrigger(page, null, 'Runtimes');
+  let dropdown = await openDropdown(page, runtimesTrigger);
+
+  if (dropdown.mode !== 'popover' || !dropdown.list) {
+    for (let i = 0; i < runtimes.length; i++) {
+      if (i > 0) {
+        dropdown = await openDropdown(page, runtimesTrigger);
+      }
+      const want = runtimeName(runtimes[i]);
+      const opt = dropdown.list
+        ? dropdown.list.getByText(want, { exact: true }).first()
+        : page.getByRole('option', { name: want, exact: true }).first();
+      await opt.click();
+    }
+    return;
+  }
+
+  const optionRows = dropdown.list.locator('li[role="option"], li.sapMLIB, [role="option"]');
+  const items = await optionRows.evaluateAll((els) => els.map((el, index) => {
+    const text = (el.innerText || '').trim();
+    const checked = el.getAttribute('aria-selected') === 'true'
+      || Boolean(el.querySelector('[role="checkbox"][aria-checked="true"], input[type="checkbox"]:checked, .sapMCbMarkChecked'));
+    const nodes = [el, ...el.querySelectorAll('span, div, bdi, label, p, a')];
+    const isRed = nodes.some((node) => {
+      if (!(node.innerText || '').trim()) return false;
+      if (/(?:^|\b)(?:error|negative|deleted)(?:\b|$)/i.test(node.className || '')) return true;
+      const colorMatch = getComputedStyle(node).color.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/i);
+      if (!colorMatch) return false;
+      const r = Number(colorMatch[1]);
+      const g = Number(colorMatch[2]);
+      const b = Number(colorMatch[3]);
+      return r >= 140 && g <= 90 && b <= 90 && (r - g) >= 80 && (r - b) >= 80;
+    });
+    return { index, text, checked, isRed };
+  }));
+
+  // Deselect deleted runtimes highlighted in red so deploying does not fail on stale targets.
+  for (const item of items) {
+    if (item.isRed && item.checked) {
+      await clickOptionCheckbox(optionRows.nth(item.index));
+    }
+  }
+
+  for (const runtime of runtimes) {
+    const want = runtimeName(runtime);
+    const match = items.find((item) => !item.isRed && item.text === want);
+    if (match) {
+      if (!match.checked) {
+        await clickOptionCheckbox(optionRows.nth(match.index));
+      }
+    } else {
+      const fallbackOpt = dropdown.list.getByRole('option', { name: want, exact: true })
+        .or(dropdown.list.getByText(want, { exact: true }))
+        .first();
+      await fallbackOpt.click();
+    }
+  }
+
+  if (await dropdown.list.isVisible().catch(() => false)) {
+    await runtimesTrigger.click({ timeout: 2000 }).catch(() => {});
+    await dropdown.list.waitFor({ state: 'hidden', timeout: 2000 }).catch(() => {});
+  }
+  if (await dropdown.list.isVisible().catch(() => false)) {
+    await page.keyboard.press('Escape').catch(() => {});
+    await dropdown.list.waitFor({ state: 'hidden', timeout: 2000 }).catch(() => {});
+  }
+  if (await dropdown.list.isVisible().catch(() => false)) {
+    const dialogTitle = page.getByText('Edit Keystore', { exact: true }).first();
+    if (await dialogTitle.isVisible().catch(() => false)) {
+      await dialogTitle.click({ timeout: 2000 }).catch(() => {});
+      await dropdown.list.waitFor({ state: 'hidden', timeout: 2000 }).catch(() => {});
+    }
+  }
+}
+
 export const isPages = {
   async deployKeystore(page, { runtimes }) {
     await dismissShellDialogs(page);
@@ -88,17 +200,14 @@ export const isPages = {
     await clickDismissingDialogs(page, page.locator('div').filter({ hasText: /^Keystore\s*\d+\s*Entries$/ }).last());
 
     // Select "All" from runtime location
-    const runtimeLocationSelect = page.locator('[id$="--selRuntimeLocation-arrow"]');
+    const runtimeLocationSelect = await revealRuntimeLocationSelect(page);
     await selectDropdownOption(page, runtimeLocationSelect, 'All');
 
     // Click Edit button
     await page.getByRole('button', { name: 'Edit', exact: true }).click();
 
-    // Select all runtimes from the Runtimes combobox
-    const runtimesCombobox = page.getByRole('combobox', { name: 'Runtimes', exact: true });
-    for (const runtime of runtimes) {
-      await selectDropdownOption(page, runtimesCombobox, runtimeName(runtime));
-    }
+    // Deselect deleted red runtimes and select all target runtimes from Runtimes combobox
+    await configureKeystoreRuntimes(page, runtimes);
 
     // Click Deploy
     await page.getByRole('button', { name: 'Deploy', exact: true }).click();

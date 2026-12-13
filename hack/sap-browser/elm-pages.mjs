@@ -95,7 +95,7 @@ async function resolveLabeledCheckbox(page, labelText) {
   return page.getByRole('checkbox').first();
 }
 
-async function resolveComboTrigger(page, arrowSelector, labelName) {
+export async function resolveComboTrigger(page, arrowSelector, labelName) {
   if (arrowSelector) {
     const arrow = page.locator(arrowSelector);
     if (await arrow.count() > 0) {
@@ -154,7 +154,7 @@ async function setLabeledFileInput(page, labelRegex, filePath, fallback = 'first
   await target.setInputFiles(filePath);
 }
 
-async function openDropdown(page, trigger) {
+export async function openDropdown(page, trigger) {
   await trigger.click();
   // SAP UI5 renders Select/ComboBox popups at document root (#sap-ui-static / .sapMPopover)
   // with role="listbox" and role="option", while unit-test fixtures nest a .list inside the trigger.

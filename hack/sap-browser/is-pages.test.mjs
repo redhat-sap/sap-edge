@@ -459,3 +459,133 @@ test('deploy_keystore_dismisses_native_showModal_news_dialog', async () => {
     assert.equal(await page.locator('#deployed-runtimes').innerText(), 'Edge Integration Cell - pr-176-eic|deployed');
   } finally { await page.close(); }
 });
+
+test('deploy_keystore_handles_overflow_runtime_and_multicombobox_red_items', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  try {
+    await page.setContent(`
+      <style>
+        div, button, li { min-height: 20px; padding: 4px; }
+        #edit-keystore-dialog { position: fixed; left: 0; right: 0; top: 0; height: 180px; background: white; z-index: 150; }
+        .sapMPopover { position: fixed; left: 0; right: 0; top: 120px; bottom: 0; background: white; z-index: 200; }
+        .sapMCb { display: inline-block; width: 16px; height: 16px; border: 1px solid #333; cursor: pointer; }
+        .sapMCbMarkChecked { background: blue; }
+        .red-text { color: rgb(187, 0, 0); }
+        #deploy-btn { position: fixed; left: 20px; top: 135px; z-index: 160; }
+      </style>
+      <div role="treeitem">Monitor</div>
+      <div role="treeitem">Integrations and APIs</div>
+      <div>Keystore 25 Entries</div>
+
+      <div id="manage-keystore">
+        <span>Runtime:</span>
+        <button id="runtime-overflow" aria-label="More">...</button>
+        <div id="runtime-popover" style="display: none">
+          <span id="keystore--selRuntimeLocation-arrow" class="sapMSltArrow">v</span>
+        </div>
+        <button id="edit-btn" style="display: none">Edit</button>
+      </div>
+
+      <div id="edit-keystore-dialog" class="sapMDialog" style="display: none">
+        <h2>Edit Keystore</h2>
+        <div class="sapMInputBase">
+          <input role="combobox" aria-label="Runtimes" readonly>
+          <span id="runtimes-arrow" class="sapMInputBaseIcon">v</span>
+        </div>
+        <button id="deploy-btn">Deploy</button>
+      </div>
+
+      <div id="sap-ui-static">
+        <div id="runtime-select-popover" class="sapMPopover" hidden>
+          <ul role="listbox">
+            <li role="option">Cloud Integration</li>
+            <li role="option">All</li>
+          </ul>
+        </div>
+        <div id="runtimes-multicombobox-popover" class="sapMPopover" hidden>
+          <ul role="listbox">
+            <li role="option" data-id="ci" aria-selected="true"><span class="sapMCb sapMCbMarkChecked" role="checkbox" aria-checked="true"></span><span>Cloud Integration</span></li>
+            <li role="option" data-id="eic-good" aria-selected="true"><span class="sapMCb sapMCbMarkChecked" role="checkbox" aria-checked="true"></span><span>Edge Integration Cell - Edge Integration Cell</span></li>
+            <li role="option" data-id="pr176" aria-selected="false"><span class="sapMCb" role="checkbox" aria-checked="false"></span><span>Edge Integration Cell - pr-176-eic</span></li>
+            <li role="option" data-id="rhsno" aria-selected="false"><span class="sapMCb" role="checkbox" aria-checked="false"></span><span>Edge Integration Cell - rh-sno</span></li>
+            <li role="option" data-id="eic-red-1" aria-selected="true"><span class="sapMCb sapMCbMarkChecked" role="checkbox" aria-checked="true"></span><span class="red-text">Edge Integration Cell - Edge Integration Cell</span></li>
+            <li role="option" data-id="eic-red-2" aria-selected="true"><span class="sapMCb sapMCbMarkChecked" role="checkbox" aria-checked="true"></span><span class="red-text">Edge Integration Cell - Edge Integration Cell</span></li>
+            <li role="option" data-id="pr167-red" aria-selected="false"><span class="sapMCb" role="checkbox" aria-checked="false"></span><span class="red-text">Edge Integration Cell - pr167-eic2</span></li>
+          </ul>
+        </div>
+      </div>
+
+      <output id="deploy-count">0</output>
+      <script>
+        document.getElementById('runtime-overflow').onclick = () => {
+          document.getElementById('runtime-popover').style.display = 'inline-block';
+        };
+        document.getElementById('keystore--selRuntimeLocation-arrow').onclick = () => {
+          const pop = document.getElementById('runtime-select-popover');
+          pop.hidden = !pop.hidden;
+        };
+        document.querySelectorAll('#runtime-select-popover li').forEach(li => {
+          li.onclick = () => {
+            if (li.textContent === 'All') {
+              document.getElementById('edit-btn').style.display = 'inline-block';
+            }
+            document.getElementById('runtime-select-popover').hidden = true;
+          };
+        });
+        document.getElementById('edit-btn').onclick = () => {
+          document.getElementById('edit-keystore-dialog').style.display = 'block';
+        };
+        document.getElementById('runtimes-arrow').onclick = () => {
+          const pop = document.getElementById('runtimes-multicombobox-popover');
+          pop.hidden = !pop.hidden;
+        };
+        document.querySelectorAll('#runtimes-multicombobox-popover li [role="checkbox"]').forEach(cb => {
+          cb.onclick = () => {
+            const li = cb.closest('li');
+            const next = cb.getAttribute('aria-checked') !== 'true';
+            cb.setAttribute('aria-checked', String(next));
+            cb.classList.toggle('sapMCbMarkChecked', next);
+            li.setAttribute('aria-selected', String(next));
+          };
+        });
+        document.getElementById('deploy-btn').onclick = () => {
+          const popHidden = document.getElementById('runtimes-multicombobox-popover').hidden;
+          if (!popHidden) throw new Error('Popover must be closed before clicking Deploy');
+          document.getElementById('edit-keystore-dialog').style.display = 'none';
+          const count = Number(document.getElementById('deploy-count').textContent) + 1;
+          document.getElementById('deploy-count').textContent = String(count);
+        };
+      </script>
+    `);
+
+    const stateMap = () => page.locator('#runtimes-multicombobox-popover li').evaluateAll((els) =>
+      Object.fromEntries(els.map((el) => [el.dataset.id, el.getAttribute('aria-selected')])),
+    );
+
+    await isPages.deployKeystore(page, { runtimes: ['pr-176-eic'] });
+    assert.deepEqual(await stateMap(), {
+      ci: 'true',
+      'eic-good': 'true',
+      pr176: 'true',
+      rhsno: 'false',
+      'eic-red-1': 'false',
+      'eic-red-2': 'false',
+      'pr167-red': 'false',
+    });
+    assert.equal(await page.locator('#deploy-count').innerText(), '1');
+
+    // Second run must keep pr-176-eic checked rather than toggling it off.
+    await isPages.deployKeystore(page, { runtimes: ['pr-176-eic'] });
+    assert.deepEqual(await stateMap(), {
+      ci: 'true',
+      'eic-good': 'true',
+      pr176: 'true',
+      rhsno: 'false',
+      'eic-red-1': 'false',
+      'eic-red-2': 'false',
+      'pr167-red': 'false',
+    });
+    assert.equal(await page.locator('#deploy-count').innerText(), '2');
+  } finally { await page.close(); }
+});
