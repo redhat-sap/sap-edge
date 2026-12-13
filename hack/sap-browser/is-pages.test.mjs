@@ -844,3 +844,252 @@ test('deploy_keystore_clicks_root_selRuntimeLocation_when_arrow_hidden_and_news_
     assert.equal(await page.locator('#deployed').innerText(), 'true');
   } finally { await page.close(); }
 });
+
+test('runtime_ready_opens_sapMComboBox_arrow_and_dismisses_notifications', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  try {
+    await page.setContent(`
+      <style>
+        div, button { min-height: 20px; padding: 4px; }
+        .sapMComboBoxBase { display: inline-flex; align-items: center; }
+        .sapMInputBaseIcon { display: inline-block; width: 20px; height: 20px; background: #eee; cursor: pointer; }
+        #refresh-btn { position: fixed; right: 20px; top: 20px; z-index: 10; }
+        #notifications-dialog { position: fixed; right: 0; top: 0; width: 220px; height: 120px; background: white; border: 1px solid #ccc; z-index: 100; }
+        .sapMPopover { position: fixed; left: 20px; top: 100px; background: white; border: 1px solid #333; z-index: 200; }
+      </style>
+      <div role="treeitem">Operate</div>
+      <label for="eic-input">Edge Integration Cell:</label>
+      <div class="sapMComboBoxBase sapMInputBase">
+        <input id="eic-input" role="combobox" aria-label="Edge Integration Cell:" value="Edge Integration Cell">
+        <span id="eic-combo-arrow" class="sapMInputBaseIcon" aria-hidden="true">v</span>
+      </div>
+      <div role="dialog" id="notifications-dialog" aria-label="Notifications (1)">
+        <span>Notifications (1)</span>
+        <button id="notif-decline" aria-label="Decline">x</button>
+      </div>
+      <button id="refresh-btn">Refresh</button>
+      <button id="refresh-busy-btn" style="display: none">Refresh Busy</button>
+      <div id="sap-ui-static">
+        <div role="dialog" aria-label="Available Values" class="sapMPopover" hidden>
+          <ul role="listbox">
+            <li role="option">Edge Integration Cell</li>
+            <li role="option">pr-176-eic</li>
+            <li role="option">rh-sno</li>
+          </ul>
+        </div>
+      </div>
+      <output id="selected-cell"></output>
+      <output id="refreshed">false</output>
+      <script>
+        document.getElementById('eic-input').onclick = () => {
+          // Clicking input only focuses; does NOT open Available Values popup.
+        };
+        document.getElementById('eic-combo-arrow').onclick = () => {
+          const dlg = document.querySelector('#sap-ui-static [aria-label="Available Values"]');
+          dlg.hidden = !dlg.hidden;
+        };
+        document.querySelectorAll('#sap-ui-static [role="option"]').forEach(opt => {
+          opt.onclick = () => {
+            document.getElementById('eic-input').value = opt.textContent;
+            document.getElementById('selected-cell').textContent = opt.textContent;
+            document.querySelector('#sap-ui-static [aria-label="Available Values"]').hidden = true;
+          };
+        });
+        document.getElementById('notif-decline').onclick = () => {
+          document.getElementById('notifications-dialog').style.display = 'none';
+        };
+        document.getElementById('refresh-btn').onclick = () => {
+          if (document.getElementById('notifications-dialog').style.display !== 'none') {
+            throw new Error('Notifications dialog still obscuring Refresh');
+          }
+          document.getElementById('refresh-btn').style.display = 'none';
+          document.getElementById('refresh-busy-btn').style.display = 'block';
+          setTimeout(() => {
+            document.getElementById('refresh-busy-btn').style.display = 'none';
+            document.getElementById('refresh-btn').style.display = 'block';
+            document.getElementById('refreshed').textContent = 'true';
+          }, 50);
+        };
+      </script>
+    `);
+
+    const ready = await isPages.runtimeReady(page, { deployment: 'pr-176-eic' });
+    assert.equal(ready, true);
+    assert.equal(await page.locator('#selected-cell').innerText(), 'pr-176-eic');
+    assert.equal(await page.locator('#refreshed').innerText(), 'true');
+  } finally { await page.close(); }
+});
+
+test('deploy_artifact_live_ui5_table_action_sheet_and_aria_modal_select', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  const requestedUrls = [];
+  try {
+    await page.route('https://tenant.test/**', (route) => {
+      requestedUrls.push(route.request().url());
+      route.fulfill({
+        contentType: 'text/html',
+        body: `
+          <style>
+            div, button, li { min-height: 20px; padding: 4px; }
+            #sap-ui-static .sapMPopover { position: fixed; left: 20px; top: 80px; background: white; border: 1px solid #333; z-index: 300; }
+            .sapMSlt { display: inline-flex; border: 1px solid #999; padding: 4px; cursor: pointer; }
+            .sapMSltArrow { display: inline-block; width: 20px; }
+          </style>
+          <section>
+            <h2 aria-label="Artifacts (3)">Artifacts (3)</h2>
+            <button title="Actions" disabled>Actions</button>
+            <table role="grid" aria-multiselectable="true">
+              <tbody>
+                <tr data-artifact="testAPI_copy">
+                  <td><div class="sapMObjectIdentifierTitle">testAPI_copy</div><div>This is testAPI API</div></td>
+                  <td><button title="Actions" data-row="testAPI_copy"><span aria-hidden="true">•••</span></button></td>
+                </tr>
+                <tr data-artifact="testAPI">
+                  <td><div class="sapMObjectIdentifierTitle">testAPI</div><div>Primary test API</div></td>
+                  <td><button title="Actions" data-row="testAPI"><span aria-hidden="true">•••</span></button></td>
+                </tr>
+                <tr data-artifact="ipfilterAPI">
+                  <td><div class="sapMObjectIdentifierTitle">ipfilterAPI</div></td>
+                  <td><button title="Actions" data-row="ipfilterAPI"><span aria-hidden="true">•••</span></button></td>
+                </tr>
+              </tbody>
+            </table>
+          </section>
+
+          <div role="dialog" aria-label="Available Actions" class="sapMActionSheet" style="display: none">
+            <button>Copy</button>
+            <button>Download</button>
+            <button>Configure</button>
+            <button id="action-deploy">Deploy</button>
+          </div>
+
+          <div id="deploy-dialog" role="dialog" aria-modal="true" aria-label="Deploy" style="display: none">
+            <h2>Deploy</h2>
+            <p id="deploy-prompt"></p>
+            <label>Runtime Profile:</label>
+            <div id="runtime-profile-slt" class="sapMSlt">
+              <div role="combobox" aria-roledescription="Listbox" aria-haspopup="listbox">Edge Integration Cell - Edge Integration Cell</div>
+              <span class="sapMSltArrow">v</span>
+            </div>
+            <button id="dialog-deploy">Deploy</button>
+            <button id="dialog-cancel">Cancel</button>
+          </div>
+
+          <div id="sap-ui-static">
+            <div id="runtime-profile-popover" class="sapMPopover" hidden>
+              <ul role="listbox">
+                <li class="sapMSelectListItem" role="option">Edge Integration Cell - Edge Integration Cell</li>
+                <li class="sapMSelectListItem" role="option">Edge Integration Cell - pr-176-eic</li>
+                <li class="sapMSelectListItem" role="option">Edge Integration Cell - rh-sno</li>
+              </ul>
+            </div>
+          </div>
+
+          <output id="result"></output>
+          <script>
+            let activeArtifact = '';
+            let selectedProfile = 'Edge Integration Cell - Edge Integration Cell';
+            document.querySelectorAll('tr button[title="Actions"]').forEach(btn => {
+              btn.onclick = () => {
+                activeArtifact = btn.dataset.row;
+                document.querySelector('[aria-label="Available Actions"]').style.display = 'block';
+              };
+            });
+            document.getElementById('action-deploy').onclick = () => {
+              document.querySelector('[aria-label="Available Actions"]').style.display = 'none';
+              document.getElementById('deploy-prompt').textContent = "Do you want to deploy '" + activeArtifact + "' on the selected runtime profile?";
+              document.getElementById('deploy-dialog').style.display = 'block';
+            };
+            // Simulate UI5 inner combobox non-clickable; clicking .sapMSlt / .sapMSltArrow opens popover.
+            document.querySelector('#runtime-profile-slt [role="combobox"]').onclick = (e) => {
+              e.stopPropagation();
+            };
+            document.querySelector('#runtime-profile-slt .sapMSltArrow').onclick = (e) => {
+              e.stopPropagation();
+              const pop = document.getElementById('runtime-profile-popover');
+              pop.hidden = !pop.hidden;
+            };
+            document.getElementById('runtime-profile-slt').onclick = () => {
+              const pop = document.getElementById('runtime-profile-popover');
+              pop.hidden = !pop.hidden;
+            };
+            document.querySelectorAll('#runtime-profile-popover li').forEach(li => {
+              li.onclick = () => {
+                selectedProfile = li.textContent;
+                document.querySelector('#runtime-profile-slt [role="combobox"]').textContent = selectedProfile;
+                document.getElementById('runtime-profile-popover').hidden = true;
+              };
+            });
+            document.getElementById('dialog-deploy').onclick = () => {
+              document.getElementById('deploy-dialog').style.display = 'none';
+              document.getElementById('result').textContent = activeArtifact + '|' + selectedProfile;
+            };
+          </script>
+        `,
+      });
+    });
+
+    await page.goto('https://tenant.test/shell/home');
+    await isPages.deployArtifact(page, { pkg: 'APIMUsecases', artifact: 'testAPI', deployment: 'pr-176-eic' });
+
+    assert.ok(requestedUrls.some(u => u.includes('/shell/design/contentpackage/APIMUsecases?section=ARTIFACTS')));
+    assert.equal(await page.locator('#result').innerText(), 'testAPI|Edge Integration Cell - pr-176-eic');
+  } finally { await page.close(); }
+});
+
+test('artifact_states_navigates_from_overview_tiles_to_artifacts_table', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  const requestedUrls = [];
+  try {
+    await page.route('https://tenant.test/**', (route) => {
+      const url = route.request().url();
+      requestedUrls.push(url);
+      if (url.includes('/shell/monitoring/Artifacts/')) {
+        route.fulfill({
+          contentType: 'text/html',
+          body: `
+            <h2>Manage Integration Content</h2>
+            <table role="grid">
+              <thead><tr><th>Name</th><th>Status</th><th>Row Popin</th></tr></thead>
+              <tbody>
+                <tr class="sapMListTblRow"><td>ipfilterAPI</td><td>Started</td></tr>
+                <tr class="sapMListTblSubRow"><td colspan="2">API</td></tr>
+                <tr class="sapMListTblRow"><td>testAPI</td><td>Started</td></tr>
+                <tr class="sapMListTblSubRow"><td colspan="2">API</td></tr>
+                <tr class="sapMListTblRow"><td>Arp_https</td><td>Started</td></tr>
+                <tr class="sapMListTblSubRow"><td colspan="2">Integration Flow</td></tr>
+                <tr class="sapMListTblRow"><td>SLV_FLOW_ELSTER</td><td>Started</td></tr>
+                <tr class="sapMListTblSubRow"><td colspan="2">Integration Flow</td></tr>
+              </tbody>
+            </table>
+          `,
+        });
+        return;
+      }
+      // Overview page renders tiles with no role="grid".
+      route.fulfill({
+        contentType: 'text/html',
+        body: `
+          <h5>Manage Integration Content</h5>
+          <div class="sapMGT">All 4 Started</div>
+          <div class="sapMGT">All 0 Error</div>
+        `,
+      });
+    });
+
+    await page.goto('https://tenant.test/shell/home');
+    const states = await isPages.artifactStates(page, { deployment: 'pr-176-eic' });
+
+    assert.ok(requestedUrls.some(u => u.includes('/shell/monitoring/Overview/')));
+    assert.ok(requestedUrls.some(u => u.includes('/shell/monitoring/Artifacts/')));
+    assert.deepEqual(states, {
+      ipfilterAPI: 'Started',
+      testAPI: 'Started',
+      Arp_https: 'Started',
+      SLV_FLOW_ELSTER: 'Started',
+    });
+  } finally { await page.close(); }
+});
