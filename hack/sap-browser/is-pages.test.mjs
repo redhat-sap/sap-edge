@@ -384,3 +384,78 @@ test('deploy_keystore_dismisses_news_and_announcements_modal', async () => {
     assert.equal(deployed, 'Edge Integration Cell - pr-176-eic|deployed');
   } finally { await page.close(); }
 });
+
+test('deploy_keystore_dismisses_native_showModal_news_dialog', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  try {
+    await page.setContent(`
+      <style>
+        div, button { min-height: 20px; padding: 5px; display: block; }
+      </style>
+      <div id="notifications-popover">
+        <span>Notifications (1)</span>
+        <button id="notif-close" aria-label="Close">×</button>
+      </div>
+      <div role="treeitem" id="monitor-item">Monitor</div>
+      <div role="treeitem" id="integrations-item" style="display: none">Integrations and APIs</div>
+      <div>Keystore 5 Entries</div>
+      <div id="keystore--selRuntimeLocation-arrow" role="combobox">
+        <div class="list" hidden><div>All</div></div>
+      </div>
+      <button id="edit-btn">Edit</button>
+      <div role="combobox" aria-label="Runtimes">
+        <div class="list" hidden><div>Edge Integration Cell - pr-176-eic</div></div>
+      </div>
+      <button id="deploy-btn">Deploy</button>
+      <dialog id="news-dialog">
+        <h2>News and Announcements</h2>
+        <p>What's New?</p>
+        <button id="close-news">Close</button>
+      </dialog>
+      <output id="notif-closed">false</output>
+      <output id="deployed-runtimes"></output>
+      <script>
+        setTimeout(() => {
+          document.getElementById('news-dialog').showModal();
+        }, 100);
+        document.getElementById('notif-close').onclick = () => {
+          document.getElementById('notif-closed').textContent = 'true';
+        };
+        document.getElementById('close-news').onclick = () => {
+          document.getElementById('news-dialog').close();
+        };
+        document.getElementById('monitor-item').onclick = () => {
+          document.getElementById('integrations-item').style.display = 'block';
+        };
+        document.getElementById('keystore--selRuntimeLocation-arrow').onclick = () => {
+          const list = document.querySelector('#keystore--selRuntimeLocation-arrow .list');
+          list.hidden = !list.hidden;
+        };
+        document.querySelectorAll('#keystore--selRuntimeLocation-arrow .list div').forEach(div => {
+          div.onclick = () => {
+            document.querySelector('#keystore--selRuntimeLocation-arrow .list').hidden = true;
+          };
+        });
+        const runtimesCombobox = document.querySelector('[aria-label="Runtimes"]');
+        runtimesCombobox.onclick = () => {
+          const list = runtimesCombobox.querySelector('.list');
+          list.hidden = !list.hidden;
+        };
+        document.querySelectorAll('[aria-label="Runtimes"] .list div').forEach(div => {
+          div.onclick = () => {
+            document.getElementById('deployed-runtimes').textContent = div.textContent;
+            document.querySelector('[aria-label="Runtimes"] .list').hidden = true;
+          };
+        });
+        document.getElementById('deploy-btn').onclick = () => {
+          document.getElementById('deployed-runtimes').textContent += '|deployed';
+        };
+      </script>
+    `);
+
+    await isPages.deployKeystore(page, { runtimes: ['pr-176-eic'] });
+    assert.equal(await page.locator('#notif-closed').innerText(), 'false');
+    assert.equal(await page.locator('#deployed-runtimes').innerText(), 'Edge Integration Cell - pr-176-eic|deployed');
+  } finally { await page.close(); }
+});
