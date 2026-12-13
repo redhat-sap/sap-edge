@@ -97,20 +97,23 @@ function limitMessage(limitMinutes) {
   return `Session must be 1-${limitMinutes} minutes; login time must fit inside the session.`;
 }
 
-export function sessionLimits(env, { limitMinutes, defaultMinutes, optional = false } = {}) {
+export function sessionLimits(env, { limitMinutes, defaultMinutes, optional = false, loginOptional = false } = {}) {
   const rawSession = env.SAP_BROWSER_SESSION_MINUTES;
   const sessionMinutes = rawSession === undefined || rawSession === ''
     ? (optional ? null : defaultMinutes)
     : Number(rawSession);
-  const loginMinutes = Number(env.SAP_BROWSER_LOGIN_MINUTES || 30);
+  const rawLogin = env.SAP_BROWSER_LOGIN_MINUTES;
+  const loginMinutes = rawLogin === undefined || rawLogin === ''
+    ? (loginOptional ? null : 30)
+    : Number(rawLogin);
   if (sessionMinutes === null) {
-    if (!Number.isFinite(loginMinutes) || loginMinutes < 1) {
+    if (loginMinutes !== null && (!Number.isFinite(loginMinutes) || loginMinutes < 1)) {
       throw new SetupError('Login time must be at least 1 minute.');
     }
     return { sessionMinutes: null, loginMinutes };
   }
   if (!Number.isFinite(sessionMinutes) || sessionMinutes < 1 || sessionMinutes > limitMinutes ||
-      !Number.isFinite(loginMinutes) || loginMinutes < 1 || loginMinutes > sessionMinutes) {
+      (loginMinutes !== null && (!Number.isFinite(loginMinutes) || loginMinutes < 1 || loginMinutes > sessionMinutes))) {
     throw new SetupError(limitMessage(limitMinutes));
   }
   return { sessionMinutes, loginMinutes };
@@ -387,10 +390,17 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
     return new URL(targetPage.url()).origin === origin;
   };
 
-  const waitForUnboundedLogin = async (targetPage) => {
-    log('SAP ended the session: log in to SAP again in the browser shown.');
+  const waitForUnboundedLogin = async (targetPage, { navigate = false, message = 'SAP ended the session: log in to SAP again in the browser shown.' } = {}) => {
+    if (message) log(message);
     await writeStatus(directory, 'waiting-for-login', metadata);
     await targetPage.bringToFront?.();
+    if (navigate) {
+      try {
+        await targetPage.goto(options.url, { waitUntil: 'domcontentloaded' });
+      } catch {
+        throw new SetupError('Chromium could not open the ELM URL.');
+      }
+    }
     const stepMs = loginPollMs ?? Math.min(pollMs, 5000);
     while (true) {
       abort.signal.throwIfAborted();
@@ -398,7 +408,12 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
         if (await checkElmReady(targetPage, stepMs)) {
           return;
         }
-      } catch {
+      } catch (err) {
+        if (abort.signal.aborted) throw abort.signal.reason;
+        const msg = String(err?.message ?? '');
+        if (targetPage.isClosed?.() || /Target (?:page, context or browser|closed)/i.test(msg)) {
+          throw new SetupError('Chromium was closed before SAP login finished.');
+        }
         // Still waiting for user login
       }
       abort.signal.throwIfAborted();
@@ -543,7 +558,11 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
     context.setDefaultNavigationTimeout?.(90000);
     const page = await context.newPage();
     await writeStatus(directory, 'waiting-for-login', metadata);
-    await waitForLogin(page, options, { signal: abort.signal, retryDelayMs: loginRetryDelayMs });
+    if (options.loginMinutes == null) {
+      await waitForUnboundedLogin(page, { navigate: true, message: '' });
+    } else {
+      await waitForLogin(page, options, { signal: abort.signal, retryDelayMs: loginRetryDelayMs });
+    }
 
     if (mode === 'inspect') {
       await writeStatus(directory, 'inspecting', metadata);
@@ -573,9 +592,13 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
 
     // SAP ended the session mid-flow: the user logs in again, then the flow retries its step.
     const relogin = async () => {
-      log('SAP ended the session: log in to SAP again in the browser shown.');
-      await writeStatus(directory, 'waiting-for-login', metadata);
-      await waitForLogin(page, options, { signal: abort.signal, retryDelayMs: loginRetryDelayMs });
+      if (options.loginMinutes == null) {
+        await waitForUnboundedLogin(page, { navigate: true });
+      } else {
+        log('SAP ended the session: log in to SAP again in the browser shown.');
+        await writeStatus(directory, 'waiting-for-login', metadata);
+        await waitForLogin(page, options, { signal: abort.signal, retryDelayMs: loginRetryDelayMs });
+      }
       await writeStatus(directory, 'automating', metadata);
     };
     const common = {

@@ -62,8 +62,11 @@ The task `hcp-sap-browser` supports single-phase runs (`deploy`, `upgrade`,
   second login.
 - `deploy` (and the deploy part of `run`): add the Edge Node `<hostedClusterName>` with
   restricted access and the registry of the Secret `<hubClusterName>-quay-robot`
-  and record it as created by this run, put the ELM zip into `elm/`, wait for
-  the restricted kubeconfig, set up the Embedded Cloud Connector, deploy EIC
+  and record it as created by this run, put the ELM zip into `elm/` (or, when
+  rerunning against an already-initialized Edge Node created by this run, reuse
+  the archived ELM zip from `<s3Prefix>archive/`), wait for the restricted
+  kubeconfig, set up the Embedded Cloud Connector (skipped when already
+  initialized), deploy EIC
   (deployment `pr-<number>-eic`, version from `sapEicInstallVersion` — exact
   `X.Y.Z`, automatic 2nd-highest release for `X.Y` / `auto`, or ELM's
   preselected version when empty), put the EIC zip into `edge-icell/`, wait for
@@ -245,9 +248,10 @@ naming it), `sapEicSolution` (default `Edge Integration Cell (dev)`),
 no extra cap, inherits the PipelineRun task timeout so multi-day approval gates
 stay covered; or set 1-20160 as an explicit upper bound),
 `sapBrowserKeepAliveMinutes` (default 10, 1-1440; interval for the background
-ELM keep-alive tab while idle) and `sapBrowserLoginMinutes` (default 30). The
-deployment names need the pull request number (`pr-<number>-eic`), which
-Pipelines as Code fills in.
+ELM keep-alive tab while idle) and `sapBrowserLoginMinutes` (default empty = no
+extra bound, waits until login finishes, Chromium closes, or the run stops; or
+set a positive integer minute limit). The deployment names need the pull request
+number (`pr-<number>-eic`), which Pipelines as Code fills in.
 
 ### EIC version selection
 

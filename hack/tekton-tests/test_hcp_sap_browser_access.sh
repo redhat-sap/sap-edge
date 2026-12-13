@@ -491,7 +491,7 @@ expected_params = {
     "clusterEdgeNodeId": "",
     "runnerServiceAccount": "hcp-sap-browser-runner",
     "sessionMinutes": "",
-    "loginMinutes": "30",
+    "loginMinutes": "",
     "keepAliveMinutes": "10",
     "skipTeardown": "false",
 }

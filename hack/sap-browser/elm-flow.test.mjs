@@ -3562,3 +3562,203 @@ test('expiry_during_add_retries_from_list', async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+function makeMemoryS3(initialObjects = [], calls = []) {
+  const objects = new Map(initialObjects);
+  return {
+    objects,
+    async list(prefix) {
+      return [...objects.entries()]
+        .filter(([key]) => key.startsWith(prefix))
+        .map(([key, value]) => ({
+          key,
+          lastModified: value.lastModified ?? '2026-12-13T10:00:00Z',
+          size: value.content.length,
+        }));
+    },
+    async get(key, file) {
+      calls.push({ s3get: key });
+      const entry = objects.get(key);
+      if (!entry) throw new Error(`Missing S3 key: ${key}`);
+      await writeFile(file, entry.content);
+    },
+    async put(file, key) {
+      calls.push({ s3put: key });
+      objects.set(key, { content: await readFile(file, 'utf8'), lastModified: '2026-12-13T15:00:00Z' });
+    },
+  };
+}
+
+test('resume_initialized_reuses_archived_elm_bundle_and_deploys_eic', async () => {
+  const calls = [];
+  const dir = await mkdtemp(join(tmpdir(), 'elm-flow-test-'));
+  try {
+    const s3 = makeMemoryS3([
+      ['test-prefix/archive/restricted-resources-Edge_Lifecycle_Management-1.64.0.zip', { content: 'old-elm', lastModified: '2026-12-12T10:00:00Z' }],
+      ['test-prefix/archive/restricted-resources-Edge_Lifecycle_Management-1.65.0.zip', { content: 'new-elm', lastModified: '2026-12-13T10:00:00Z' }],
+      ['test-prefix/archive/restricted-resources-pr-123-eic-8.49.18.zip', { content: 'eic-zip', lastModified: '2026-12-13T11:00:00Z' }],
+    ], calls);
+
+    const cell = {
+      component: 'edge-icell',
+      deployment: 'pr-123-eic',
+      eic: { solution: 'Edge Integration Cell (dev)', version: '8.49.18', namespaces: { main: 'edge-icell', secrets: 'edge-icell-secrets', ela: 'edge-icell-ela', services: 'edge-icell-services', gateways: 'istio-gateways' }, virtualHost: 'eic.example.com', keyAlias: 'slv-ic', sharedFsStorageClass: 'nfs-rwx', servicesDeployment: 'pr-123-eic-services', gatewaysDeployment: 'pr-123-eic-gateways' },
+      files: { postgresCA: join(dir, 'postgres-ca.crt'), redisCA: join(dir, 'redis-ca.crt') },
+    };
+
+    const fakeSteps = makeFakeSteps({
+      async edgeNodeState() { return 'initialized'; },
+      async downloadElmZip() { calls.push({ method: 'downloadElmZip' }); throw new Error('should not download'); },
+      async eicDeploymentStatus() {
+        const count = calls.filter(c => c.method === 'eicDeploymentStatus').length + 1;
+        calls.push({ method: 'eicDeploymentStatus', count });
+        if (count === 1) return null;
+        if (count === 2) return { operation: 'Prepared', status: 'Prepared', version: '8.49.18' };
+        return { operation: 'Successful', status: 'Ready', version: '8.49.18' };
+      },
+      async deployEic() { calls.push({ method: 'deployEic' }); },
+      async downloadEicZip(page, { deployment, dir }) {
+        calls.push({ method: 'downloadEicZip' });
+        const file = join(dir, `restricted-resources-${deployment}.zip`);
+        await writeFile(file, 'new-eic-zip');
+        return file;
+      },
+      async resumeEicDeployment() { calls.push({ method: 'resumeEicDeployment' }); },
+    });
+
+    const fakeIsSteps = {
+      async deployKeystore() {},
+      async runtimeReady() { return true; },
+      async deployArtifact() {},
+      async artifactStates() { return { ipfilterAPI: 'Started', testAPI: 'Started', Arp_https: 'Started', SLV_FLOW_ELSTER: 'Started' }; },
+    };
+
+    const result = await runDeployFlow({
+      page: makeFakePage(calls),
+      steps: fakeSteps,
+      isSteps: fakeIsSteps,
+      inputs: { clusterName: 'test-cluster', highAvailability: false, proxy: false, registry: {} },
+      leftoverPolicy: 'hand-over',
+      loadCells: async () => [cell],
+      s3,
+      s3Prefix: 'test-prefix/',
+      dir,
+      waitForTask: async (name) => { calls.push({ waitForTask: name }); },
+      meshTask: 'configure-mesh-eic',
+      loadKubeconfig: async () => { throw new Error('should not load kubeconfig'); },
+      fetchElm: async () => { throw new Error('should not fetch elm'); },
+      elmInit: async () => { calls.push({ elmInit: true }); },
+      password: 'pw',
+      recordNode: async () => {},
+      readNodeRecord: async () => ({ name: 'test-cluster', elmId: '12345' }),
+      waitForLogin: async () => {},
+      log: () => {},
+      pollMs: 5,
+      timeoutMs: 100,
+    });
+
+    assert.equal(result, 'deployed');
+    assert.ok(!calls.some(c => c.method === 'downloadElmZip'));
+    assert.ok(!calls.some(c => c.elmInit));
+    assert.ok(calls.some(c => c.method === 'deployEic'));
+    assert.equal(s3.objects.get('test-prefix/elm/restricted-resources-Edge_Lifecycle_Management-1.65.0.zip')?.content, 'new-elm');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('resume_initialized_skips_when_elm_zip_already_in_folder', async () => {
+  const calls = [];
+  const dir = await mkdtemp(join(tmpdir(), 'elm-flow-test-'));
+  try {
+    const s3 = makeMemoryS3([
+      ['test-prefix/elm/restricted-resources-Edge_Lifecycle_Management-1.65.0.zip', { content: 'existing-elm' }],
+    ], calls);
+    const cell = {
+      component: 'edge-icell',
+      deployment: 'pr-123-eic',
+      eic: { solution: 'Edge Integration Cell (dev)', version: '8.49.18', namespaces: {}, virtualHost: 'eic.example.com', keyAlias: 'slv-ic', sharedFsStorageClass: 'nfs-rwx', servicesDeployment: 'pr-123-eic-services', gatewaysDeployment: 'pr-123-eic-gateways' },
+      files: {},
+    };
+    const fakeSteps = makeFakeSteps({
+      async edgeNodeState() { return 'initialized'; },
+      async downloadElmZip() { throw new Error('should not download'); },
+      async eicDeploymentStatus() { return { operation: 'Successful', status: 'Ready', version: '8.49.18' }; },
+      async deployEic() { calls.push({ method: 'deployEic' }); },
+    });
+    const fakeIsSteps = {
+      async deployKeystore() {},
+      async runtimeReady() { return true; },
+      async deployArtifact() {},
+      async artifactStates() { return { ipfilterAPI: 'Started', testAPI: 'Started', Arp_https: 'Started', SLV_FLOW_ELSTER: 'Started' }; },
+    };
+
+    const result = await runDeployFlow({
+      page: makeFakePage(calls),
+      steps: fakeSteps,
+      isSteps: fakeIsSteps,
+      inputs: { clusterName: 'test-cluster', highAvailability: false, proxy: false, registry: {} },
+      leftoverPolicy: 'hand-over',
+      loadCells: async () => [cell],
+      s3,
+      s3Prefix: 'test-prefix/',
+      dir,
+      waitForTask: async () => {},
+      meshTask: 'configure-mesh-eic',
+      loadKubeconfig: async () => 'k',
+      fetchElm: async () => 'elm',
+      elmInit: async () => {},
+      password: 'pw',
+      recordNode: async () => {},
+      readNodeRecord: async () => ({ name: 'test-cluster', elmId: '12345' }),
+      waitForLogin: async () => {},
+      log: () => {},
+      pollMs: 5,
+      timeoutMs: 100,
+    });
+
+    assert.equal(result, 'deployed');
+    assert.ok(!calls.some(c => c.s3get));
+    assert.ok(!calls.some(c => c.s3put));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('resume_initialized_without_archived_elm_zip_hands_over', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'elm-flow-test-'));
+  try {
+    const s3 = makeMemoryS3([]);
+    const fakeSteps = makeFakeSteps({
+      async edgeNodeState() { return 'initialized'; },
+    });
+    await assert.rejects(
+      runDeployFlow({
+        page: makeFakePage([]),
+        steps: fakeSteps,
+        isSteps: {},
+        inputs: { clusterName: 'test-cluster', highAvailability: false, proxy: false, registry: {} },
+        leftoverPolicy: 'hand-over',
+        loadCells: async () => [],
+        s3,
+        s3Prefix: 'test-prefix/',
+        dir,
+        waitForTask: async () => {},
+        meshTask: 'configure-mesh-eic',
+        loadKubeconfig: async () => 'k',
+        fetchElm: async () => 'elm',
+        elmInit: async () => {},
+        password: 'pw',
+        recordNode: async () => {},
+        readNodeRecord: async () => ({ name: 'test-cluster', elmId: '12345' }),
+        waitForLogin: async () => {},
+        log: () => {},
+        pollMs: 5,
+        timeoutMs: 100,
+      }),
+      (err) => err instanceof SetupError && err.message.includes('elm/') && err.message.includes('archive/')
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

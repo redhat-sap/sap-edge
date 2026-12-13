@@ -184,8 +184,8 @@ spec:
       default: ""
     - name: sapBrowserLoginMinutes
       type: string
-      description: "Limit for the interactive OpenShift and SAP login within a browser session"
-      default: "30"
+      description: "Optional limit in minutes for the interactive OpenShift and SAP login; empty (default): no extra bound, waits until login finishes or the run stops"
+      default: ""
     - name: sapBrowserKeepAliveMinutes
       type: string
       description: "Minutes between ELM keep-alive checks in a separate tab while idle in the single browser session (1-1440)"
