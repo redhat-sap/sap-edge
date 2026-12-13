@@ -3762,3 +3762,73 @@ test('resume_initialized_without_archived_elm_zip_hands_over', async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('successful_eic_reuses_archived_eic_bundle_when_s3_supports_list_and_get', async () => {
+  const calls = [];
+  const dir = await mkdtemp(join(tmpdir(), 'elm-flow-test-'));
+  try {
+    const s3 = makeMemoryS3([
+      ['test-prefix/archive/restricted-resources-Edge_Lifecycle_Management-1.66.0-rc.2.zip', { content: 'elm-zip', lastModified: '2026-12-13T10:00:00Z' }],
+      ['test-prefix/archive/restricted-resources-pr-176-eic-8.49.18.zip', { content: 'eic-zip', lastModified: '2026-12-13T11:00:00Z' }],
+    ], calls);
+
+    const cell = {
+      component: 'edge-icell',
+      deployment: 'pr-176-eic',
+      eic: { solution: 'Edge Integration Cell (dev)', version: '8.49', namespaces: {}, virtualHost: 'eic.example.com', keyAlias: 'slv-ic', sharedFsStorageClass: 'nfs-rwx', servicesDeployment: 'pr-176-eic-services', gatewaysDeployment: 'pr-176-eic-gateways' },
+      files: {},
+    };
+
+    const fakeSteps = makeFakeSteps({
+      async edgeNodeState() { return 'initialized'; },
+      async downloadElmZip() { throw new Error('should not download elm'); },
+      async eicDeploymentStatus() { return { operation: 'Successful', status: 'Successful', version: '8.49.18' }; },
+      async deployEic() { calls.push({ method: 'deployEic' }); throw new Error('should not deploy eic'); },
+      async downloadEicZip() { calls.push({ method: 'downloadEicZip' }); throw new Error('should not download eic'); },
+      async resumeEicDeployment() { calls.push({ method: 'resumeEicDeployment' }); throw new Error('should not resume eic'); },
+    });
+
+    const fakeIsSteps = {
+      async deployKeystore() { calls.push({ isMethod: 'deployKeystore' }); },
+      async runtimeReady() { calls.push({ isMethod: 'runtimeReady' }); return true; },
+      async deployArtifact() {},
+      async artifactStates() { return { ipfilterAPI: 'Started', testAPI: 'Started', Arp_https: 'Started', SLV_FLOW_ELSTER: 'Started' }; },
+    };
+
+    const result = await runDeployFlow({
+      page: makeFakePage(calls),
+      steps: fakeSteps,
+      isSteps: fakeIsSteps,
+      inputs: { clusterName: 'hcp-eli-single-pr176', highAvailability: false, proxy: false, registry: {} },
+      leftoverPolicy: 'hand-over',
+      loadCells: async () => [cell],
+      s3,
+      s3Prefix: 'test-prefix/',
+      dir,
+      waitForTask: async (name) => { calls.push({ waitForTask: name }); },
+      meshTask: 'configure-mesh-eic',
+      loadKubeconfig: async () => 'k',
+      fetchElm: async () => 'elm',
+      elmInit: async () => {},
+      password: 'pw',
+      recordNode: async () => {},
+      readNodeRecord: async () => ({ name: 'hcp-eli-single-pr176', elmId: '12345' }),
+      waitForLogin: async () => {},
+      log: () => {},
+      pollMs: 5,
+      timeoutMs: 100,
+    });
+
+    assert.equal(result, 'deployed');
+    assert.ok(!calls.some(c => c.method === 'deployEic'));
+    assert.ok(!calls.some(c => c.method === 'downloadEicZip'));
+    assert.ok(!calls.some(c => c.method === 'resumeEicDeployment'));
+    assert.equal(s3.objects.get('test-prefix/edge-icell/restricted-resources-pr-176-eic-8.49.18.zip')?.content, 'eic-zip');
+    const eicPutIndex = calls.findIndex(c => c.s3put === 'test-prefix/edge-icell/restricted-resources-pr-176-eic-8.49.18.zip');
+    const meshWaitIndex = calls.findIndex(c => c.waitForTask === 'configure-mesh-eic');
+    const keystoreIndex = calls.findIndex(c => c.isMethod === 'deployKeystore');
+    assert.ok(eicPutIndex !== -1 && meshWaitIndex > eicPutIndex && keystoreIndex > meshWaitIndex);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

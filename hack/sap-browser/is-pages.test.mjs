@@ -313,3 +313,74 @@ test('runtime_ready_after_refresh', async () => {
     assert.equal(await page.locator('#ready').innerText(), 'true');
   } finally { await page.close(); }
 });
+
+test('deploy_keystore_dismisses_news_and_announcements_modal', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  try {
+    await page.setContent(`
+      <style>
+        div, button { min-height: 20px; padding: 5px; display: block; }
+        .backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.4); z-index: 100; }
+        .sapMDialog { background: white; margin: 40px; padding: 20px; }
+      </style>
+      <div role="treeitem" id="monitor-item">Monitor</div>
+      <div role="treeitem" id="integrations-item" style="display: none">Integrations and APIs</div>
+      <div>Keystore 5 Entries</div>
+      <div id="keystore--selRuntimeLocation-arrow" role="combobox">
+        <div class="list" hidden><div>All</div></div>
+      </div>
+      <button id="edit-btn">Edit</button>
+      <div role="combobox" aria-label="Runtimes">
+        <div class="list" hidden><div>Edge Integration Cell - pr-176-eic</div></div>
+      </div>
+      <button id="deploy-btn">Deploy</button>
+      <div id="news-backdrop" class="backdrop" style="display: none">
+        <div role="dialog" class="sapMDialog">
+          <h2>News and Announcements</h2>
+          <p>What's New?</p>
+          <button id="close-news">Close</button>
+        </div>
+      </div>
+      <output id="deployed-runtimes"></output>
+      <script>
+        document.getElementById('monitor-item').onclick = () => {
+          document.getElementById('integrations-item').style.display = 'block';
+          setTimeout(() => {
+            document.getElementById('news-backdrop').style.display = 'block';
+          }, 50);
+        };
+        document.getElementById('close-news').onclick = () => {
+          document.getElementById('news-backdrop').style.display = 'none';
+        };
+        document.getElementById('keystore--selRuntimeLocation-arrow').onclick = () => {
+          const list = document.querySelector('#keystore--selRuntimeLocation-arrow .list');
+          list.hidden = !list.hidden;
+        };
+        document.querySelectorAll('#keystore--selRuntimeLocation-arrow .list div').forEach(div => {
+          div.onclick = () => {
+            document.querySelector('#keystore--selRuntimeLocation-arrow .list').hidden = true;
+          };
+        });
+        const runtimesCombobox = document.querySelector('[aria-label="Runtimes"]');
+        runtimesCombobox.onclick = () => {
+          const list = runtimesCombobox.querySelector('.list');
+          list.hidden = !list.hidden;
+        };
+        document.querySelectorAll('[aria-label="Runtimes"] .list div').forEach(div => {
+          div.onclick = () => {
+            document.getElementById('deployed-runtimes').textContent = div.textContent;
+            document.querySelector('[aria-label="Runtimes"] .list').hidden = true;
+          };
+        });
+        document.getElementById('deploy-btn').onclick = () => {
+          document.getElementById('deployed-runtimes').textContent += '|deployed';
+        };
+      </script>
+    `);
+
+    await isPages.deployKeystore(page, { runtimes: ['pr-176-eic'] });
+    const deployed = await page.locator('#deployed-runtimes').innerText();
+    assert.equal(deployed, 'Edge Integration Cell - pr-176-eic|deployed');
+  } finally { await page.close(); }
+});
