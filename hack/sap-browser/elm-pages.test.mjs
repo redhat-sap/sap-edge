@@ -111,6 +111,33 @@ test('state_added_when_initialize_tab_visible_alongside_hidden_deployments', asy
   } finally { await page.close(); }
 });
 
+test('state_added_when_initialize_is_button_and_sidebar_has_deployments_tab', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  try {
+    await page.setContent(`
+      <nav><div role="tab">Deployments</div></nav>
+      <div role="grid" aria-label="All Edge Nodes">
+        <div id="node-row">hcp-x</div>
+      </div>
+      <div id="detail"></div>
+      <script>
+        document.getElementById('node-row').onclick = () => {
+          setTimeout(() => {
+            document.getElementById('detail').innerHTML = \`
+              <button>Initialize Edge Node</button>
+              <button>Configuration</button>
+              <button>Download Kubernetes Resources</button>
+            \`;
+          }, 200);
+        };
+      </script>
+    `);
+    const state = await elmPages.edgeNodeState(page, 'hcp-x');
+    assert.equal(state, 'added');
+  } finally { await page.close(); }
+});
+
 test('state_returns_unknown_status_text', async () => {
   const page = await browser.newPage();
   page.setDefaultTimeout(3000);

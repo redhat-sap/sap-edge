@@ -27,14 +27,25 @@ export const elmPages = {
       }
       // Node exists in list - open it to check its actual state
       await this.openEdgeNode(page, clusterName);
+      if (!page.url().startsWith('about:')) {
+        await page.waitForURL(NODE_PAGE_URL, { timeout: 30000 }).catch(() => {});
+      }
       // Fall through to check the node page
     }
 
-    // We're on a node page - wait for tabs or status to render
-    const initTab = page.getByRole('tab', { name: 'Initialize Edge Node', exact: true });
+    // We're on a node page - wait specifically for node detail content before inspecting state
+    const initMarker = page.getByText('Initialize Edge Node', { exact: true })
+      .or(page.getByRole('button', { name: 'Download Kubernetes Resources', exact: true }));
+    const deployBtn = page.getByRole('button', { name: 'Deploy Solution', exact: true });
     const deploymentsTab = page.getByRole('tab', { name: 'Deployments', exact: true });
+    const configMarker = page.getByText('Configuration', { exact: true });
     const statusLocator = page.locator('div').filter({ hasText: /^Status: / });
-    await initTab.or(deploymentsTab).or(statusLocator.first()).waitFor({ state: 'visible', timeout: 10000 }).catch(() => {});
+    await initMarker.first()
+      .or(deployBtn)
+      .or(configMarker.first())
+      .or(statusLocator.first())
+      .waitFor({ state: 'visible', timeout: 15000 })
+      .catch(() => {});
 
     // Check status text first (e.g. "Status: Not Initialized" -> 'added', "Status: Initializing" -> 'Initializing')
     const statusElements = await statusLocator.all();
@@ -47,13 +58,13 @@ export const elmPages = {
       return status;
     }
 
-    // If the Initialize Edge Node tab is visible, the node is not initialized yet
-    // (even if SAPUI5 keeps a hidden or background Deployments tab in the DOM).
-    if (await initTab.isVisible()) {
+    // If "Initialize Edge Node" or "Download Kubernetes Resources" is visible (regardless
+    // of ARIA role), the node is not initialized yet even if a sidebar "Deployments" tab exists.
+    if (await initMarker.first().isVisible()) {
       return 'added';
     }
 
-    if (await deploymentsTab.isVisible()) {
+    if (await deployBtn.isVisible() || await deploymentsTab.isVisible()) {
       return 'initialized';
     }
 
@@ -174,7 +185,7 @@ export const elmPages = {
 
   async deployEic(page, { clusterName, cell }) {
     const deployBtn = page.getByRole('button', { name: 'Deploy Solution', exact: true });
-    const initTab = page.getByRole('tab', { name: 'Initialize Edge Node', exact: true });
+    const initTab = page.getByText('Initialize Edge Node', { exact: true }).first();
     const deadline = Date.now() + 180000;
     while (!await deployBtn.isVisible()) {
       if (await initTab.isVisible() && Date.now() < deadline) {
