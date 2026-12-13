@@ -19,12 +19,15 @@ export function runtimeLocationId(deployment) {
   return deployment.replace(/-/g, '');
 }
 
-async function dismissShellDialogs(page) {
-  const modal = page.locator('ui5-dialog, .sapMDialog, [role="dialog"], dialog')
-    .filter({ hasText: /News and Announcements|What's New/i })
+const NEWS_DIALOG_TEXT = /News and Announcements|What's New/i;
+const NEWS_DIALOG_SELECTOR = 'ui5-dialog, .sapMDialog, [role="dialog"], dialog';
+
+async function dismissShellDialogsInScope(page, scope) {
+  const modal = scope.locator(NEWS_DIALOG_SELECTOR)
+    .filter({ hasText: NEWS_DIALOG_TEXT })
     .filter({ visible: true })
     .first();
-  const newsHeading = page.getByText(/News and Announcements|What's New/i)
+  const newsHeading = scope.getByText(NEWS_DIALOG_TEXT)
     .filter({ visible: true })
     .first();
 
@@ -35,9 +38,9 @@ async function dismissShellDialogs(page) {
   const closeCandidates = [
     modal.locator('[id$="-closeBtn"], [id$="-closeBtn-inner"]').filter({ visible: true }).first(),
     modal.getByRole('button', { name: 'Close', exact: true }).filter({ visible: true }).first(),
-    page.locator('[id$="-closeBtn"], [id$="-closeBtn-inner"]').filter({ visible: true }).first(),
+    scope.locator('[id$="-closeBtn"], [id$="-closeBtn-inner"]').filter({ visible: true }).first(),
     // Filter by exact text so icon-only close buttons (e.g. Notifications popover "×") are skipped.
-    page.getByRole('button', { name: 'Close', exact: true }).filter({ hasText: /^Close$/ }).filter({ visible: true }).first(),
+    scope.getByRole('button', { name: 'Close', exact: true }).filter({ hasText: /^Close$/ }).filter({ visible: true }).first(),
   ];
 
   const isClosed = async () => !(await modal.isVisible().catch(() => false))
@@ -56,6 +59,26 @@ async function dismissShellDialogs(page) {
   await page.keyboard.press('Escape').catch(() => {});
   await modal.or(newsHeading).first().waitFor({ state: 'hidden', timeout: 3000 }).catch(() => {});
   return await isClosed();
+}
+
+async function dismissShellDialogs(page) {
+  const scopes = [page];
+  if (typeof page.frames === 'function') {
+    const main = typeof page.mainFrame === 'function' ? page.mainFrame() : null;
+    for (const frame of page.frames()) {
+      if (frame !== main) {
+        scopes.push(frame);
+      }
+    }
+  }
+
+  let closedAny = false;
+  for (const scope of scopes) {
+    if (await dismissShellDialogsInScope(page, scope)) {
+      closedAny = true;
+    }
+  }
+  return closedAny;
 }
 
 async function clickDismissingDialogs(page, locator) {
@@ -77,30 +100,47 @@ async function clickNavTreeItem(page, name) {
 }
 
 async function revealRuntimeLocationSelect(page) {
-  const runtimeLocationSelect = page.locator('[id$="--selRuntimeLocation-arrow"]').filter({ visible: true }).first();
-  await runtimeLocationSelect.waitFor({ state: 'visible', timeout: 3000 }).catch(() => {});
-  if (await runtimeLocationSelect.isVisible().catch(() => false)) {
-    return runtimeLocationSelect;
+  const rootSelect = page.locator('[id$="--selRuntimeLocation"]').filter({ visible: true }).first();
+  const arrowSelect = page.locator('[id$="--selRuntimeLocation-arrow"]').filter({ visible: true }).first();
+  const initialWaitMs = page.url().startsWith('about:') ? 500 : 3000;
+
+  await dismissShellDialogs(page);
+  await rootSelect.or(arrowSelect).first().waitFor({ state: 'visible', timeout: initialWaitMs }).catch(() => {});
+  if (await rootSelect.isVisible().catch(() => false)) {
+    return rootSelect;
+  }
+  if (await arrowSelect.isVisible().catch(() => false)) {
+    return arrowSelect;
   }
 
-  // In narrow VNC viewports, SAP UI5 collapses the "Runtime:" select into an overflow "..." button.
-  const runtimeLabelOverflow = page.getByText('Runtime:', { exact: true })
-    .locator('xpath=following::button[1]')
-    .first();
-  if (await runtimeLabelOverflow.isVisible().catch(() => false)) {
-    await runtimeLabelOverflow.click();
-  } else {
-    const toolbarOverflow = page.locator('[id$="-overflowButton"]').filter({ visible: true }).first();
-    if (await toolbarOverflow.isVisible().catch(() => false)) {
-      await toolbarOverflow.click();
-    }
+  // Only if the toolbar genuinely collapsed the select into an OverflowToolbar popover.
+  const toolbarOverflow = page.locator('[id$="-overflowButton"]').filter({ visible: true }).first();
+  if (await toolbarOverflow.isVisible().catch(() => false)) {
+    await clickDismissingDialogs(page, toolbarOverflow);
   }
 
-  await runtimeLocationSelect.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
-  if (await runtimeLocationSelect.isVisible().catch(() => false)) {
-    return runtimeLocationSelect;
+  await rootSelect.or(arrowSelect).first().waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
+  if (await rootSelect.isVisible().catch(() => false)) {
+    return rootSelect;
+  }
+  if (await arrowSelect.isVisible().catch(() => false)) {
+    return arrowSelect;
   }
   return await resolveComboTrigger(page, '[id$="--selRuntimeLocation-arrow"]', /^Runtime:?$/i);
+}
+
+async function selectRuntimeLocationAll(page) {
+  const trigger = await revealRuntimeLocationSelect(page);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await dismissShellDialogs(page);
+    try {
+      await selectDropdownOption(page, trigger, 'All');
+      return;
+    } catch (error) {
+      await dismissShellDialogs(page);
+      if (attempt === 2) throw error;
+    }
+  }
 }
 
 async function clickOptionCheckbox(opt) {
@@ -221,70 +261,78 @@ async function confirmKeystoreRemovalIfPrompted(page, { expected }) {
 
 export const isPages = {
   async deployKeystore(page, { runtimes }) {
-    await dismissShellDialogs(page);
-
-    // Navigate to Monitor -> Integrations and APIs
-    const integrationsItem = page.getByRole('treeitem', { name: 'Integrations and APIs', exact: true }).first();
-    if (!(await integrationsItem.isVisible().catch(() => false))) {
-      await clickNavTreeItem(page, 'Monitor');
+    const newsModal = page.locator(NEWS_DIALOG_SELECTOR)
+      .filter({ hasText: NEWS_DIALOG_TEXT })
+      .filter({ visible: true })
+      .first();
+    const hasLocatorHandler = typeof page.addLocatorHandler === 'function';
+    if (hasLocatorHandler) {
+      await page.addLocatorHandler(newsModal, async () => {
+        await dismissShellDialogs(page);
+      });
     }
 
-    await clickNavTreeItem(page, 'Integrations and APIs');
-
-    // SAP Integration Suite may open Overview (Keystore tile) or restore Manage Keystore directly.
-    const keystoreTile = page.locator('div').filter({ hasText: /^Keystore\s*\d+\s*Entries$/ }).last();
-    const manageKeystoreHeading = page.getByText('Manage Keystore', { exact: true }).first();
-    const maxWaitAttempts = page.url().startsWith('about:') ? 3 : 6;
-    for (let attempt = 0; attempt < maxWaitAttempts; attempt++) {
+    try {
       await dismissShellDialogs(page);
-      if (await keystoreTile.isVisible().catch(() => false)
-        || await manageKeystoreHeading.isVisible().catch(() => false)
-        || page.url().includes('/shell/monitoring/Keystore')) {
-        break;
+
+      // Navigate to Monitor -> Integrations and APIs
+      const integrationsItem = page.getByRole('treeitem', { name: 'Integrations and APIs', exact: true }).first();
+      if (!(await integrationsItem.isVisible().catch(() => false))) {
+        await clickNavTreeItem(page, 'Monitor');
       }
-      await keystoreTile.or(manageKeystoreHeading).first().waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
-    }
 
-    if (!(await manageKeystoreHeading.isVisible().catch(() => false)) && !page.url().includes('/shell/monitoring/Keystore')) {
-      await clickDismissingDialogs(page, keystoreTile);
-    }
+      await clickNavTreeItem(page, 'Integrations and APIs');
 
-    await dismissShellDialogs(page);
-
-    // Select "All" from runtime location unless already set to "All" with Edit visible
-    const editBtn = page.getByRole('button', { name: 'Edit', exact: true }).first();
-    await manageKeystoreHeading.or(editBtn).first().waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
-    const currentRuntimeText = (await page.locator('[id$="--selRuntimeLocation-labelText"]').first().innerText().catch(() => '')).trim();
-    if (!(currentRuntimeText === 'All' && await editBtn.isVisible().catch(() => false))) {
-      const runtimeLocationSelect = await revealRuntimeLocationSelect(page);
-      try {
-        await selectDropdownOption(page, runtimeLocationSelect, 'All');
-      } catch (err) {
-        if (await dismissShellDialogs(page)) {
-          await selectDropdownOption(page, runtimeLocationSelect, 'All');
-        } else {
-          throw err;
+      // SAP Integration Suite may open Overview (Keystore tile) or restore Manage Keystore directly.
+      const keystoreTile = page.locator('div').filter({ hasText: /^Keystore\s*\d+\s*Entries$/ }).last();
+      const manageKeystoreHeading = page.getByText('Manage Keystore', { exact: true }).first();
+      const maxWaitAttempts = page.url().startsWith('about:') ? 3 : 6;
+      for (let attempt = 0; attempt < maxWaitAttempts; attempt++) {
+        await dismissShellDialogs(page);
+        if (await keystoreTile.isVisible().catch(() => false)
+          || await manageKeystoreHeading.isVisible().catch(() => false)
+          || page.url().includes('/shell/monitoring/Keystore')) {
+          break;
         }
+        await keystoreTile.or(manageKeystoreHeading).first().waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
       }
-    }
 
-    // Click Edit button
-    await clickDismissingDialogs(page, editBtn);
+      if (!(await manageKeystoreHeading.isVisible().catch(() => false)) && !page.url().includes('/shell/monitoring/Keystore')) {
+        await clickDismissingDialogs(page, keystoreTile);
+      }
 
-    // Deselect deleted red runtimes and select all target runtimes from Runtimes combobox
-    const { deselectedCount } = await configureKeystoreRuntimes(page, runtimes);
+      await dismissShellDialogs(page);
 
-    // Click Deploy
-    await page.getByRole('button', { name: 'Deploy', exact: true }).click();
+      // Select "All" from runtime location unless already set to "All" with Edit visible
+      const editBtn = page.getByRole('button', { name: 'Edit', exact: true }).first();
+      await manageKeystoreHeading.or(editBtn).first().waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
+      const currentRuntimeText = (await page.locator('[id$="--selRuntimeLocation-labelText"]').first().innerText().catch(() => '')).trim();
+      if (!(currentRuntimeText === 'All' && await editBtn.isVisible().catch(() => false))) {
+        await selectRuntimeLocationAll(page);
+      }
 
-    // Confirm removal when deselected runtimes trigger the Confirmation dialog
-    await confirmKeystoreRemovalIfPrompted(page, { expected: deselectedCount > 0 });
+      // Click Edit button
+      await clickDismissingDialogs(page, editBtn);
 
-    // Handle notifications dialog if it appears - wait briefly for it
-    await page.waitForTimeout(100);
-    const declineButton = page.getByRole('button', { name: 'Decline', exact: true });
-    if (await declineButton.count() > 0) {
-      await declineButton.click();
+      // Deselect deleted red runtimes and select all target runtimes from Runtimes combobox
+      const { deselectedCount } = await configureKeystoreRuntimes(page, runtimes);
+
+      // Click Deploy
+      await page.getByRole('button', { name: 'Deploy', exact: true }).click();
+
+      // Confirm removal when deselected runtimes trigger the Confirmation dialog
+      await confirmKeystoreRemovalIfPrompted(page, { expected: deselectedCount > 0 });
+
+      // Handle notifications dialog if it appears - wait briefly for it
+      await page.waitForTimeout(100);
+      const declineButton = page.getByRole('button', { name: 'Decline', exact: true });
+      if (await declineButton.count() > 0) {
+        await declineButton.click();
+      }
+    } finally {
+      if (hasLocatorHandler && typeof page.removeLocatorHandler === 'function') {
+        await page.removeLocatorHandler(newsModal).catch(() => {});
+      }
     }
   },
 
