@@ -111,7 +111,8 @@ spec:
       description: Optional session limit in minutes (1-20160; empty = no extra bound, runs until teardown ends or the run stops)
     - name: loginMinutes
       type: string
-      default: '30'
+      default: ''
+      description: Optional login limit in minutes (empty = no extra bound, waits until login finishes or the run stops)
     - name: keepAliveMinutes
       type: string
       default: '10'

@@ -38,7 +38,7 @@ expected = {
     "sapElmUrl": "",
     "sapBrowserHA": "false",
     "sapBrowserSessionMinutes": "",
-    "sapBrowserLoginMinutes": "30",
+    "sapBrowserLoginMinutes": "",
     "sapBrowserKeepAliveMinutes": "10",
     "oauthProxyImage": "registry.redhat.io/openshift4/ose-oauth-proxy-rhel9:v4.20",
     "sapEicSolution": "Edge Integration Cell (dev)",

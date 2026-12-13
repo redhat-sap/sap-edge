@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { SetupError } from './inputs.mjs';
 import { ARTIFACTS } from './is-pages.mjs';
 import { uploadBundle } from './s3.mjs';
@@ -120,6 +120,30 @@ export async function runIntegrationFlow({ page, steps, isSteps, cells, waitForL
   }
 }
 
+async function ensureElmBundleForInitializedNode(s3, { s3Prefix, dir, clusterName, log }) {
+  const existingElm = await s3.list(`${s3Prefix}elm/`);
+  if (existingElm.some((entry) => /\/restricted-resources-[^/]+\.zip$/i.test(entry.key))) {
+    log?.(`ELM bundle already present in ${s3Prefix}elm/; skipping download.`);
+    return;
+  }
+
+  const archivedEntries = (await s3.list(`${s3Prefix}archive/`))
+    .filter((entry) => /\/restricted-resources-Edge_Lifecycle_Management[^/]*\.zip$/i.test(entry.key))
+    .sort((a, b) => ((Date.parse(b.lastModified) || 0) - (Date.parse(a.lastModified) || 0)) || b.key.localeCompare(a.key));
+
+  if (archivedEntries.length === 0) {
+    throw new SetupError(`Edge Node ${clusterName} is already initialized and no ELM bundle was found in ${s3Prefix}elm/ or ${s3Prefix}archive/; upload the ELM zip to ${s3Prefix}elm/ by hand.`);
+  }
+
+  const archived = archivedEntries[0];
+  const filename = basename(archived.key);
+  const localFile = join(dir, filename);
+  await rm(localFile, { force: true });
+  await s3.get(archived.key, localFile);
+  await uploadBundle(s3, { file: localFile, s3Prefix, component: 'elm' });
+  log?.(`Reused archived ELM bundle ${filename} for initialized Edge Node ${clusterName}.`);
+}
+
 export async function runDeployFlow(ctx) {
   const { page, steps, isSteps, inputs, clusterEdgeNodeId, leftoverPolicy, loadCells, s3, s3Prefix, dir, waitForTask, meshTask, loadKubeconfig, fetchElm, elmInit, password, recordNode, readNodeRecord, onResolvedUpgradeVersion, waitForLogin, log, pollMs, timeoutMs } = ctx;
   const { clusterName } = inputs;
@@ -208,9 +232,13 @@ export async function runDeployFlow(ctx) {
     await recordNode({ name: clusterName, elmId });
   }
 
-  // Step 6: Download ELM zip and upload to S3
-  const elmZipPath = await withLogin(page, steps, () => steps.downloadElmZip(page, { clusterName, dir }), { waitForLogin, reopen: reopenNode });
-  await uploadBundle(s3, { file: elmZipPath, s3Prefix, component: 'elm' });
+  // Step 6: Download ELM zip and upload to S3 (or reuse archived bundle when node is already initialized)
+  if ((state === 'initialized' || state === 'eic-deployed') && typeof s3?.list === 'function' && typeof s3?.get === 'function') {
+    await ensureElmBundleForInitializedNode(s3, { s3Prefix, dir, clusterName, log });
+  } else {
+    const elmZipPath = await withLogin(page, steps, () => steps.downloadElmZip(page, { clusterName, dir }), { waitForLogin, reopen: reopenNode });
+    await uploadBundle(s3, { file: elmZipPath, s3Prefix, component: 'elm' });
+  }
 
   // Step 7: Wait for pipeline task
   await waitForTask('generate-sa-based-kubeconfig');

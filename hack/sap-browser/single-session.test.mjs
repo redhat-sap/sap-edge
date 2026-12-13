@@ -529,3 +529,33 @@ test('auto_install_version_falls_back_to_spec_when_deploy_did_not_resolve', asyn
   assert.equal(upgradeVersionReceived, '8.49');
   assert.equal(await readFile(join(directory, 'upgrade-outcome'), 'utf8'), 'upgraded');
 }));
+
+test('unbounded_initial_login_stops_when_pipelinerun_stops', async () => folderTest(async (directory) => {
+  const cluster = createFakeCluster();
+  let waitAttempts = 0;
+  const h = harness({
+    cluster,
+    pages: [
+      {
+        getByRole() {
+          return {
+            async waitFor() {
+              waitAttempts++;
+              if (waitAttempts >= 2) {
+                cluster.resources.get('pipelinerun/hcp-run-1').status.conditions = [
+                  { type: 'Succeeded', status: 'Unknown', reason: 'PipelineRunStopping' },
+                ];
+              }
+              throw new Error('Not logged in yet');
+            },
+          };
+        },
+      },
+    ],
+    deps: { loginPollMs: 5 },
+  });
+  const outcome = await main(environment(directory, { SAP_BROWSER_LOGIN_MINUTES: '' }), h.deps);
+  assert.equal(outcome, 'failed');
+  assert.ok(waitAttempts >= 2);
+  assert.ok(h.logs.some((line) => line.includes('PipelineRun is stopping while waiting for SAP login.')));
+}));

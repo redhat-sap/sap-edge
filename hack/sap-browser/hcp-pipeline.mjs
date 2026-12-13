@@ -55,6 +55,7 @@ export function hcpPipelineOptions(env) {
     limitMinutes: HCP_MAX_SESSION_MINUTES,
     defaultMinutes: null,
     optional: true,
+    loginOptional: true,
   });
   const keepAliveMinutes = Number(env.SAP_BROWSER_KEEP_ALIVE_MINUTES || 10);
   if (!Number.isFinite(keepAliveMinutes) || keepAliveMinutes < 1 || keepAliveMinutes > 1440) {
