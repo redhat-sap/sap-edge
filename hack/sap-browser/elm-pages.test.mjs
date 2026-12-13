@@ -2001,3 +2001,161 @@ test('upgrade_auto_minor_selects_highest_and_returns_resolved_version', async ()
     assert.ok(logs.some((m) => m.includes('8.49.19')));
   } finally { await page.close(); }
 });
+
+test('deploy_ui5_combobox_and_inline_step1_properties', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  const dir = await mkdtemp(join(tmpdir(), 'deploy-ui5-inline-test-'));
+  const postgresCA = join(dir, 'postgres-ca.crt');
+  const redisCA = join(dir, 'redis-ca.pem');
+  await writeFile(postgresCA, 'fake-ca\n');
+  await writeFile(redisCA, 'fake-ca\n');
+  try {
+    await page.setContent(`
+      <style>
+        .sapMInputBaseIcon, .sapMSltArrow { display: inline-block; min-width: 24px; min-height: 20px; padding: 4px; }
+        .sapMListUl { list-style: none; padding: 4px; margin: 0; }
+        .sapMListUl li { min-height: 20px; padding: 4px; }
+      </style>
+      <button id="deploy-solution">Deploy Solution</button>
+      <section id="step1-section" style="display: none">
+        <div role="combobox" aria-label="Solution" class="sapMSlt">
+          <span class="selected">Edge Integration Cell (dev)</span>
+          <span id="view--solutionsList-arrow" class="sapMSltArrow"></span>
+        </div>
+        <label>Deployment Name<input id="deployment-name" value="Edge Integration Cell"></label>
+        <div class="sapMInputBase">
+          <input id="view--ver-inner" role="combobox" aria-label="Version" value="8.50.1">
+          <span id="view--ver-arrow" class="sapMInputBaseIcon"></span>
+        </div>
+        <div id="namespaces-section">
+          <label>Edge Integration Cell (main namespace)<input id="main-ns"></label>
+          <label>Edge Security Artifact Secrets<input id="secrets-ns"></label>
+          <label>Edge Local Authorization<input id="ela-ns"></label>
+        </div>
+        <div id="solution-properties-section">
+          <label><input type="checkbox" id="shared-fs">Enable Shared File System</label>
+          <label id="storage-class-wrap" style="display: none">Shared File System Storage<input id="storage-class"></label>
+          <label>Default Virtual Host<input id="vhost"></label>
+          <label>Default Virtual Host Key Alias<input id="key-alias"></label>
+        </div>
+        <button id="step1-next">Next Step</button>
+      </section>
+      <section id="dependencies-step" style="display: none">
+        <button id="step2-next">Next Step</button>
+      </section>
+      <section id="services-step" style="display: none">
+        <label>Deployment Name<input id="services-deployment"></label>
+        <label>Edge Integration Cell<input id="services-ns"></label>
+        <label>PostgreSQL Hostname<input id="pg-host"></label>
+        <label>PostgreSQL Port<input id="pg-port"></label>
+        <label>PostgreSQL DB Name<input id="pg-db"></label>
+        <label>PostgreSQL Username<input id="pg-user"></label>
+        <label>PostgreSQL Password<input id="pg-pass" type="password"></label>
+        <input type="file" id="pg-ca" role="button" title="Activate to Select a File" aria-label="Browse or drop a file">
+        <label>Valkey Addresses<input id="valkey-addr"></label>
+        <label>Valkey Password<input id="valkey-pass" type="password"></label>
+        <input type="file" id="valkey-ca" role="button" title="Activate to Select a File" aria-label="Browse or drop a file">
+        <label>Valkey Server Name<input id="valkey-server"></label>
+        <button id="step3-next">Next Step</button>
+      </section>
+      <section id="gateways-step" style="display: none">
+        <label>Deployment Name<input id="gateways-deployment"></label>
+        <label>IstioGateways (main namespace)<input id="gateways-ns"></label>
+        <button id="step4-next">Next Step</button>
+      </section>
+      <section id="review-step" style="display: none">
+        <button id="deploy" title="Default Action">Deploy</button>
+      </section>
+      <div id="sap-ui-static">
+        <div id="solutions-popover" class="sapMPopover" hidden>
+          <ul role="listbox" class="sapMSelectList">
+            <li role="option">Edge Integration Cell (dev)</li>
+          </ul>
+        </div>
+        <div id="versions-popover" class="sapMPopover" hidden>
+          <ul role="listbox" class="sapMListUl">
+            <li role="option">8.50.1</li>
+            <li role="option">8.49.19</li>
+            <li role="option">8.49.18</li>
+          </ul>
+        </div>
+      </div>
+      <output id="deployed">false</output>
+      <output id="version-clicked">none</output>
+      <script>
+        const sections = ['step1-section', 'dependencies-step', 'services-step', 'gateways-step', 'review-step'];
+        function showOnly(id) {
+          sections.forEach(s => document.getElementById(s).style.display = 'none');
+          document.getElementById(id).style.display = 'block';
+        }
+        document.getElementById('deploy-solution').onclick = () => showOnly('step1-section');
+        document.getElementById('view--solutionsList-arrow').onclick = () => {
+          document.getElementById('versions-popover').hidden = true;
+          const pop = document.getElementById('solutions-popover');
+          pop.hidden = !pop.hidden;
+        };
+        document.querySelectorAll('#solutions-popover li').forEach(li => {
+          li.onclick = () => { document.getElementById('solutions-popover').hidden = true; };
+        });
+        document.getElementById('view--ver-inner').onclick = (e) => {
+          // Simulates sap.m.ComboBox: clicking input selects text and does NOT open popover.
+          e.target.select();
+        };
+        document.getElementById('view--ver-arrow').onclick = () => {
+          document.getElementById('solutions-popover').hidden = true;
+          const pop = document.getElementById('versions-popover');
+          pop.hidden = !pop.hidden;
+        };
+        document.querySelectorAll('#versions-popover li').forEach(li => {
+          li.onclick = () => {
+            document.getElementById('version-clicked').textContent = li.textContent;
+            document.getElementById('view--ver-inner').value = li.textContent;
+            document.getElementById('versions-popover').hidden = true;
+          };
+        });
+        document.getElementById('shared-fs').onchange = (e) => {
+          document.getElementById('storage-class-wrap').style.display = e.target.checked ? 'inline-block' : 'none';
+        };
+        document.getElementById('step1-next').onclick = () => showOnly('dependencies-step');
+        document.getElementById('step2-next').onclick = () => showOnly('services-step');
+        document.getElementById('step3-next').onclick = () => showOnly('gateways-step');
+        document.getElementById('step4-next').onclick = () => showOnly('review-step');
+        document.getElementById('deploy').onclick = () => document.getElementById('deployed').textContent = 'true';
+      </script>
+    `);
+
+    const cell = {
+      deployment: 'pr-176-eic',
+      eic: {
+        solution: 'Edge Integration Cell (dev)',
+        version: '8.49',
+        namespaces: { main: 'edge-icell', secrets: 'edge-icell-secrets', ela: 'edge-icell-ela', services: 'edge-icell-services', gateways: 'istio-gateways' },
+        virtualHost: 'eic.apps.x',
+        keyAlias: 'slv-ic',
+        sharedFsStorageClass: 'nfs-rwx',
+        servicesDeployment: 'pr-176-eic-services',
+        gatewaysDeployment: 'pr-176-eic-gateways',
+      },
+      services: {
+        postgres: { host: 'h', port: '5432', database: 'd', username: 'u', password: 'pw' },
+        datastore: { type: 'valkey-cluster', address: 'a', mode: 'cluster', password: 'pw', serverName: 's', username: '' },
+      },
+      files: { postgresCA, redisCA },
+    };
+
+    const resolved = await elmPages.deployEic(page, { clusterName: 'hcp-x', cell });
+    assert.deepEqual(resolved, { installVersion: '8.49.18', upgradeVersion: '8.49.19' });
+    assert.equal(await page.locator('#version-clicked').innerText(), '8.49.18');
+    assert.equal(await page.locator('#deployment-name').inputValue(), 'pr-176-eic');
+    assert.equal(await page.locator('#main-ns').inputValue(), 'edge-icell');
+    assert.equal(await page.locator('#vhost').inputValue(), 'eic.apps.x');
+    assert.equal(await page.locator('#key-alias').inputValue(), 'slv-ic');
+    assert.equal(await page.locator('#shared-fs').isChecked(), true);
+    assert.equal(await page.locator('#storage-class').inputValue(), 'nfs-rwx');
+    assert.equal(await page.locator('#deployed').innerText(), 'true');
+  } finally {
+    await page.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
