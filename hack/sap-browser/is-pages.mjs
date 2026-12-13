@@ -20,39 +20,42 @@ export function runtimeLocationId(deployment) {
 }
 
 async function dismissShellDialogs(page) {
-  const newsHeading = page.getByText(/News and Announcements|What's New/i).first();
-  if (!(await newsHeading.isVisible().catch(() => false))) {
+  const modal = page.locator('ui5-dialog, .sapMDialog, [role="dialog"], dialog')
+    .filter({ hasText: /News and Announcements|What's New/i })
+    .filter({ visible: true })
+    .first();
+  const newsHeading = page.getByText(/News and Announcements|What's New/i)
+    .filter({ visible: true })
+    .first();
+
+  if (!(await modal.isVisible().catch(() => false)) && !(await newsHeading.isVisible().catch(() => false))) {
     return false;
   }
 
-  const modal = page.locator('ui5-dialog, .sapMDialog, [role="dialog"], dialog')
-    .filter({ hasText: /News and Announcements|What's New/i })
-    .first();
-  const modalCloseBtn = modal.getByRole('button', { name: 'Close', exact: true }).first();
-  if (await modalCloseBtn.isVisible().catch(() => false)) {
-    await modalCloseBtn.click();
-    await newsHeading.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
-    if (!(await newsHeading.isVisible().catch(() => false))) {
-      return true;
-    }
-  }
+  const closeCandidates = [
+    modal.locator('[id$="-closeBtn"], [id$="-closeBtn-inner"]').filter({ visible: true }).first(),
+    modal.getByRole('button', { name: 'Close', exact: true }).filter({ visible: true }).first(),
+    page.locator('[id$="-closeBtn"], [id$="-closeBtn-inner"]').filter({ visible: true }).first(),
+    // Filter by exact text so icon-only close buttons (e.g. Notifications popover "×") are skipped.
+    page.getByRole('button', { name: 'Close', exact: true }).filter({ hasText: /^Close$/ }).filter({ visible: true }).first(),
+  ];
 
-  // Fallback for shadow-DOM dialogs where slotted Close buttons sit outside inner role=dialog.
-  // Filter by exact text so icon-only close buttons (e.g. Notifications popover "×") are skipped.
-  const textCloseBtn = page.getByRole('button', { name: 'Close', exact: true })
-    .filter({ hasText: /^Close$/ })
-    .first();
-  if (await textCloseBtn.isVisible().catch(() => false)) {
-    await textCloseBtn.click();
-    await newsHeading.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
-    if (!(await newsHeading.isVisible().catch(() => false))) {
-      return true;
+  const isClosed = async () => !(await modal.isVisible().catch(() => false))
+    && !(await newsHeading.isVisible().catch(() => false));
+
+  for (const closeBtn of closeCandidates) {
+    if (await closeBtn.isVisible().catch(() => false)) {
+      await closeBtn.click().catch(() => {});
+      await modal.or(newsHeading).first().waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
+      if (await isClosed()) {
+        return true;
+      }
     }
   }
 
   await page.keyboard.press('Escape').catch(() => {});
-  await newsHeading.waitFor({ state: 'hidden', timeout: 3000 }).catch(() => {});
-  return !(await newsHeading.isVisible().catch(() => false));
+  await modal.or(newsHeading).first().waitFor({ state: 'hidden', timeout: 3000 }).catch(() => {});
+  return await isClosed();
 }
 
 async function clickDismissingDialogs(page, locator) {
@@ -228,15 +231,45 @@ export const isPages = {
 
     await clickNavTreeItem(page, 'Integrations and APIs');
 
-    // Click the Keystore tile
-    await clickDismissingDialogs(page, page.locator('div').filter({ hasText: /^Keystore\s*\d+\s*Entries$/ }).last());
+    // SAP Integration Suite may open Overview (Keystore tile) or restore Manage Keystore directly.
+    const keystoreTile = page.locator('div').filter({ hasText: /^Keystore\s*\d+\s*Entries$/ }).last();
+    const manageKeystoreHeading = page.getByText('Manage Keystore', { exact: true }).first();
+    const maxWaitAttempts = page.url().startsWith('about:') ? 3 : 6;
+    for (let attempt = 0; attempt < maxWaitAttempts; attempt++) {
+      await dismissShellDialogs(page);
+      if (await keystoreTile.isVisible().catch(() => false)
+        || await manageKeystoreHeading.isVisible().catch(() => false)
+        || page.url().includes('/shell/monitoring/Keystore')) {
+        break;
+      }
+      await keystoreTile.or(manageKeystoreHeading).first().waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
+    }
 
-    // Select "All" from runtime location
-    const runtimeLocationSelect = await revealRuntimeLocationSelect(page);
-    await selectDropdownOption(page, runtimeLocationSelect, 'All');
+    if (!(await manageKeystoreHeading.isVisible().catch(() => false)) && !page.url().includes('/shell/monitoring/Keystore')) {
+      await clickDismissingDialogs(page, keystoreTile);
+    }
+
+    await dismissShellDialogs(page);
+
+    // Select "All" from runtime location unless already set to "All" with Edit visible
+    const editBtn = page.getByRole('button', { name: 'Edit', exact: true }).first();
+    await manageKeystoreHeading.or(editBtn).first().waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
+    const currentRuntimeText = (await page.locator('[id$="--selRuntimeLocation-labelText"]').first().innerText().catch(() => '')).trim();
+    if (!(currentRuntimeText === 'All' && await editBtn.isVisible().catch(() => false))) {
+      const runtimeLocationSelect = await revealRuntimeLocationSelect(page);
+      try {
+        await selectDropdownOption(page, runtimeLocationSelect, 'All');
+      } catch (err) {
+        if (await dismissShellDialogs(page)) {
+          await selectDropdownOption(page, runtimeLocationSelect, 'All');
+        } else {
+          throw err;
+        }
+      }
+    }
 
     // Click Edit button
-    await page.getByRole('button', { name: 'Edit', exact: true }).click();
+    await clickDismissingDialogs(page, editBtn);
 
     // Deselect deleted red runtimes and select all target runtimes from Runtimes combobox
     const { deselectedCount } = await configureKeystoreRuntimes(page, runtimes);

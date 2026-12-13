@@ -616,3 +616,96 @@ test('deploy_keystore_handles_overflow_runtime_and_multicombobox_red_items', asy
     assert.equal(await page.locator('#confirmed-removals').innerText(), '1');
   } finally { await page.close(); }
 });
+
+test('deploy_keystore_handles_hidden_whats_new_and_direct_manage_keystore', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  try {
+    await page.setContent(`
+      <style>
+        div, button, li { min-height: 20px; padding: 4px; }
+        .backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.4); z-index: 200; }
+        #__dialog0 { background: white; margin: 40px; padding: 20px; }
+        #edit-keystore-dialog { position: fixed; left: 0; right: 0; top: 0; height: 180px; background: white; z-index: 150; }
+        .sapMPopover { position: fixed; left: 0; right: 0; top: 120px; bottom: 0; background: white; z-index: 200; }
+        .sapMCb { display: inline-block; width: 16px; height: 16px; border: 1px solid #333; cursor: pointer; }
+        .sapMCbMarkChecked { background: blue; }
+        #deploy-btn { position: fixed; left: 20px; top: 135px; z-index: 160; }
+      </style>
+      <!-- Hidden What's New element earlier in DOM must not short-circuit dismissShellDialogs -->
+      <span style="display: none">What's New</span>
+
+      <div role="treeitem" id="monitor-item">Monitor</div>
+      <div role="treeitem" id="integrations-item">Integrations and APIs</div>
+
+      <div id="manage-keystore-view" style="display: none">
+        <div>Manage Keystore</div>
+        <span>Runtime:</span>
+        <span id="__component0---com.sap.it.op.web.ui.pages.keystore.view.KeystoreManagement--selRuntimeLocation-labelText">All</span>
+        <button id="edit-btn">Edit</button>
+      </div>
+
+      <div id="news-backdrop" class="backdrop" style="display: none">
+        <div id="__dialog0" role="dialog" class="sapMDialog">
+          <h2>News and Announcements</h2>
+          <p>What's New?</p>
+          <button id="__dialog0-closeBtn"><span id="__dialog0-closeBtn-inner" class="sapMBtnInner"><span id="__dialog0-closeBtn-content"><bdi id="__dialog0-closeBtn-BDI-content">Close</bdi></span></span></button>
+        </div>
+      </div>
+
+      <div id="edit-keystore-dialog" class="sapMDialog" style="display: none">
+        <h2>Edit Keystore</h2>
+        <div class="sapMInputBase">
+          <input role="combobox" aria-label="Runtimes" readonly>
+          <span id="runtimes-arrow" class="sapMInputBaseIcon">v</span>
+        </div>
+        <button id="deploy-btn">Deploy</button>
+      </div>
+
+      <div id="sap-ui-static">
+        <div id="runtimes-multicombobox-popover" class="sapMPopover" hidden>
+          <ul role="listbox">
+            <li role="option" data-id="ci" aria-selected="true"><span class="sapMCb sapMCbMarkChecked" role="checkbox" aria-checked="true"></span><span>Cloud Integration</span></li>
+            <li role="option" data-id="pr176" aria-selected="false"><span class="sapMCb" role="checkbox" aria-checked="false"></span><span>Edge Integration Cell - pr-176-eic</span></li>
+          </ul>
+        </div>
+      </div>
+
+      <output id="deployed">false</output>
+      <script>
+        document.getElementById('integrations-item').onclick = () => {
+          document.getElementById('manage-keystore-view').style.display = 'block';
+          document.getElementById('news-backdrop').style.display = 'block';
+        };
+        document.getElementById('__dialog0-closeBtn').onclick = () => {
+          document.getElementById('news-backdrop').style.display = 'none';
+        };
+        document.getElementById('edit-btn').onclick = () => {
+          document.getElementById('edit-keystore-dialog').style.display = 'block';
+        };
+        document.getElementById('runtimes-arrow').onclick = () => {
+          const pop = document.getElementById('runtimes-multicombobox-popover');
+          pop.hidden = !pop.hidden;
+        };
+        document.querySelectorAll('#runtimes-multicombobox-popover li [role="checkbox"]').forEach(cb => {
+          cb.onclick = () => {
+            const li = cb.closest('li');
+            const next = cb.getAttribute('aria-checked') !== 'true';
+            cb.setAttribute('aria-checked', String(next));
+            cb.classList.toggle('sapMCbMarkChecked', next);
+            li.setAttribute('aria-selected', String(next));
+          };
+        });
+        document.getElementById('deploy-btn').onclick = () => {
+          document.getElementById('edit-keystore-dialog').style.display = 'none';
+          document.getElementById('deployed').textContent = 'true';
+        };
+      </script>
+    `);
+
+    await isPages.deployKeystore(page, { runtimes: ['pr-176-eic'] });
+    assert.equal(await page.locator('#news-backdrop').isVisible(), false);
+    assert.equal(await page.locator('#runtimes-multicombobox-popover li[data-id="pr176"]').getAttribute('aria-selected'), 'true');
+    assert.equal(await page.locator('#deployed').innerText(), 'true');
+  } finally { await page.close(); }
+});
