@@ -151,6 +151,7 @@ export async function runDeployFlow(ctx) {
 
   // Step 1: Get edge node state and validate
   let state = await withLogin(page, steps, () => steps.edgeNodeState(page, clusterName), { waitForLogin, reopen });
+  log?.(`Edge Node ${clusterName} state: ${state}`);
   captureNodeUrl();
 
   if (!VALID_STATES.includes(state)) {
