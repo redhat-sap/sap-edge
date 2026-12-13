@@ -18,17 +18,52 @@ export function runtimeLocationId(deployment) {
   return deployment.replace(/-/g, '');
 }
 
+async function dismissShellDialogs(page) {
+  const modal = page.locator('.sapMDialog, [role="dialog"]')
+    .filter({ hasText: /News and Announcements|What's New/i })
+    .first();
+  if (await modal.isVisible().catch(() => false)) {
+    const closeBtn = modal.getByRole('button', { name: 'Close', exact: true }).first();
+    if (await closeBtn.isVisible().catch(() => false)) {
+      await closeBtn.click();
+      await modal.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
+      return true;
+    }
+  }
+  return false;
+}
+
+async function clickDismissingDialogs(page, locator) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await dismissShellDialogs(page);
+    try {
+      await locator.click({ timeout: 5000 });
+      return;
+    } catch (error) {
+      const dismissed = await dismissShellDialogs(page);
+      if (attempt === 2 || !dismissed) throw error;
+    }
+  }
+}
+
+async function clickNavTreeItem(page, name) {
+  await clickDismissingDialogs(page, page.getByRole('treeitem', { name, exact: true }).first());
+}
+
 export const isPages = {
   async deployKeystore(page, { runtimes }) {
-    // Navigate to Monitor -> Integrations and APIs
-    const monitorItem = page.getByRole('treeitem', { name: 'Monitor', exact: true });
-    await monitorItem.click();
+    await dismissShellDialogs(page);
 
-    const integrationsItem = page.getByRole('treeitem', { name: 'Integrations and APIs', exact: true });
-    await integrationsItem.click();
+    // Navigate to Monitor -> Integrations and APIs
+    const integrationsItem = page.getByRole('treeitem', { name: 'Integrations and APIs', exact: true }).first();
+    if (!(await integrationsItem.isVisible().catch(() => false))) {
+      await clickNavTreeItem(page, 'Monitor');
+    }
+
+    await clickNavTreeItem(page, 'Integrations and APIs');
 
     // Click the Keystore tile
-    await page.locator('div').filter({ hasText: /^Keystore\d+Entries$/ }).click();
+    await clickDismissingDialogs(page, page.locator('div').filter({ hasText: /^Keystore\s*\d+\s*Entries$/ }).last());
 
     // Select "All" from runtime location
     const runtimeLocationSelect = page.locator('[id$="--selRuntimeLocation-arrow"]');
@@ -56,8 +91,7 @@ export const isPages = {
 
   async runtimeReady(page, { deployment }) {
     // Navigate to Operate
-    const operateItem = page.getByRole('treeitem', { name: 'Operate', exact: true });
-    await operateItem.click();
+    await clickNavTreeItem(page, 'Operate');
 
     // Select the deployment from the Edge Integration Cell combobox
     const eicCombobox = page.getByRole('combobox', { name: 'Edge Integration Cell:', exact: true });

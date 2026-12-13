@@ -120,6 +120,12 @@ export async function runIntegrationFlow({ page, steps, isSteps, cells, waitForL
   }
 }
 
+function sortEntriesNewestFirst(entries) {
+  return [...entries].sort(
+    (a, b) => ((Date.parse(b.lastModified) || 0) - (Date.parse(a.lastModified) || 0)) || b.key.localeCompare(a.key),
+  );
+}
+
 async function ensureElmBundleForInitializedNode(s3, { s3Prefix, dir, clusterName, log }) {
   const existingElm = await s3.list(`${s3Prefix}elm/`);
   if (existingElm.some((entry) => /\/restricted-resources-[^/]+\.zip$/i.test(entry.key))) {
@@ -127,9 +133,10 @@ async function ensureElmBundleForInitializedNode(s3, { s3Prefix, dir, clusterNam
     return;
   }
 
-  const archivedEntries = (await s3.list(`${s3Prefix}archive/`))
-    .filter((entry) => /\/restricted-resources-Edge_Lifecycle_Management[^/]*\.zip$/i.test(entry.key))
-    .sort((a, b) => ((Date.parse(b.lastModified) || 0) - (Date.parse(a.lastModified) || 0)) || b.key.localeCompare(a.key));
+  const archivedEntries = sortEntriesNewestFirst(
+    (await s3.list(`${s3Prefix}archive/`))
+      .filter((entry) => /\/restricted-resources-Edge_Lifecycle_Management[^/]*\.zip$/i.test(entry.key)),
+  );
 
   if (archivedEntries.length === 0) {
     throw new SetupError(`Edge Node ${clusterName} is already initialized and no ELM bundle was found in ${s3Prefix}elm/ or ${s3Prefix}archive/; upload the ELM zip to ${s3Prefix}elm/ by hand.`);
@@ -142,6 +149,36 @@ async function ensureElmBundleForInitializedNode(s3, { s3Prefix, dir, clusterNam
   await s3.get(archived.key, localFile);
   await uploadBundle(s3, { file: localFile, s3Prefix, component: 'elm' });
   log?.(`Reused archived ELM bundle ${filename} for initialized Edge Node ${clusterName}.`);
+}
+
+async function ensureEicBundleForDeployedCell(s3, { s3Prefix, dir, cell, cellCount, log }) {
+  const existing = await s3.list(`${s3Prefix}${cell.component}/`);
+  if (existing.some((entry) => /\/restricted-resources-[^/]+\.zip$/i.test(entry.key))) {
+    log?.(`EIC bundle already present in ${s3Prefix}${cell.component}/; skipping archive reuse.`);
+    return;
+  }
+
+  const nonElmArchived = (await s3.list(`${s3Prefix}archive/`))
+    .filter((entry) => /\/restricted-resources-[^/]+\.zip$/i.test(entry.key) && !/Edge_Lifecycle_Management/i.test(entry.key));
+  const escapedDeployment = cell.deployment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const deploymentPattern = new RegExp(`(?<![\\w-])${escapedDeployment}(?![\\w-])`);
+  const matching = nonElmArchived.filter((entry) => deploymentPattern.test(basename(entry.key)));
+  const candidates = sortEntriesNewestFirst(
+    matching.length > 0 ? matching : (cellCount === 1 ? nonElmArchived : []),
+  );
+
+  if (candidates.length === 0) {
+    log?.(`No archived EIC bundle found in ${s3Prefix}archive/ for deployed cell ${cell.deployment}; continuing without uploading to ${s3Prefix}${cell.component}/.`);
+    return;
+  }
+
+  const archived = candidates[0];
+  const filename = basename(archived.key);
+  const localFile = join(dir, filename);
+  await rm(localFile, { force: true });
+  await s3.get(archived.key, localFile);
+  await uploadBundle(s3, { file: localFile, s3Prefix, component: cell.component });
+  log?.(`Reused archived EIC bundle ${filename} for deployed cell ${cell.deployment}.`);
 }
 
 export async function runDeployFlow(ctx) {
@@ -306,6 +343,8 @@ export async function runDeployFlow(ctx) {
       const eicZipPath = await withLogin(page, steps, () => steps.downloadEicZip(page, { clusterName, deployment: cell.deployment, dir }), { waitForLogin, reopen: reopenNode });
       await uploadBundle(s3, { file: eicZipPath, s3Prefix, component: cell.component });
       log?.(`Uploaded EIC bundle ${basename(eicZipPath)} for ${cell.deployment}.`);
+    } else if (typeof s3?.list === 'function' && typeof s3?.get === 'function') {
+      await ensureEicBundleForDeployedCell(s3, { s3Prefix, dir, cell, cellCount: cells.length, log });
     }
   }
 
