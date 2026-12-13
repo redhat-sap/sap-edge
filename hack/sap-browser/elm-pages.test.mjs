@@ -1525,3 +1525,210 @@ test('status_matches_deployment_exactly', async () => {
     assert.deepEqual(status3, { operation: 'Initial', status: 'Initial', version: '8.48.18' });
   } finally { await page.close(); }
 });
+
+test('deploy_selects_solution_and_version_from_ui5_static_popover', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  const dir = await mkdtemp(join(tmpdir(), 'deploy-ui5-popover-test-'));
+  const postgresCA = join(dir, 'postgres-ca.crt');
+  const redisCA = join(dir, 'redis-ca.pem');
+  await writeFile(postgresCA, 'fake-ca\n');
+  await writeFile(redisCA, 'fake-ca\n');
+  try {
+    await page.setContent(`
+      <style>
+        .arrow-icon { display: inline-block; min-width: 24px; min-height: 20px; padding: 4px; }
+        .sapMSelectList { list-style: none; padding: 4px; margin: 0; }
+        .sapMSelectList li { min-height: 20px; padding: 4px; }
+      </style>
+      <button id="deploy-solution">Deploy Solution</button>
+      <section id="solution-step" style="display: none">
+        <div role="combobox" aria-label="Solution">
+          <span class="selected">AlexTest (internal)</span>
+          <span id="view--solutionsList-arrow" class="arrow-icon"></span>
+        </div>
+        <label>Deployment Name<input id="deployment-name" value="AlexTest"></label>
+        <div role="combobox" aria-label="Version">
+          <span class="selected"></span>
+          <span id="view--versionCombo-arrow" class="arrow-icon"></span>
+        </div>
+        <button id="step1" style="display: none">Next Step</button>
+      </section>
+      <section id="namespace-step" style="display: none">
+        <div id="deploy--namespacesForm--Form--Grid">
+          <label>Edge Integration Cell (main namespace)<input id="main-ns"></label>
+          <label>Edge Security Artifact Secrets<input id="secrets-ns"></label>
+          <label>Edge Local Authorization<input id="ela-ns"></label>
+          <label>Default Virtual Host<input id="vhost"></label>
+          <label>Default Virtual Host Key Alias<input id="key-alias"></label>
+          <label><input type="checkbox" id="shared-fs">Enable shared file system</label>
+          <label>Shared File System Storage<input id="storage-class"></label>
+        </div>
+        <button id="step2a">Next Step</button>
+      </section>
+      <section id="step2" style="display: none">
+        <button id="step2-next">Next Step</button>
+      </section>
+      <section id="services-step" style="display: none">
+        <label>Deployment Name<input id="services-deployment"></label>
+        <label>Edge Integration Cell<input id="services-ns"></label>
+        <label>PostgreSQL Hostname<input id="pg-host"></label>
+        <label>PostgreSQL Port<input id="pg-port"></label>
+        <label>PostgreSQL DB Name<input id="pg-db"></label>
+        <label>PostgreSQL Username<input id="pg-user"></label>
+        <label>PostgreSQL Password<input id="pg-pass" type="password"></label>
+        <input type="file" id="pg-ca" role="button" title="Activate to Select a File" aria-label="Browse or drop a file">
+        <label>Redis Addresses<input id="redis-addr"></label>
+        <label>Redis Password<input id="redis-pass" type="password"></label>
+        <input type="file" id="redis-ca" role="button" title="Activate to Select a File" aria-label="Browse or drop a file">
+        <label>Redis Server Name<input id="redis-server"></label>
+        <button id="step3">Next Step</button>
+      </section>
+      <section id="gateways-step" style="display: none">
+        <label>Deployment Name<input id="gateways-deployment"></label>
+        <label>IstioGateways (main namespace)<input id="gateways-ns"></label>
+        <button id="step4">Next Step</button>
+      </section>
+      <section id="review-step" style="display: none">
+        <button id="deploy" title="Default Action">Deploy</button>
+      </section>
+      <div id="sap-ui-static">
+        <div id="solutions-popover" class="sapMPopover" hidden>
+          <ul role="listbox" class="sapMSelectList">
+            <li role="option">AlexTest (internal)</li>
+            <li role="option">Edge Integration Cell (dev)</li>
+          </ul>
+        </div>
+        <div id="versions-popover" class="sapMPopover" hidden>
+          <ul role="listbox" class="sapMSelectList">
+            <li role="option">8.48.16</li>
+          </ul>
+        </div>
+      </div>
+      <output id="deployed">false</output>
+      <output id="solution-clicked">none</output>
+      <output id="version-clicked">none</output>
+      <script>
+        const sections = ['solution-step', 'namespace-step', 'step2', 'services-step', 'gateways-step', 'review-step'];
+        function showOnly(id) {
+          sections.forEach(s => document.getElementById(s).style.display = 'none');
+          document.getElementById(id).style.display = 'block';
+        }
+        document.getElementById('deploy-solution').onclick = () => showOnly('solution-step');
+        document.getElementById('view--solutionsList-arrow').onclick = () => {
+          document.getElementById('versions-popover').hidden = true;
+          const pop = document.getElementById('solutions-popover');
+          pop.hidden = !pop.hidden;
+        };
+        document.querySelectorAll('#solutions-popover li').forEach(li => {
+          li.onclick = () => {
+            document.getElementById('solution-clicked').textContent = li.textContent;
+            document.getElementById('solutions-popover').hidden = true;
+            setTimeout(() => {
+              document.getElementById('deployment-name').value = 'Edge Integration Cell';
+              document.getElementById('step1').style.display = 'inline-block';
+            }, 50);
+          };
+        });
+        document.getElementById('view--versionCombo-arrow').onclick = () => {
+          document.getElementById('solutions-popover').hidden = true;
+          const pop = document.getElementById('versions-popover');
+          pop.hidden = !pop.hidden;
+        };
+        document.querySelectorAll('#versions-popover li').forEach(li => {
+          li.onclick = () => {
+            document.getElementById('version-clicked').textContent = li.textContent;
+            document.getElementById('versions-popover').hidden = true;
+          };
+        });
+        document.getElementById('step1').onclick = () => showOnly('namespace-step');
+        document.getElementById('step2a').onclick = () => showOnly('step2');
+        document.getElementById('step2-next').onclick = () => showOnly('services-step');
+        document.getElementById('step3').onclick = () => showOnly('gateways-step');
+        document.getElementById('step4').onclick = () => showOnly('review-step');
+        document.getElementById('deploy').onclick = () => document.getElementById('deployed').textContent = 'true';
+      </script>
+    `);
+
+    const cell = {
+      deployment: 'pr-1-eic-1',
+      eic: {
+        solution: 'Edge Integration Cell (dev)',
+        version: '8.48.16',
+        namespaces: { main: 'edge-icell-1', secrets: 'edge-icell-secrets-1', ela: 'edge-icell-ela-1', services: 'edge-icell-services-1', gateways: 'istio-gateways-1' },
+        virtualHost: 'eic-1.apps.x',
+        keyAlias: 'slv-ic',
+        sharedFsStorageClass: 'nfs-rwx',
+        servicesDeployment: 'pr-1-eic-1-services',
+        gatewaysDeployment: 'pr-1-eic-1-gateways',
+      },
+      services: {
+        postgres: { host: 'h', port: 'p', database: 'd', username: 'u', password: 'pw' },
+        datastore: { type: 'redis', address: 'a', mode: 'standalone', password: 'pw', serverName: 's', username: '' },
+      },
+      files: { postgresCA, redisCA },
+    };
+
+    await elmPages.deployEic(page, { clusterName: 'hcp-x', cell });
+    assert.equal(await page.locator('#solution-clicked').innerText(), 'Edge Integration Cell (dev)');
+    assert.equal(await page.locator('#version-clicked').innerText(), '8.48.16');
+    assert.equal(await page.locator('#deployment-name').inputValue(), 'pr-1-eic-1');
+    assert.equal(await page.locator('#deployed').innerText(), 'true');
+  } finally {
+    await page.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('deploy_ui5_popover_solution_not_offered_hands_over', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  try {
+    await page.setContent(`
+      <style>
+        .arrow-icon { display: inline-block; min-width: 24px; min-height: 20px; padding: 4px; }
+        .sapMSelectList { list-style: none; padding: 4px; margin: 0; }
+        .sapMSelectList li { min-height: 20px; padding: 4px; }
+      </style>
+      <button id="deploy-solution">Deploy Solution</button>
+      <section id="solution-step" style="display: none">
+        <div role="combobox" aria-label="Solution">
+          <span class="selected">AlexTest (internal)</span>
+          <span id="view--solutionsList-arrow" class="arrow-icon"></span>
+        </div>
+        <label>Deployment Name<input id="deployment-name" value="AlexTest"></label>
+      </section>
+      <div id="sap-ui-static">
+        <div id="solutions-popover" class="sapMPopover" hidden>
+          <ul role="listbox" class="sapMSelectList">
+            <li role="option">AlexTest (internal)</li>
+            <li role="option">Edge Integration Cell (dev)</li>
+          </ul>
+        </div>
+      </div>
+      <output id="deployed">false</output>
+      <script>
+        document.getElementById('deploy-solution').onclick = () => {
+          document.getElementById('solution-step').style.display = 'block';
+        };
+        document.getElementById('view--solutionsList-arrow').onclick = () => {
+          const pop = document.getElementById('solutions-popover');
+          pop.hidden = !pop.hidden;
+        };
+      </script>
+    `);
+
+    const cell = {
+      deployment: 'pr-1-eic-1',
+      eic: { solution: 'Edge Integration Cell (prod)', version: '', namespaces: {}, servicesDeployment: 'x', gatewaysDeployment: 'y' },
+      services: { postgres: {}, datastore: {} },
+      files: {},
+    };
+
+    await assert.rejects(
+      async () => await elmPages.deployEic(page, { clusterName: 'hcp-x', cell }),
+      /Solution Edge Integration Cell \(prod\) is not offered by ELM/
+    );
+    assert.equal(await page.locator('#deployed').innerText(), 'false');
+  } finally { await page.close(); }
+});

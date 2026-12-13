@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 SAP edge team
 // SPDX-License-Identifier: Apache-2.0
 
+import { selectDropdownOption } from './elm-pages.mjs';
+
 export const ARTIFACTS = [
   { pkg: 'APIMUsecases', artifact: 'ipfilterAPI' },
   { pkg: 'APIMUsecases', artifact: 'testAPI' },
@@ -30,8 +32,7 @@ export const isPages = {
 
     // Select "All" from runtime location
     const runtimeLocationSelect = page.locator('[id$="--selRuntimeLocation-arrow"]');
-    await runtimeLocationSelect.click();
-    await runtimeLocationSelect.locator('.list').getByText('All', { exact: true }).click();
+    await selectDropdownOption(page, runtimeLocationSelect, 'All');
 
     // Click Edit button
     await page.getByRole('button', { name: 'Edit', exact: true }).click();
@@ -39,9 +40,7 @@ export const isPages = {
     // Select all runtimes from the Runtimes combobox
     const runtimesCombobox = page.getByRole('combobox', { name: 'Runtimes', exact: true });
     for (const runtime of runtimes) {
-      await runtimesCombobox.click();
-      const runtimesList = runtimesCombobox.locator('.list');
-      await runtimesList.getByText(runtimeName(runtime), { exact: true }).click();
+      await selectDropdownOption(page, runtimesCombobox, runtimeName(runtime));
     }
 
     // Click Deploy
@@ -62,8 +61,7 @@ export const isPages = {
 
     // Select the deployment from the Edge Integration Cell combobox
     const eicCombobox = page.getByRole('combobox', { name: 'Edge Integration Cell:', exact: true });
-    await eicCombobox.click();
-    await eicCombobox.locator('.list').getByText(deployment, { exact: true }).click();
+    await selectDropdownOption(page, eicCombobox, deployment);
 
     // Click Refresh and wait for it to complete
     const refreshButton = page.getByRole('button', { name: 'Refresh', exact: true });
@@ -94,8 +92,7 @@ export const isPages = {
 
     // Select runtime profile
     const runtimeProfileSelect = page.locator('[id$="--runtimeProfile-arrow"]');
-    await runtimeProfileSelect.click();
-    await runtimeProfileSelect.locator('.list').getByText(runtimeName(deployment), { exact: true }).click();
+    await selectDropdownOption(page, runtimeProfileSelect, runtimeName(deployment));
 
     // Click Deploy
     await page.getByRole('button', { name: 'Deploy', exact: true }).click();
