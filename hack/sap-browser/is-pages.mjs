@@ -269,20 +269,45 @@ async function confirmKeystoreRemovalIfPrompted(page, { expected }) {
   await confirmText.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
 }
 
+function escapeRegex(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+async function withNewsDialogHandler(page, fn) {
+  const newsModal = page.locator(NEWS_DIALOG_SELECTOR)
+    .filter({ hasText: NEWS_DIALOG_TEXT })
+    .filter({ visible: true })
+    .first();
+  const hasLocatorHandler = typeof page.addLocatorHandler === 'function';
+  if (hasLocatorHandler) {
+    await page.addLocatorHandler(newsModal, async () => {
+      await dismissShellDialogs(page);
+    });
+  }
+  try {
+    return await fn();
+  } finally {
+    if (hasLocatorHandler && typeof page.removeLocatorHandler === 'function') {
+      await page.removeLocatorHandler(newsModal).catch(() => {});
+    }
+  }
+}
+
+async function dismissNotificationsPopover(page) {
+  const notifDialog = page.getByRole('dialog', { name: /Notifications/i }).filter({ visible: true }).first();
+  if (!(await notifDialog.isVisible().catch(() => false))) {
+    return;
+  }
+  const declineBtn = notifDialog.getByRole('button', { name: 'Decline', exact: true }).filter({ visible: true }).first();
+  if (await declineBtn.isVisible().catch(() => false)) {
+    await declineBtn.click({ timeout: 2000 }).catch(() => {});
+    await notifDialog.waitFor({ state: 'hidden', timeout: 2000 }).catch(() => {});
+  }
+}
+
 export const isPages = {
   async deployKeystore(page, { runtimes }) {
-    const newsModal = page.locator(NEWS_DIALOG_SELECTOR)
-      .filter({ hasText: NEWS_DIALOG_TEXT })
-      .filter({ visible: true })
-      .first();
-    const hasLocatorHandler = typeof page.addLocatorHandler === 'function';
-    if (hasLocatorHandler) {
-      await page.addLocatorHandler(newsModal, async () => {
-        await dismissShellDialogs(page);
-      });
-    }
-
-    try {
+    await withNewsDialogHandler(page, async () => {
       await dismissShellDialogs(page);
 
       // Navigate to Monitor -> Integrations and APIs
@@ -339,81 +364,167 @@ export const isPages = {
       if (await declineButton.count() > 0) {
         await declineButton.click();
       }
-    } finally {
-      if (hasLocatorHandler && typeof page.removeLocatorHandler === 'function') {
-        await page.removeLocatorHandler(newsModal).catch(() => {});
-      }
-    }
+    });
   },
 
   async runtimeReady(page, { deployment }) {
-    // Navigate to Operate
-    await clickNavTreeItem(page, 'Operate');
+    return await withNewsDialogHandler(page, async () => {
+      // Navigate to Operate
+      await clickNavTreeItem(page, 'Operate');
+      await dismissShellDialogs(page);
 
-    // Select the deployment from the Edge Integration Cell combobox
-    const eicCombobox = page.getByRole('combobox', { name: 'Edge Integration Cell:', exact: true });
-    await selectDropdownOption(page, eicCombobox, deployment);
+      // Wait for Edge Integration Cell combobox and open via arrow icon (clicking input only focuses it).
+      const combobox = page.getByRole('combobox', { name: /^Edge Integration Cell:?$/i }).first();
+      await combobox.waitFor({ state: 'visible', timeout: page.url().startsWith('about:') ? 3000 : 15000 }).catch(() => {});
+      const eicTrigger = await resolveComboTrigger(page, null, /^Edge Integration Cell:?$/i);
+      await selectDropdownOption(page, eicTrigger, deployment);
 
-    // Click Refresh and wait for it to complete
-    const refreshButton = page.getByRole('button', { name: 'Refresh', exact: true });
-    await refreshButton.click();
+      // Notifications popover overlays the top-right Refresh button on live Integration Suite.
+      await dismissNotificationsPopover(page);
 
-    // Wait for Refresh Busy to disappear and Refresh to reappear
-    await page.getByRole('button', { name: 'Refresh Busy', exact: true }).waitFor({ state: 'hidden', timeout: 30000 });
+      // Click Refresh and wait for it to complete
+      const refreshButton = page.getByRole('button', { name: 'Refresh', exact: true }).first();
+      await refreshButton.click();
 
-    return true;
+      // Wait for Refresh Busy to disappear and Refresh to reappear
+      await page.getByRole('button', { name: 'Refresh Busy', exact: true }).waitFor({ state: 'hidden', timeout: 30000 });
+
+      return true;
+    });
   },
 
   async deployArtifact(page, { pkg, artifact, deployment }) {
-    // Navigate to the package page
-    const packagePath = `/shell/design/contentpackage/${pkg}?section=ARTIFACTS`;
-    const packageUrl = new URL(packagePath, page.url());
-    await page.goto(packageUrl.toString());
+    await withNewsDialogHandler(page, async () => {
+      // Navigate to the package page
+      const packagePath = `/shell/design/contentpackage/${pkg}?section=ARTIFACTS`;
+      const packageUrl = new URL(packagePath, page.url());
+      await page.goto(packageUrl.toString());
+      await dismissShellDialogs(page);
 
-    // Find the artifact row in the Artifacts region
-    const artifactsRegion = page.locator('section').filter({ has: page.locator('[aria-label*="Artifacts"]') });
-    const artifactRow = artifactsRegion.locator('div').filter({ hasText: new RegExp(`Item Selection ${artifact}\\b`) });
-    await artifactRow.click();
+      const escapedArtifact = escapeRegex(artifact);
+      const exactTitle = new RegExp(`^\\s*${escapedArtifact}\\s*$`);
+      const ui5Row = page.locator('table[role="grid"] tbody tr')
+        .filter({ has: page.locator('.sapMObjectIdentifierTitle', { hasText: exactTitle }) })
+        .first();
+      const legacyRow = page.locator('section')
+        .filter({ has: page.locator('[aria-label*="Artifacts"]') })
+        .locator('div')
+        .filter({ hasText: new RegExp(`Item Selection ${escapedArtifact}\\b`) })
+        .first();
 
-    // Click Actions
-    await page.getByLabel('Actions', { exact: true }).click();
+      const waitMs = page.url().startsWith('about:') ? 500 : 15000;
+      await ui5Row.or(legacyRow).first().waitFor({ state: 'visible', timeout: waitMs }).catch(() => {});
 
-    // Click Deploy in the actions menu
-    await page.getByRole('button', { name: 'Deploy', exact: true }).click();
+      if (await ui5Row.isVisible().catch(() => false)) {
+        // Scope Actions to the row (toolbar Actions is disabled, and UI5 uses title="Actions").
+        await ui5Row.locator('button[title="Actions"]').or(ui5Row.getByRole('button', { name: 'Actions', exact: true })).first().click();
+      } else {
+        await legacyRow.click();
+        await page.getByLabel('Actions', { exact: true }).first().click();
+      }
 
-    // Select runtime profile
-    const runtimeProfileSelect = page.locator('[id$="--runtimeProfile-arrow"]');
-    await selectDropdownOption(page, runtimeProfileSelect, runtimeName(deployment));
+      // Click Deploy inside the Available Actions / .sapMActionSheet menu.
+      const actionsDialog = page.getByRole('dialog', { name: 'Available Actions' })
+        .or(page.locator('.sapMActionSheet').filter({ visible: true }))
+        .first();
+      if (await actionsDialog.isVisible().catch(() => false)) {
+        await actionsDialog.getByRole('button', { name: 'Deploy', exact: true }).first().click();
+      } else {
+        await page.getByRole('button', { name: 'Deploy', exact: true }).first().click();
+      }
 
-    // Click Deploy
-    await page.getByRole('button', { name: 'Deploy', exact: true }).click();
+      // Select runtime profile inside Deploy dialog (.sapMSlt opens #sap-ui-static outside aria-modal).
+      const deployDialog = page.getByRole('dialog', { name: 'Deploy' })
+        .or(page.locator('.sapMDialog[role="dialog"]').filter({ hasText: /Do you want to deploy/i }))
+        .filter({ visible: true })
+        .first();
+      await deployDialog.waitFor({ state: 'visible', timeout: 3000 }).catch(() => {});
+
+      const legacyArrow = page.locator('[id$="--runtimeProfile-arrow"]').filter({ visible: true }).first();
+      const sltArrow = deployDialog.locator('.sapMSlt .sapMSltArrow').filter({ visible: true }).first();
+      const sltBox = deployDialog.locator('.sapMSlt').filter({ visible: true }).first();
+      let runtimeProfileTrigger = legacyArrow;
+      if (!(await runtimeProfileTrigger.isVisible().catch(() => false))) {
+        runtimeProfileTrigger = (await sltArrow.isVisible().catch(() => false)) ? sltArrow : sltBox;
+      }
+
+      const dropdown = await openDropdown(page, runtimeProfileTrigger);
+      const targetRuntime = runtimeName(deployment);
+      const domOption = page.locator('li.sapMSelectListItem, #sap-ui-static li[role="option"], .sapMPopover li')
+        .filter({ hasText: new RegExp(`^\\s*${escapeRegex(targetRuntime)}\\s*$`) })
+        .filter({ visible: true })
+        .first();
+
+      await domOption.waitFor({ state: 'visible', timeout: 1000 }).catch(() => {});
+      if (await domOption.isVisible().catch(() => false)) {
+        await domOption.click();
+      } else if (dropdown.mode === 'inline' && dropdown.list) {
+        await dropdown.list.getByText(targetRuntime, { exact: true }).first().click();
+      } else {
+        await page.getByRole('option', { name: targetRuntime, exact: true }).first().click();
+      }
+
+      // Click final Deploy button inside Deploy dialog and wait for it to close.
+      if (await deployDialog.isVisible().catch(() => false)) {
+        await deployDialog.getByRole('button', { name: 'Deploy', exact: true }).first().click();
+        await deployDialog.waitFor({ state: 'hidden', timeout: 10000 }).catch(() => {});
+      } else {
+        await page.getByRole('button', { name: 'Deploy', exact: true }).first().click();
+      }
+    });
   },
 
   async artifactStates(page, { deployment }) {
-    // Navigate to the monitoring overview page
-    const runtimeLocId = runtimeLocationId(deployment);
-    const pathSegment = encodeURIComponent(`{"edge":{"runtimeLocationId":"${runtimeLocId}"}}`);
-    const monitoringPath = `/shell/monitoring/Overview/${pathSegment}`;
-    const monitoringUrl = new URL(monitoringPath, page.url());
-    await page.goto(monitoringUrl.toString());
+    return await withNewsDialogHandler(page, async () => {
+      // Navigate to the monitoring overview page
+      const runtimeLocId = runtimeLocationId(deployment);
+      const pathSegment = encodeURIComponent(`{"edge":{"runtimeLocationId":"${runtimeLocId}"}}`);
+      const monitoringPath = `/shell/monitoring/Overview/${pathSegment}`;
+      const monitoringUrl = new URL(monitoringPath, page.url());
+      await page.goto(monitoringUrl.toString());
+      await dismissShellDialogs(page);
 
-    // Parse the artifact states from the grid rows
-    const grid = page.getByRole('grid');
-    const rows = await grid.locator('div').allInnerTexts();
+      const grid = page.getByRole('grid').first();
+      const gridWaitMs = page.url().startsWith('about:') ? 500 : 3000;
+      const gridVisible = await grid.waitFor({ state: 'visible', timeout: gridWaitMs })
+        .then(() => true)
+        .catch(() => false);
 
-    const states = {};
-    for (const row of rows) {
-      // Match pattern: "<artifact> <state> ..."
-      const match = row.match(/^(\S+)\s+(\w+)\s+/);
-      if (match) {
-        const [, artifactName, state] = match;
-        // Only include artifacts from our ARTIFACTS list
-        if (ARTIFACTS.some(a => a.artifact === artifactName)) {
-          states[artifactName] = state;
+      if (!gridVisible) {
+        // Real Overview page renders tiles; open Manage Integration Content directly via URL.
+        const artifactsSegment = encodeURIComponent(
+          JSON.stringify({ edge: { runtimeLocationId: runtimeLocId }, type: 'ALL', status: 'ALL' }),
+        );
+        const artifactsUrl = new URL(`/shell/monitoring/Artifacts/${artifactsSegment}`, page.url());
+        await page.goto(artifactsUrl.toString());
+        await dismissShellDialogs(page);
+        await grid.waitFor({ state: 'visible', timeout: 15000 }).catch(() => {});
+      }
+
+      // Parse artifact states from UI5 table main rows (skipping popin sub-rows) or legacy div rows.
+      let rows;
+      if (await grid.locator('tbody tr.sapMListTblRow').count() > 0) {
+        rows = await grid.locator('tbody tr.sapMListTblRow').allInnerTexts();
+      } else if (await grid.locator('tbody tr').count() > 0) {
+        rows = await grid.locator('tbody tr').allInnerTexts();
+      } else {
+        rows = await grid.locator('div').allInnerTexts();
+      }
+
+      const states = {};
+      for (const row of rows) {
+        // Match pattern: "<artifact> <state> ..." (tab/newline or space separated)
+        const match = row.trim().match(/^(\S+)\s+(\w+)(?:\s|$)/);
+        if (match) {
+          const [, artifactName, state] = match;
+          // Only include artifacts from our ARTIFACTS list
+          if (ARTIFACTS.some(a => a.artifact === artifactName)) {
+            states[artifactName] = state;
+          }
         }
       }
-    }
 
-    return states;
+      return states;
+    });
   },
 };
