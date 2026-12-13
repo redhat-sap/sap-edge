@@ -96,9 +96,11 @@ async function resolveLabeledCheckbox(page, labelText) {
 }
 
 async function resolveComboTrigger(page, arrowSelector, labelName) {
-  const arrow = page.locator(arrowSelector);
-  if (await arrow.count() > 0) {
-    return arrow.first();
+  if (arrowSelector) {
+    const arrow = page.locator(arrowSelector);
+    if (await arrow.count() > 0) {
+      return arrow.first();
+    }
   }
   const combobox = page.getByRole('combobox', { name: labelName }).first();
   // In SAP UI5 sap.m.ComboBox, clicking the <input role="combobox"> only focuses text;
@@ -110,6 +112,46 @@ async function resolveComboTrigger(page, arrowSelector, labelName) {
     return siblingArrow.first();
   }
   return combobox;
+}
+
+/**
+ * Select `desiredValue` in a labeled combobox if present and not already showing that value.
+ */
+async function selectComboIfNeeded(page, labelName, desiredValue) {
+  if (!desiredValue) return;
+  const combobox = page.getByRole('combobox', { name: labelName });
+  if (await combobox.count() === 0) return;
+  const first = combobox.first();
+  const current = (await first.inputValue().catch(() => first.innerText().catch(() => ''))).trim();
+  if (current.toLowerCase() === desiredValue.toLowerCase()) return;
+  const trigger = await resolveComboTrigger(page, null, labelName);
+  await selectDropdownOption(page, trigger, desiredValue);
+}
+
+/**
+ * Upload a file to a UI5 FileUploader identified by its label, falling back
+ * to the first/last file input for simple test fixtures.
+ */
+async function setLabeledFileInput(page, labelRegex, filePath, fallback = 'first') {
+  const byRole = page.getByRole('button', { name: labelRegex });
+  if (await byRole.count() > 0) {
+    const isFileInput = await byRole.first().evaluate((el) => el.tagName === 'INPUT' && el.type === 'file').catch(() => false);
+    if (isFileInput) {
+      await byRole.first().setInputFiles(filePath);
+      return;
+    }
+  }
+  const label = page.locator('bdi, label').filter({ hasText: labelRegex }).first();
+  if (await label.count() > 0) {
+    const followingFile = label.locator('xpath=following::input[@type="file"][1]');
+    if (await followingFile.count() > 0) {
+      await followingFile.setInputFiles(filePath);
+      return;
+    }
+  }
+  const allFiles = page.locator('input[type="file"]');
+  const target = fallback === 'last' ? allFiles.last() : allFiles.first();
+  await target.setInputFiles(filePath);
 }
 
 async function openDropdown(page, trigger) {
@@ -408,21 +450,35 @@ export const elmPages = {
     await mainNsBox.fill(cell.eic.namespaces.main);
     await page.getByRole('textbox', { name: 'Edge Security Artifact Secrets', exact: true }).fill(cell.eic.namespaces.secrets);
     await page.getByRole('textbox', { name: 'Edge Local Authorization', exact: true }).fill(cell.eic.namespaces.ela);
-    await page.getByRole('textbox', { name: 'Default Virtual Host', exact: true }).fill(cell.eic.virtualHost);
-    await page.getByRole('textbox', { name: 'Default Virtual Host Key Alias', exact: true }).fill(cell.eic.keyAlias);
 
-    // Enable shared file system (Solution Properties is a sibling section outside namespacesForm in ELM)
+    // Enable shared file system BEFORE filling Virtual Host / Key Alias: toggling the checkbox
+    // re-renders Solution Properties in UI5 and clears previously entered text fields.
     const sharedFsCheckbox = await resolveLabeledCheckbox(page, 'Enable Shared File System');
     await setBoxState(page, sharedFsCheckbox, 'Enable Shared File System', true);
     await page.getByRole('textbox', { name: /Shared File System Storage/i }).first().fill(cell.eic.sharedFsStorageClass);
 
+    await page.getByRole('textbox', { name: 'Default Virtual Host', exact: true }).fill(cell.eic.virtualHost);
+    await page.getByRole('textbox', { name: 'Default Virtual Host Key Alias', exact: true }).fill(cell.eic.keyAlias);
+
     // Step 2: Dependencies -> Step 3: Services
     await page.getByRole('button', { name: 'Next Step', exact: true }).click();
-    await mainNsBox.waitFor({ state: 'hidden', timeout: 10000 }).catch(() => {});
+    await mainNsBox.waitFor({ state: 'hidden', timeout: 15000 });
     await page.getByRole('button', { name: 'Next Step', exact: true }).click();
 
+    const servicesNsBox = page.getByRole('textbox', { name: 'Edge Integration Cell Services (main namespace)', exact: true })
+      .or(page.getByRole('textbox', { name: 'Edge Integration Cell', exact: true }))
+      .first();
+    await servicesNsBox.waitFor({ state: 'visible', timeout: 30000 });
     await page.getByRole('textbox', { name: 'Deployment Name', exact: true }).fill(cell.eic.servicesDeployment);
-    await page.getByRole('textbox', { name: 'Edge Integration Cell', exact: true }).fill(cell.eic.namespaces.services);
+    await servicesNsBox.fill(cell.eic.namespaces.services);
+
+    const datastoreType = cell.services.datastore.type;
+    const isRedis = datastoreType === 'redis';
+    const prefix = isRedis ? 'Redis' : 'Valkey';
+
+    // Select Database Type and Datastore Type first so PostgreSQL and Valkey/Redis fields render.
+    await selectComboIfNeeded(page, 'Database Type', 'PostgreSQL');
+    await selectComboIfNeeded(page, 'Datastore Type', prefix);
 
     // PostgreSQL fields
     await page.getByRole('textbox', { name: 'PostgreSQL Hostname', exact: true }).fill(cell.services.postgres.host);
@@ -430,36 +486,38 @@ export const elmPages = {
     await page.getByRole('textbox', { name: 'PostgreSQL DB Name', exact: true }).fill(cell.services.postgres.database);
     await page.getByRole('textbox', { name: 'PostgreSQL Username', exact: true }).fill(cell.services.postgres.username);
     await page.getByRole('textbox', { name: 'PostgreSQL Password', exact: true }).fill(cell.services.postgres.password);
-
-    // PostgreSQL CA file
-    const pgCaButton = page.getByRole('button', { name: 'Browse or drop a file', exact: true }).filter({ has: page.locator('[aria-label*="PostgreSQL"]') }).or(page.getByRole('button', { name: 'Browse or drop a file', exact: true }).first());
-    await pgCaButton.setInputFiles(cell.files.postgresCA);
+    await setLabeledFileInput(page, /PostgreSQL TLS Root Certificate/i, cell.files.postgresCA, 'first');
 
     // Redis/Valkey fields
-    const datastoreType = cell.services.datastore.type;
-    const isRedis = datastoreType === 'redis';
-    const prefix = isRedis ? 'Redis' : 'Valkey';
-
-    await page.getByRole('textbox', { name: `${prefix} Addresses`, exact: true }).fill(cell.services.datastore.address);
+    await page.getByRole('textbox', { name: new RegExp(`^${prefix} Address(?:es)?$`) }).first().fill(cell.services.datastore.address);
+    if (cell.services.datastore.mode) {
+      await selectComboIfNeeded(page, `${prefix} Mode`, cell.services.datastore.mode);
+    }
+    if (cell.services.datastore.username) {
+      await page.getByRole('textbox', { name: `${prefix} Username`, exact: true }).fill(cell.services.datastore.username);
+    }
     await page.getByRole('textbox', { name: `${prefix} Password`, exact: true }).fill(cell.services.datastore.password);
-
-    // CA file for Redis/Valkey - find the last "Browse or drop a file" button
-    const datastoreCaButton = page.getByRole('button', { name: 'Browse or drop a file', exact: true }).last();
-    await datastoreCaButton.setInputFiles(cell.files.redisCA);
-
+    await setLabeledFileInput(page, new RegExp(`${prefix} TLS Certificate`, 'i'), cell.files.redisCA, 'last');
     await page.getByRole('textbox', { name: `${prefix} Server Name`, exact: true }).fill(cell.services.datastore.serverName);
 
-    // Step 3: Gateways
+    // Step 4: Gateways
     await page.getByRole('button', { name: 'Next Step', exact: true }).click();
+    await servicesNsBox.waitFor({ state: 'hidden', timeout: 15000 });
 
+    const gatewaysNsBox = page.getByRole('textbox', { name: 'IstioGateways (main namespace)', exact: true });
+    await gatewaysNsBox.waitFor({ state: 'visible', timeout: 30000 });
     await page.getByRole('textbox', { name: 'Deployment Name', exact: true }).fill(cell.eic.gatewaysDeployment);
-    await page.getByRole('textbox', { name: 'IstioGateways (main namespace)', exact: true }).fill(cell.eic.namespaces.gateways);
+    await gatewaysNsBox.fill(cell.eic.namespaces.gateways);
 
     // Load Balancer Provider is left untouched
 
-    // Final step: Deploy
+    // Final step: Review -> Deploy
     await page.getByRole('button', { name: 'Next Step', exact: true }).click();
-    await page.getByRole('button', { name: 'Deploy', description: 'Default Action' }).click();
+    await gatewaysNsBox.waitFor({ state: 'hidden', timeout: 15000 });
+    await page.getByRole('button', { name: 'Deploy', description: 'Default Action' })
+      .or(page.getByRole('button', { name: 'Deploy', exact: true }))
+      .first()
+      .click();
     return resolvedVersions;
   },
 
