@@ -2049,23 +2049,42 @@ test('deploy_ui5_combobox_and_inline_step1_properties', async () => {
         <button id="step2-next">Next Step</button>
       </section>
       <section id="services-step" style="display: none">
-        <label>Deployment Name<input id="services-deployment"></label>
-        <label>Edge Integration Cell<input id="services-ns"></label>
-        <label>PostgreSQL Hostname<input id="pg-host"></label>
-        <label>PostgreSQL Port<input id="pg-port"></label>
-        <label>PostgreSQL DB Name<input id="pg-db"></label>
-        <label>PostgreSQL Username<input id="pg-user"></label>
-        <label>PostgreSQL Password<input id="pg-pass" type="password"></label>
-        <input type="file" id="pg-ca" role="button" title="Activate to Select a File" aria-label="Browse or drop a file">
-        <label>Valkey Addresses<input id="valkey-addr"></label>
-        <label>Valkey Password<input id="valkey-pass" type="password"></label>
-        <input type="file" id="valkey-ca" role="button" title="Activate to Select a File" aria-label="Browse or drop a file">
-        <label>Valkey Server Name<input id="valkey-server"></label>
+        <label>Deployment Name<input id="services-deployment" value="Edge Integration Cell Services"></label>
+        <label>Edge Integration Cell Services (main namespace)<input id="services-ns" value="edge-icell-services"></label>
+        <div class="sapMInputBase">
+          <input id="db-type-inner" role="combobox" aria-label="Database Type" value="Internal">
+          <span id="db-type-arrow" class="sapMInputBaseIcon"></span>
+        </div>
+        <div id="postgres-fields" style="display: none">
+          <label>PostgreSQL Hostname<input id="pg-host"></label>
+          <label>PostgreSQL Port<input id="pg-port"></label>
+          <label>PostgreSQL DB Name<input id="pg-db"></label>
+          <label>PostgreSQL Username<input id="pg-user"></label>
+          <label>PostgreSQL Password<input id="pg-pass" type="password"></label>
+          <div class="sapUiFormResGridLbl"><label><bdi>PostgreSQL TLS Root Certificate</bdi></label></div>
+          <div class="sapUiFormResGridEl"><input type="file" id="pg-ca" style="opacity: 0"></div>
+        </div>
+        <div class="sapMInputBase">
+          <input id="ds-type-inner" role="combobox" aria-label="Datastore Type" value="Internal">
+          <span id="ds-type-arrow" class="sapMInputBaseIcon"></span>
+        </div>
+        <div id="valkey-fields" style="display: none">
+          <label>Valkey Address<input id="valkey-addr"></label>
+          <div class="sapMInputBase">
+            <input id="valkey-mode-inner" role="combobox" aria-label="Valkey Mode" value="standalone">
+            <span id="valkey-mode-arrow" class="sapMInputBaseIcon"></span>
+          </div>
+          <label>Valkey Username<input id="valkey-user"></label>
+          <label>Valkey Password<input id="valkey-pass" type="password"></label>
+          <div class="sapUiFormResGridLbl"><label><bdi>Valkey TLS Certificate</bdi></label></div>
+          <div class="sapUiFormResGridEl"><input type="file" id="valkey-ca" style="opacity: 0"></div>
+          <label>Valkey Server Name<input id="valkey-server"></label>
+        </div>
         <button id="step3-next">Next Step</button>
       </section>
       <section id="gateways-step" style="display: none">
-        <label>Deployment Name<input id="gateways-deployment"></label>
-        <label>IstioGateways (main namespace)<input id="gateways-ns"></label>
+        <label>Deployment Name<input id="gateways-deployment" value="IstioGateways"></label>
+        <label>IstioGateways (main namespace)<input id="gateways-ns" value="istio-gateways"></label>
         <button id="step4-next">Next Step</button>
       </section>
       <section id="review-step" style="display: none">
@@ -2084,6 +2103,25 @@ test('deploy_ui5_combobox_and_inline_step1_properties', async () => {
             <li role="option">8.49.18</li>
           </ul>
         </div>
+        <div id="db-type-popover" class="sapMPopover" hidden>
+          <ul role="listbox" class="sapMListUl">
+            <li role="option">Internal</li>
+            <li role="option">PostgreSQL</li>
+          </ul>
+        </div>
+        <div id="ds-type-popover" class="sapMPopover" hidden>
+          <ul role="listbox" class="sapMListUl">
+            <li role="option">Internal</li>
+            <li role="option">Redis</li>
+            <li role="option">Valkey</li>
+          </ul>
+        </div>
+        <div id="valkey-mode-popover" class="sapMPopover" hidden>
+          <ul role="listbox" class="sapMListUl">
+            <li role="option">standalone</li>
+            <li role="option">cluster</li>
+          </ul>
+        </div>
       </div>
       <output id="deployed">false</output>
       <output id="version-clicked">none</output>
@@ -2093,21 +2131,23 @@ test('deploy_ui5_combobox_and_inline_step1_properties', async () => {
           sections.forEach(s => document.getElementById(s).style.display = 'none');
           document.getElementById(id).style.display = 'block';
         }
+        function hideAllPopovers(exceptId) {
+          document.querySelectorAll('#sap-ui-static .sapMPopover').forEach(p => {
+            if (p.id !== exceptId) p.hidden = true;
+          });
+        }
         document.getElementById('deploy-solution').onclick = () => showOnly('step1-section');
         document.getElementById('view--solutionsList-arrow').onclick = () => {
-          document.getElementById('versions-popover').hidden = true;
+          hideAllPopovers('solutions-popover');
           const pop = document.getElementById('solutions-popover');
           pop.hidden = !pop.hidden;
         };
         document.querySelectorAll('#solutions-popover li').forEach(li => {
           li.onclick = () => { document.getElementById('solutions-popover').hidden = true; };
         });
-        document.getElementById('view--ver-inner').onclick = (e) => {
-          // Simulates sap.m.ComboBox: clicking input selects text and does NOT open popover.
-          e.target.select();
-        };
+        document.getElementById('view--ver-inner').onclick = (e) => e.target.select();
         document.getElementById('view--ver-arrow').onclick = () => {
-          document.getElementById('solutions-popover').hidden = true;
+          hideAllPopovers('versions-popover');
           const pop = document.getElementById('versions-popover');
           pop.hidden = !pop.hidden;
         };
@@ -2118,17 +2158,58 @@ test('deploy_ui5_combobox_and_inline_step1_properties', async () => {
             document.getElementById('versions-popover').hidden = true;
           };
         });
+        document.getElementById('db-type-arrow').onclick = () => {
+          hideAllPopovers('db-type-popover');
+          const pop = document.getElementById('db-type-popover');
+          pop.hidden = !pop.hidden;
+        };
+        document.querySelectorAll('#db-type-popover li').forEach(li => {
+          li.onclick = () => {
+            document.getElementById('db-type-inner').value = li.textContent;
+            document.getElementById('postgres-fields').style.display = li.textContent === 'PostgreSQL' ? 'block' : 'none';
+            document.getElementById('db-type-popover').hidden = true;
+          };
+        });
+        document.getElementById('ds-type-arrow').onclick = () => {
+          hideAllPopovers('ds-type-popover');
+          const pop = document.getElementById('ds-type-popover');
+          pop.hidden = !pop.hidden;
+        };
+        document.querySelectorAll('#ds-type-popover li').forEach(li => {
+          li.onclick = () => {
+            document.getElementById('ds-type-inner').value = li.textContent;
+            document.getElementById('valkey-fields').style.display = li.textContent === 'Valkey' ? 'block' : 'none';
+            document.getElementById('ds-type-popover').hidden = true;
+          };
+        });
+        document.getElementById('valkey-mode-arrow').onclick = () => {
+          hideAllPopovers('valkey-mode-popover');
+          const pop = document.getElementById('valkey-mode-popover');
+          pop.hidden = !pop.hidden;
+        };
+        document.querySelectorAll('#valkey-mode-popover li').forEach(li => {
+          li.onclick = () => {
+            document.getElementById('valkey-mode-inner').value = li.textContent;
+            document.getElementById('valkey-mode-popover').hidden = true;
+          };
+        });
         document.getElementById('shared-fs').onclick = () => {
           const el = document.getElementById('shared-fs');
           const next = el.getAttribute('aria-checked') !== 'true';
           el.setAttribute('aria-checked', String(next));
           document.getElementById('storage-class-wrap').style.display = next ? 'inline-block' : 'none';
+          // Simulate UI5 re-rendering Solution Properties and wiping previously typed values.
+          document.getElementById('vhost').value = '';
+          document.getElementById('key-alias').value = '';
         };
         document.getElementById('http-enable').onclick = () => {
           const el = document.getElementById('http-enable');
           el.setAttribute('aria-checked', String(el.getAttribute('aria-checked') !== 'true'));
         };
-        document.getElementById('step1-next').onclick = () => showOnly('dependencies-step');
+        document.getElementById('step1-next').onclick = () => {
+          if (!document.getElementById('vhost').value || !document.getElementById('key-alias').value) return;
+          showOnly('dependencies-step');
+        };
         document.getElementById('step2-next').onclick = () => showOnly('services-step');
         document.getElementById('step3-next').onclick = () => showOnly('gateways-step');
         document.getElementById('step4-next').onclick = () => showOnly('review-step');
@@ -2149,8 +2230,8 @@ test('deploy_ui5_combobox_and_inline_step1_properties', async () => {
         gatewaysDeployment: 'pr-176-eic-gateways',
       },
       services: {
-        postgres: { host: 'h', port: '5432', database: 'd', username: 'u', password: 'pw' },
-        datastore: { type: 'valkey-cluster', address: 'a', mode: 'cluster', password: 'pw', serverName: 's', username: '' },
+        postgres: { host: 'pg.svc', port: '5432', database: 'edgedb', username: 'u', password: 'pw' },
+        datastore: { type: 'valkey-cluster', address: 'valkey.svc:6379', mode: 'cluster', password: 'pw', serverName: 'rec.svc', username: '' },
       },
       files: { postgresCA, redisCA },
     };
@@ -2165,6 +2246,12 @@ test('deploy_ui5_combobox_and_inline_step1_properties', async () => {
     assert.equal(await page.locator('#shared-fs').getAttribute('aria-checked'), 'true');
     assert.equal(await page.locator('#http-enable').getAttribute('aria-checked'), 'false');
     assert.equal(await page.locator('#storage-class').inputValue(), 'nfs-rwx');
+    assert.equal(await page.locator('#services-deployment').inputValue(), 'pr-176-eic-services');
+    assert.equal(await page.locator('#pg-host').inputValue(), 'pg.svc');
+    assert.equal(await page.locator('#valkey-addr').inputValue(), 'valkey.svc:6379');
+    assert.equal(await page.locator('#valkey-mode-inner').inputValue(), 'cluster');
+    assert.equal(await page.locator('#pg-ca').evaluate((el) => el.files?.[0]?.name), 'postgres-ca.crt');
+    assert.equal(await page.locator('#valkey-ca').evaluate((el) => el.files?.[0]?.name), 'redis-ca.pem');
     assert.equal(await page.locator('#deployed').innerText(), 'true');
   } finally {
     await page.close();
