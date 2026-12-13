@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { openDropdown, resolveComboTrigger, selectDropdownOption } from './elm-pages.mjs';
+import { setBoxState } from './registration.mjs';
 
 export const ARTIFACTS = [
   { pkg: 'APIMUsecases', artifact: 'ipfilterAPI' },
@@ -123,7 +124,7 @@ async function configureKeystoreRuntimes(page, runtimes) {
         : page.getByRole('option', { name: want, exact: true }).first();
       await opt.click();
     }
-    return;
+    return { deselectedCount: 0 };
   }
 
   const optionRows = dropdown.list.locator('li[role="option"], li.sapMLIB, [role="option"]');
@@ -146,9 +147,11 @@ async function configureKeystoreRuntimes(page, runtimes) {
   }));
 
   // Deselect deleted runtimes highlighted in red so deploying does not fail on stale targets.
+  let deselectedCount = 0;
   for (const item of items) {
     if (item.isRed && item.checked) {
       await clickOptionCheckbox(optionRows.nth(item.index));
+      deselectedCount += 1;
     }
   }
 
@@ -182,6 +185,35 @@ async function configureKeystoreRuntimes(page, runtimes) {
       await dropdown.list.waitFor({ state: 'hidden', timeout: 2000 }).catch(() => {});
     }
   }
+  return { deselectedCount };
+}
+
+async function confirmKeystoreRemovalIfPrompted(page, { expected }) {
+  const confirmText = page.getByText('Confirm the removal of the existing keystore', { exact: true }).first();
+  await confirmText.waitFor({
+    state: 'visible',
+    timeout: expected ? 5000 : (page.url().startsWith('about:') ? 100 : 1000),
+  }).catch(() => {});
+
+  if (!(await confirmText.isVisible().catch(() => false))) {
+    return;
+  }
+
+  const byRole = page.getByRole('checkbox', { name: /Confirm the removal of the existing keystore/i }).first();
+  if (await byRole.count() > 0) {
+    await setBoxState(page, byRole, 'Confirm the removal of the existing keystore', true);
+  } else {
+    const precedingCb = confirmText.locator('xpath=preceding::*[@role="checkbox" or self::input[@type="checkbox"]][1]').first();
+    if (await precedingCb.isVisible().catch(() => false)) {
+      await setBoxState(page, precedingCb, 'Confirm the removal of the existing keystore', true);
+    } else {
+      await confirmText.click();
+    }
+  }
+
+  const confirmBtn = page.getByRole('button', { name: 'Confirm', exact: true }).first();
+  await confirmBtn.click();
+  await confirmText.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
 }
 
 export const isPages = {
@@ -207,10 +239,13 @@ export const isPages = {
     await page.getByRole('button', { name: 'Edit', exact: true }).click();
 
     // Deselect deleted red runtimes and select all target runtimes from Runtimes combobox
-    await configureKeystoreRuntimes(page, runtimes);
+    const { deselectedCount } = await configureKeystoreRuntimes(page, runtimes);
 
     // Click Deploy
     await page.getByRole('button', { name: 'Deploy', exact: true }).click();
+
+    // Confirm removal when deselected runtimes trigger the Confirmation dialog
+    await confirmKeystoreRemovalIfPrompted(page, { expected: deselectedCount > 0 });
 
     // Handle notifications dialog if it appears - wait briefly for it
     await page.waitForTimeout(100);
