@@ -480,3 +480,52 @@ test('login_retries_transient_navigation_errors', async () => folderTest(async (
   assert.equal(outcome, 'edge-node-deleted');
   assert.ok(waitCalls >= 2);
 }));
+
+test('auto_install_version_chains_resolved_upgrade_without_explicit_upgrade_param', async () => folderTest(async (directory) => {
+  const cluster = createFakeCluster({ 'approval-second-test-round': null, 'approval-teardown': 'True' });
+  let upgradeVersionReceived = null;
+  const h = harness({
+    cluster,
+    flows: {
+      async deploy(ctx) {
+        ctx.onResolvedUpgradeVersion?.('8.49.19');
+        return 'deployed';
+      },
+      async upgrade(ctx) {
+        upgradeVersionReceived = ctx.version;
+        return 'upgraded';
+      },
+    },
+  });
+  const outcome = await main(environment(directory, {
+    SAP_EIC_INSTALL_VERSION: '8.49',
+    SAP_EIC_UPGRADE_VERSION: '',
+  }), h.deps);
+  assert.equal(outcome, 'edge-node-deleted');
+  assert.equal(upgradeVersionReceived, '8.49.19');
+  assert.equal(await readFile(join(directory, 'upgrade-outcome'), 'utf8'), 'upgraded');
+}));
+
+test('auto_install_version_falls_back_to_spec_when_deploy_did_not_resolve', async () => folderTest(async (directory) => {
+  const cluster = createFakeCluster({ 'approval-second-test-round': null, 'approval-teardown': 'True' });
+  let upgradeVersionReceived = null;
+  const h = harness({
+    cluster,
+    flows: {
+      async deploy() {
+        return 'deployed';
+      },
+      async upgrade(ctx) {
+        upgradeVersionReceived = ctx.version;
+        return 'upgraded';
+      },
+    },
+  });
+  const outcome = await main(environment(directory, {
+    SAP_EIC_INSTALL_VERSION: '8.49',
+    SAP_EIC_UPGRADE_VERSION: '',
+  }), h.deps);
+  assert.equal(outcome, 'edge-node-deleted');
+  assert.equal(upgradeVersionReceived, '8.49');
+  assert.equal(await readFile(join(directory, 'upgrade-outcome'), 'utf8'), 'upgraded');
+}));

@@ -121,7 +121,7 @@ export async function runIntegrationFlow({ page, steps, isSteps, cells, waitForL
 }
 
 export async function runDeployFlow(ctx) {
-  const { page, steps, isSteps, inputs, clusterEdgeNodeId, leftoverPolicy, loadCells, s3, s3Prefix, dir, waitForTask, meshTask, loadKubeconfig, fetchElm, elmInit, password, recordNode, readNodeRecord, waitForLogin, log, pollMs, timeoutMs } = ctx;
+  const { page, steps, isSteps, inputs, clusterEdgeNodeId, leftoverPolicy, loadCells, s3, s3Prefix, dir, waitForTask, meshTask, loadKubeconfig, fetchElm, elmInit, password, recordNode, readNodeRecord, onResolvedUpgradeVersion, waitForLogin, log, pollMs, timeoutMs } = ctx;
   const { clusterName } = inputs;
 
   let nodeUrl = null;
@@ -251,7 +251,10 @@ export async function runDeployFlow(ctx) {
 
     if (!status) {
       // null: deploy from scratch
-      await withLogin(page, steps, () => steps.deployEic(page, { clusterName, cell }), { waitForLogin, reopen: reopenNode });
+      const deployed = await withLogin(page, steps, () => steps.deployEic(page, { clusterName, cell, log }), { waitForLogin, reopen: reopenNode });
+      if (deployed?.upgradeVersion) {
+        onResolvedUpgradeVersion?.(deployed.upgradeVersion);
+      }
     } else if (status.operation === 'Initial' || status.operation === 'Prepared') {
       // Initial/Prepared: skip deployEic, will download zip and resume
     } else if (status.operation === 'Successful') {
@@ -335,9 +338,14 @@ export async function runUpgradeFlow({ page, steps, inputs, cells, version, s3, 
   await withLogin(page, steps, () => steps.openEdgeNode(page, clusterName), { waitForLogin, reopen: async () => {} });
   captureNodeUrl();
 
+  let targetVersion = version;
+
   // For each cell: upgrade EIC on the node page
   for (const cell of cells) {
-    await withLogin(page, steps, () => steps.upgradeEic(page, { clusterName, deployment: cell.deployment, version }), { waitForLogin, reopen: reopenNode });
+    const resolved = await withLogin(page, steps, () => steps.upgradeEic(page, { clusterName, deployment: cell.deployment, version: targetVersion, log }), { waitForLogin, reopen: reopenNode });
+    if (typeof resolved === 'string' && resolved) {
+      targetVersion = resolved;
+    }
   }
 
   // Track which cells have been handled for Prepared
@@ -351,7 +359,7 @@ export async function runUpgradeFlow({ page, steps, inputs, cells, version, s3, 
     clusterName,
     statusReader: (cell) => steps.eicDeploymentStatus(page, { clusterName, deployment: cell.deployment }),
     isComplete: null, // Using onRound callback instead
-    isPending: (cells, statuses, i) => !statuses || !statuses[i] || statuses[i].operation !== 'Successful' || statuses[i].version !== version,
+    isPending: (cells, statuses, i) => !statuses || !statuses[i] || statuses[i].operation !== 'Successful' || statuses[i].version !== targetVersion,
     waitForLogin,
     reopenNode,
     pollMs,
@@ -391,7 +399,7 @@ export async function runUpgradeFlow({ page, steps, inputs, cells, version, s3, 
       }
 
       // Check if all cells are Successful at the new version
-      return statuses.every(status => status && status.operation === 'Successful' && status.version === version);
+      return statuses.every(status => status && status.operation === 'Successful' && status.version === targetVersion);
     },
   });
 

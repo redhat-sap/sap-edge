@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { chromium } from 'playwright';
-import { elmPages } from './elm-pages.mjs';
+import { elmPages, isAutoVersionSpec, resolveEicVersionPair, resolveHighestEicVersion } from './elm-pages.mjs';
 
 let browser;
 before(async () => {
@@ -1730,5 +1730,274 @@ test('deploy_ui5_popover_solution_not_offered_hands_over', async () => {
       /Solution Edge Integration Cell \(prod\) is not offered by ELM/
     );
     assert.equal(await page.locator('#deployed').innerText(), 'false');
+  } finally { await page.close(); }
+});
+
+test('version_pair_resolution_rules', async () => {
+  assert.equal(isAutoVersionSpec('8.49'), true);
+  assert.equal(isAutoVersionSpec('auto'), true);
+  assert.equal(isAutoVersionSpec('8.49.18'), false);
+  assert.equal(isAutoVersionSpec(''), false);
+
+  assert.deepEqual(
+    resolveEicVersionPair(['8.49.9', '8.49.10', '8.49.11'], '8.49'),
+    { installVersion: '8.49.10', upgradeVersion: '8.49.11' }
+  );
+  assert.deepEqual(
+    resolveEicVersionPair(['8.50.0', '8.49.19', '8.49.16'], '8.49'),
+    { installVersion: '8.49.16', upgradeVersion: '8.49.19' }
+  );
+  assert.deepEqual(
+    resolveEicVersionPair(['8.49.20-latest-20260211123225', 'Not Available', '8.49.19', '8.49.18'], '8.49'),
+    { installVersion: '8.49.18', upgradeVersion: '8.49.19' }
+  );
+  assert.deepEqual(
+    resolveEicVersionPair(['8.50.0', '8.49.19', '8.49.18'], 'auto'),
+    { installVersion: '8.49.19', upgradeVersion: '8.50.0' }
+  );
+  assert.equal(resolveHighestEicVersion(['8.50.0', '8.49.19', '8.49.18'], '8.49'), '8.49.19');
+  assert.equal(resolveHighestEicVersion(['8.50.0', '8.49.19', '8.49.18'], 'auto'), '8.50.0');
+
+  assert.throws(
+    () => resolveEicVersionPair(['8.50.0', '8.49.19'], '8.49'),
+    /Only one release EIC version \(8\.49\.19\) matching 8\.49/
+  );
+  assert.throws(
+    () => resolveEicVersionPair(['8.50.0', '8.49.20-latest'], '8.49'),
+    /No release EIC versions matching 8\.49/
+  );
+  assert.throws(
+    () => resolveHighestEicVersion(['8.50.0'], '8.49'),
+    /No release EIC versions matching 8\.49/
+  );
+});
+
+test('deploy_auto_minor_selects_second_highest_and_returns_highest', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  const dir = await mkdtemp(join(tmpdir(), 'deploy-auto-ver-test-'));
+  const postgresCA = join(dir, 'postgres-ca.crt');
+  const redisCA = join(dir, 'redis-ca.pem');
+  await writeFile(postgresCA, 'fake-ca\n');
+  await writeFile(redisCA, 'fake-ca\n');
+  const logs = [];
+  try {
+    await page.setContent(`
+      <style>
+        .arrow-icon { display: inline-block; min-width: 24px; min-height: 20px; padding: 4px; }
+        .sapMSelectList { list-style: none; padding: 4px; margin: 0; }
+        .sapMSelectList li { min-height: 20px; padding: 4px; }
+      </style>
+      <button id="deploy-solution">Deploy Solution</button>
+      <section id="solution-step" style="display: none">
+        <div role="combobox" aria-label="Solution">
+          <span class="selected">Edge Integration Cell (dev)</span>
+          <span id="view--solutionsList-arrow" class="arrow-icon"></span>
+        </div>
+        <label>Deployment Name<input id="deployment-name"></label>
+        <div role="combobox" aria-label="Version">
+          <span class="selected"></span>
+          <span id="view--versionCombo-arrow" class="arrow-icon"></span>
+        </div>
+        <button id="step1">Next Step</button>
+      </section>
+      <section id="namespace-step" style="display: none">
+        <div id="deploy--namespacesForm--Form--Grid">
+          <label>Edge Integration Cell (main namespace)<input id="main-ns"></label>
+          <label>Edge Security Artifact Secrets<input id="secrets-ns"></label>
+          <label>Edge Local Authorization<input id="ela-ns"></label>
+          <label>Default Virtual Host<input id="vhost"></label>
+          <label>Default Virtual Host Key Alias<input id="key-alias"></label>
+          <label><input type="checkbox" id="shared-fs">Enable shared file system</label>
+          <label>Shared File System Storage<input id="storage-class"></label>
+        </div>
+        <button id="step2a">Next Step</button>
+      </section>
+      <section id="step2" style="display: none">
+        <button id="step2-next">Next Step</button>
+      </section>
+      <section id="services-step" style="display: none">
+        <label>Deployment Name<input id="services-deployment"></label>
+        <label>Edge Integration Cell<input id="services-ns"></label>
+        <label>PostgreSQL Hostname<input id="pg-host"></label>
+        <label>PostgreSQL Port<input id="pg-port"></label>
+        <label>PostgreSQL DB Name<input id="pg-db"></label>
+        <label>PostgreSQL Username<input id="pg-user"></label>
+        <label>PostgreSQL Password<input id="pg-pass" type="password"></label>
+        <input type="file" id="pg-ca" role="button" title="Activate to Select a File" aria-label="Browse or drop a file">
+        <label>Redis Addresses<input id="redis-addr"></label>
+        <label>Redis Password<input id="redis-pass" type="password"></label>
+        <input type="file" id="redis-ca" role="button" title="Activate to Select a File" aria-label="Browse or drop a file">
+        <label>Redis Server Name<input id="redis-server"></label>
+        <button id="step3">Next Step</button>
+      </section>
+      <section id="gateways-step" style="display: none">
+        <label>Deployment Name<input id="gateways-deployment"></label>
+        <label>IstioGateways (main namespace)<input id="gateways-ns"></label>
+        <button id="step4">Next Step</button>
+      </section>
+      <section id="review-step" style="display: none">
+        <button id="deploy" title="Default Action">Deploy</button>
+      </section>
+      <div id="sap-ui-static">
+        <div id="solutions-popover" class="sapMPopover" hidden>
+          <ul role="listbox" class="sapMSelectList">
+            <li role="option">Edge Integration Cell (dev)</li>
+          </ul>
+        </div>
+        <div id="versions-popover" class="sapMPopover" hidden>
+          <ul role="listbox" class="sapMSelectList">
+            <li role="option">8.50.0</li>
+            <li role="option">8.49.19</li>
+            <li role="option">8.49.16</li>
+            <li role="option">8.49.20-latest-20260211</li>
+          </ul>
+        </div>
+      </div>
+      <output id="deployed">false</output>
+      <output id="version-clicked">none</output>
+      <script>
+        const sections = ['solution-step', 'namespace-step', 'step2', 'services-step', 'gateways-step', 'review-step'];
+        function showOnly(id) {
+          sections.forEach(s => document.getElementById(s).style.display = 'none');
+          document.getElementById(id).style.display = 'block';
+        }
+        document.getElementById('deploy-solution').onclick = () => showOnly('solution-step');
+        document.getElementById('view--solutionsList-arrow').onclick = () => {
+          document.getElementById('versions-popover').hidden = true;
+          const pop = document.getElementById('solutions-popover');
+          pop.hidden = !pop.hidden;
+        };
+        document.querySelectorAll('#solutions-popover li').forEach(li => {
+          li.onclick = () => { document.getElementById('solutions-popover').hidden = true; };
+        });
+        document.getElementById('view--versionCombo-arrow').onclick = () => {
+          document.getElementById('solutions-popover').hidden = true;
+          const pop = document.getElementById('versions-popover');
+          pop.hidden = !pop.hidden;
+        };
+        document.querySelectorAll('#versions-popover li').forEach(li => {
+          li.onclick = () => {
+            document.getElementById('version-clicked').textContent = li.textContent;
+            document.getElementById('versions-popover').hidden = true;
+          };
+        });
+        document.getElementById('step1').onclick = () => showOnly('namespace-step');
+        document.getElementById('step2a').onclick = () => showOnly('step2');
+        document.getElementById('step2-next').onclick = () => showOnly('services-step');
+        document.getElementById('step3').onclick = () => showOnly('gateways-step');
+        document.getElementById('step4').onclick = () => showOnly('review-step');
+        document.getElementById('deploy').onclick = () => document.getElementById('deployed').textContent = 'true';
+      </script>
+    `);
+
+    const cell = {
+      deployment: 'pr-1-eic-1',
+      eic: {
+        solution: 'Edge Integration Cell (dev)',
+        version: '8.49',
+        namespaces: { main: 'edge-icell-1', secrets: 'edge-icell-secrets-1', ela: 'edge-icell-ela-1', services: 'edge-icell-services-1', gateways: 'istio-gateways-1' },
+        virtualHost: 'eic-1.apps.x',
+        keyAlias: 'slv-ic',
+        sharedFsStorageClass: 'nfs-rwx',
+        servicesDeployment: 'pr-1-eic-1-services',
+        gatewaysDeployment: 'pr-1-eic-1-gateways',
+      },
+      services: {
+        postgres: { host: 'h', port: 'p', database: 'd', username: 'u', password: 'pw' },
+        datastore: { type: 'redis', address: 'a', mode: 'standalone', password: 'pw', serverName: 's', username: '' },
+      },
+      files: { postgresCA, redisCA },
+    };
+
+    const resolved = await elmPages.deployEic(page, { clusterName: 'hcp-x', cell, log: (m) => logs.push(m) });
+    assert.deepEqual(resolved, { installVersion: '8.49.16', upgradeVersion: '8.49.19' });
+    assert.equal(await page.locator('#version-clicked').innerText(), '8.49.16');
+    assert.equal(await page.locator('#deployed').innerText(), 'true');
+    assert.ok(logs.some((m) => m.includes('8.49.16') && m.includes('8.49.19')));
+  } finally {
+    await page.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('upgrade_auto_minor_selects_highest_and_returns_resolved_version', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  const logs = [];
+  try {
+    await page.setContent(`
+      <style>
+        div, button { min-height: 20px; padding: 4px; }
+      </style>
+      <div role="grid" aria-label="All Deployments">
+        <div id="row"><span>pr-1-eic-1</span> <span>8.49.18</span></div>
+      </div>
+      <button id="operations-label" aria-label="Operations" style="display: none">Operations</button>
+      <dialog id="operations-menu" style="display: none">
+        <div id="upgrade-option">Upgrade</div>
+      </dialog>
+      <section id="upgrade-wizard" style="display: none">
+        <div id="upgrade--versionsListUpgrade-list">
+          <div>8.50.0</div>
+          <div>8.49.19</div>
+          <div>8.49.18</div>
+        </div>
+        <button id="step1">Next Step</button>
+        <button id="step2" style="display: none">Next Step</button>
+        <button id="step3" style="display: none">Next Step</button>
+        <button id="step4" style="display: none">Next Step</button>
+        <button id="upgrade-btn" style="display: none">Upgrade</button>
+      </section>
+      <output id="upgraded">false</output>
+      <output id="version-clicked">none</output>
+      <script>
+        document.getElementById('row').onclick = () => {
+          document.getElementById('operations-label').style.display = 'block';
+        };
+        document.getElementById('operations-label').onclick = () => {
+          document.getElementById('operations-menu').style.display = 'block';
+        };
+        document.getElementById('upgrade-option').onclick = () => {
+          document.getElementById('operations-menu').style.display = 'none';
+          document.getElementById('upgrade-wizard').style.display = 'block';
+        };
+        document.querySelectorAll('#upgrade--versionsListUpgrade-list div').forEach(div => {
+          div.onclick = () => {
+            document.getElementById('version-clicked').textContent = div.textContent;
+          };
+        });
+        document.getElementById('step1').onclick = () => {
+          document.getElementById('step1').style.display = 'none';
+          document.getElementById('step2').style.display = 'block';
+        };
+        document.getElementById('step2').onclick = () => {
+          document.getElementById('step2').style.display = 'none';
+          document.getElementById('step3').style.display = 'block';
+        };
+        document.getElementById('step3').onclick = () => {
+          document.getElementById('step3').style.display = 'none';
+          document.getElementById('step4').style.display = 'block';
+        };
+        document.getElementById('step4').onclick = () => {
+          document.getElementById('step4').style.display = 'none';
+          document.getElementById('upgrade-btn').style.display = 'block';
+        };
+        document.getElementById('upgrade-btn').onclick = () => {
+          document.getElementById('upgraded').textContent = 'true';
+        };
+      </script>
+    `);
+
+    const resolved = await elmPages.upgradeEic(page, {
+      clusterName: 'hcp-x',
+      deployment: 'pr-1-eic-1',
+      version: '8.49',
+      log: (m) => logs.push(m),
+    });
+    assert.equal(resolved, '8.49.19');
+    assert.equal(await page.locator('#version-clicked').innerText(), '8.49.19');
+    assert.equal(await page.locator('#upgraded').innerText(), 'true');
+    assert.ok(logs.some((m) => m.includes('8.49.19')));
   } finally { await page.close(); }
 });

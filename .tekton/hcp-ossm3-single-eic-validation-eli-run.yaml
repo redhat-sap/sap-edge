@@ -121,9 +121,9 @@ spec:
     #   value: "https://YOUR-TENANT/comsapclmedgelm.comsapclmedgelm/index.html"
     # - name: sapBrowserImage
     #   value: "quay.apps.eic.ocp.sap.local/sap_elm_eic/sap-browser:YOUR_TAG"
-    # Empty: the version ELM preselects / no upgrade
-    # - name: sapEicInstallVersion
-    #   value: ""
+    # Empty: ELM preselected / no upgrade. "X.Y" or "auto": 2nd-highest install + highest Round 2 upgrade.
+    - name: sapEicInstallVersion
+      value: "8.49"
     # - name: sapEicUpgradeVersion
     #   value: ""
     # - name: sapBrowserKeepAliveMinutes

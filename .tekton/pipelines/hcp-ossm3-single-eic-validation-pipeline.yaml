@@ -204,11 +204,11 @@ spec:
       default: "slv-ic"
     - name: sapEicInstallVersion
       type: string
-      description: "EIC version the browser deploys; empty (default): the version ELM preselects. A version ELM does not offer hands over"
+      description: "EIC version the browser deploys: exact X.Y.Z, X.Y or auto (2nd-highest release install + highest Round 2 upgrade), or empty (ELM preselected). Hands over if unresolvable"
       default: ""
     - name: sapEicUpgradeVersion
       type: string
-      description: "EIC version for an upgrade; empty (default): no upgrade"
+      description: "EIC version for Round 2 upgrade: exact X.Y.Z, X.Y or auto (highest matching release), or empty (none unless sapEicInstallVersion is X.Y or auto)"
       default: ""
 
     # --- Pipeline control ---

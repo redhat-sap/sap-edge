@@ -14,10 +14,63 @@ function notMapped(method) {
 }
 
 /**
- * Click a dropdown trigger and choose an exact option from either a SAP UI5
- * root-level popover listbox or an inline `.list` element.
+ * Return true when `spec` requests automatic resolution (`"auto"` or `"<major>.<minor>"`).
  */
-export async function selectDropdownOption(page, trigger, value, { notOfferedMessage } = {}) {
+export function isAutoVersionSpec(spec) {
+  return spec === 'auto' || /^\d+\.\d+$/.test(spec ?? '');
+}
+
+function sortReleaseVersionsDesc(rawTexts, spec) {
+  const minorMatch = /^(?<major>\d+)\.(?<minor>\d+)$/.exec(spec ?? '');
+  const seen = new Set();
+  const parsed = [];
+  for (const text of rawTexts) {
+    for (const rawLine of String(text ?? '').split(/\r?\n/)) {
+      const candidate = rawLine.trim();
+      const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(candidate);
+      if (!match) continue;
+      if (minorMatch && (match[1] !== minorMatch.groups.major || match[2] !== minorMatch.groups.minor)) {
+        continue;
+      }
+      if (seen.has(candidate)) continue;
+      seen.add(candidate);
+      parsed.push({
+        version: candidate,
+        parts: [Number(match[1]), Number(match[2]), Number(match[3])],
+      });
+    }
+  }
+  parsed.sort((a, b) => (b.parts[0] - a.parts[0]) || (b.parts[1] - a.parts[1]) || (b.parts[2] - a.parts[2]));
+  return parsed.map((entry) => entry.version);
+}
+
+/**
+ * Given offered version strings and an auto spec (`"auto"` or `"<major>.<minor>"`),
+ * pick the second-highest release version for install and the highest for upgrade.
+ */
+export function resolveEicVersionPair(rawTexts, spec) {
+  const sorted = sortReleaseVersionsDesc(rawTexts, spec);
+  if (sorted.length === 0) {
+    throw new SetupError(`No release EIC versions matching ${spec} are offered by ELM.`);
+  }
+  if (sorted.length === 1) {
+    throw new SetupError(`Only one release EIC version (${sorted[0]}) matching ${spec} is offered by ELM; need at least two for automatic install and upgrade.`);
+  }
+  return { installVersion: sorted[1], upgradeVersion: sorted[0] };
+}
+
+/**
+ * Pick the highest offered 3-part release version matching `spec` (`"auto"` or `"<major>.<minor>"`).
+ */
+export function resolveHighestEicVersion(rawTexts, spec) {
+  const sorted = sortReleaseVersionsDesc(rawTexts, spec);
+  if (sorted.length === 0) {
+    throw new SetupError(`No release EIC versions matching ${spec} are offered by ELM.`);
+  }
+  return sorted[0];
+}
+
+async function openDropdown(page, trigger) {
   await trigger.click();
   // SAP UI5 renders Select/ComboBox popups at document root (#sap-ui-static / .sapMPopover)
   // with role="listbox" and role="option", while unit-test fixtures nest a .list inside the trigger.
@@ -27,13 +80,36 @@ export async function selectDropdownOption(page, trigger, value, { notOfferedMes
   const inlineList = trigger.locator('.list:visible').first();
   await popoverList.or(inlineList).waitFor({ state: 'visible', timeout: 10000 }).catch(() => {});
 
-  let option;
   if (await popoverList.isVisible()) {
-    option = popoverList.getByRole('option', { name: value, exact: true })
-      .or(popoverList.getByText(value, { exact: true }))
+    return { list: popoverList, mode: 'popover' };
+  }
+  if (await inlineList.isVisible()) {
+    return { list: inlineList, mode: 'inline' };
+  }
+  return { list: null, mode: 'fallback' };
+}
+
+async function readListOptionTexts(list) {
+  if (!list) return [];
+  for (const locator of [
+    list.getByRole('option'),
+    list.locator('li'),
+    list.locator(':scope > div'),
+  ]) {
+    const texts = await locator.allInnerTexts().catch(() => []);
+    if (texts.length > 0) return texts;
+  }
+  return [];
+}
+
+async function clickDropdownOption(page, { list, mode }, value, { notOfferedMessage } = {}) {
+  let option;
+  if (mode === 'popover') {
+    option = list.getByRole('option', { name: value, exact: true })
+      .or(list.getByText(value, { exact: true }))
       .first();
-  } else if (await inlineList.isVisible()) {
-    option = inlineList.getByText(value, { exact: true }).first();
+  } else if (mode === 'inline') {
+    option = list.getByText(value, { exact: true }).first();
   } else {
     option = page.getByRole('option', { name: value, exact: true }).first();
   }
@@ -45,6 +121,15 @@ export async function selectDropdownOption(page, trigger, value, { notOfferedMes
     }
   }
   await option.click();
+}
+
+/**
+ * Click a dropdown trigger and choose an exact option from either a SAP UI5
+ * root-level popover listbox or an inline `.list` element.
+ */
+export async function selectDropdownOption(page, trigger, value, { notOfferedMessage } = {}) {
+  const dropdown = await openDropdown(page, trigger);
+  await clickDropdownOption(page, dropdown, value, { notOfferedMessage });
 }
 
 export const elmPages = {
@@ -217,7 +302,7 @@ export const elmPages = {
     }
   },
 
-  async deployEic(page, { clusterName, cell }) {
+  async deployEic(page, { clusterName, cell, log }) {
     const deployBtn = page.getByRole('button', { name: 'Deploy Solution', exact: true });
     const initTab = page.getByText('Initialize Edge Node', { exact: true }).first();
     const deadline = Date.now() + 180000;
@@ -248,15 +333,24 @@ export const elmPages = {
     }
     // If solution is empty, keep the preselected solution
 
-    // Handle version: if provided and not empty, check if it's offered
+    // Handle version: if provided and not empty, check if it's offered (or resolve auto/major.minor pair)
+    let resolvedVersions = { installVersion: cell.eic.version || '', upgradeVersion: '' };
     if (cell.eic.version) {
       const versionArrow = page.locator('[id$="--versionCombo-arrow"]');
       const versionCombo = await versionArrow.count() > 0
         ? versionArrow.first()
         : page.getByRole('combobox', { name: 'Version' }).first();
-      await selectDropdownOption(page, versionCombo, cell.eic.version, {
-        notOfferedMessage: `EIC version ${cell.eic.version} is not offered by ELM.`,
-      });
+      const dropdown = await openDropdown(page, versionCombo);
+      if (isAutoVersionSpec(cell.eic.version)) {
+        const offered = await readListOptionTexts(dropdown.list);
+        resolvedVersions = resolveEicVersionPair(offered, cell.eic.version);
+        log?.(`Resolved EIC versions for "${cell.eic.version}": install ${resolvedVersions.installVersion}, upgrade ${resolvedVersions.upgradeVersion}`);
+        await clickDropdownOption(page, dropdown, resolvedVersions.installVersion);
+      } else {
+        await clickDropdownOption(page, dropdown, cell.eic.version, {
+          notOfferedMessage: `EIC version ${cell.eic.version} is not offered by ELM.`,
+        });
+      }
     }
     // If version is empty, keep the preselected version
 
@@ -321,6 +415,7 @@ export const elmPages = {
     // Final step: Deploy
     await page.getByRole('button', { name: 'Next Step', exact: true }).click();
     await page.getByRole('button', { name: 'Deploy', description: 'Default Action' }).click();
+    return resolvedVersions;
   },
 
   async downloadEicZip(page, { clusterName, deployment, dir }) {
@@ -392,7 +487,7 @@ export const elmPages = {
     return null;
   },
 
-  async upgradeEic(page, { clusterName, deployment, version }) {
+  async upgradeEic(page, { clusterName, deployment, version, log }) {
     // Find the deployment row and click it to open Operations menu
     const table = page.getByRole('grid', { name: 'All Deployments', exact: true });
     const row = table.getByText(deployment, { exact: true });
@@ -406,9 +501,16 @@ export const elmPages = {
 
     // Select the version from the list
     const versionList = page.locator('[id$="--versionsListUpgrade-list"]');
-    const versionOption = versionList.getByText(version, { exact: true });
+    await versionList.waitFor({ state: 'visible', timeout: 10000 }).catch(() => {});
+    let targetVersion = version;
+    if (isAutoVersionSpec(version)) {
+      const offered = await readListOptionTexts(versionList);
+      targetVersion = resolveHighestEicVersion(offered, version);
+      log?.(`Resolved EIC upgrade version for "${version}": ${targetVersion}`);
+    }
+    const versionOption = versionList.getByText(targetVersion, { exact: true });
     if (await versionOption.count() === 0) {
-      throw new SetupError(`EIC version ${version} is not offered by ELM.`);
+      throw new SetupError(`EIC version ${targetVersion} is not offered by ELM.`);
     }
     await versionOption.click();
 
@@ -420,6 +522,7 @@ export const elmPages = {
 
     // Click Upgrade button
     await page.getByRole('button', { name: 'Upgrade', exact: true }).click();
+    return targetVersion;
   },
 
   async deleteEicDeployment(page, { clusterName, deployment }) {
