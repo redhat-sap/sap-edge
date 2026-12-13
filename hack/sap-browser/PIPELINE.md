@@ -56,25 +56,30 @@ The task `hcp-sap-browser` supports single-phase runs (`deploy`, `upgrade`,
 
 - `run` (`sap-browser-session`, starts after `sap-browser-access`, so you log in
   once while the cluster is set up): chains the deploy part, optional upgrade
-  part (only when `sapEicUpgradeVersion` is set), and teardown part (when
-  `approval-teardown` is approved and `skipTeardown` is `"false"`) in a single
-  browser session with no second login.
+  part (when `sapEicUpgradeVersion` is set, or when `sapEicInstallVersion` uses
+  `<major>.<minor>` / `auto`), and teardown part (when `approval-teardown` is
+  approved and `skipTeardown` is `"false"`) in a single browser session with no
+  second login.
 - `deploy` (and the deploy part of `run`): add the Edge Node `<hostedClusterName>` with
   restricted access and the registry of the Secret `<hubClusterName>-quay-robot`
   and record it as created by this run, put the ELM zip into `elm/`, wait for
   the restricted kubeconfig, set up the Embedded Cloud Connector, deploy EIC
-  (deployment `pr-<number>-eic`, version `sapEicInstallVersion` or the one ELM
-  preselects), put the EIC zip into `edge-icell/`, wait for
+  (deployment `pr-<number>-eic`, version from `sapEicInstallVersion` — exact
+  `X.Y.Z`, automatic 2nd-highest release for `X.Y` / `auto`, or ELM's
+  preselected version when empty), put the EIC zip into `edge-icell/`, wait for
   `configure-mesh-eic`, resume the deployment, wait until it is successful, then
   deploy the keystore and the test iFlows in Integration Suite and wait until
   they are started. In `run`, writes `<s3Prefix>.browser/deploy-outcome.json`
   when finished (`deployed` or `handed-over`).
-- `upgrade` (and the upgrade part of `run` when `sapEicUpgradeVersion` is set):
-  waits for `approval-second-test-round` to open (after Round 1 tests), navigates
-  back to ELM, upgrades EIC to `sapEicUpgradeVersion`, uploads the new EIC zip,
-  and waits for `watch-eic-upgrade-resources` to write `.applied/<zip>` before
-  resuming. Skipped immediately without waiting when `sapEicUpgradeVersion` is
-  empty.
+- `upgrade` (and the upgrade part of `run` when `sapEicUpgradeVersion` is set,
+  or automatically paired from `sapEicInstallVersion: "<major>.<minor>"` /
+  `"auto"`): waits for `approval-second-test-round` to open (after Round 1
+  tests), navigates back to ELM, upgrades EIC to the resolved target version
+  (or highest matching `X.Y.Z` release when `sapEicUpgradeVersion` is `X.Y` /
+  `auto`), uploads the new EIC zip, and waits for `watch-eic-upgrade-resources`
+  to write `.applied/<zip>` before resuming. Skipped immediately without waiting
+  when both `sapEicUpgradeVersion` is empty and `sapEicInstallVersion` is empty
+  or an exact `X.Y.Z` version.
 - `teardown` (and the teardown part of `run` after `approval-teardown` is
   approved): navigates back to ELM, deletes the EIC deployment and removes the
   Edge Node, but only an Edge Node this run created; any other is handed over,
@@ -233,15 +238,28 @@ pull request):
   `wait-sap-browser-deploy` keep the default `pipeline` ServiceAccount.
 
 Optional parameters: `sapBrowserHA` (register the Edge Node as highly
-available), `sapEicInstallVersion` and `sapEicUpgradeVersion` (a version ELM
-does not offer hands over, naming it), `sapEicSolution` (default
-`Edge Integration Cell (dev)`), `sapEicKeyAlias` (default `slv-ic`),
-`sapBrowserSessionMinutes` (default empty = no extra cap, inherits the
-PipelineRun task timeout so multi-day approval gates stay covered; or set
-1-20160 as an explicit upper bound), `sapBrowserKeepAliveMinutes` (default 10,
-1-1440; interval for the background ELM keep-alive tab while idle) and
-`sapBrowserLoginMinutes` (default 30). The deployment names need the pull
-request number (`pr-<number>-eic`), which Pipelines as Code fills in.
+available), `sapEicInstallVersion` and `sapEicUpgradeVersion` (exact `X.Y.Z`,
+`<major>.<minor>`, or `auto`; a missing or unresolvable version hands over,
+naming it), `sapEicSolution` (default `Edge Integration Cell (dev)`),
+`sapEicKeyAlias` (default `slv-ic`), `sapBrowserSessionMinutes` (default empty =
+no extra cap, inherits the PipelineRun task timeout so multi-day approval gates
+stay covered; or set 1-20160 as an explicit upper bound),
+`sapBrowserKeepAliveMinutes` (default 10, 1-1440; interval for the background
+ELM keep-alive tab while idle) and `sapBrowserLoginMinutes` (default 30). The
+deployment names need the pull request number (`pr-<number>-eic`), which
+Pipelines as Code fills in.
+
+### EIC version selection
+
+| `sapEicInstallVersion` | `sapEicUpgradeVersion` | Behavior |
+|---|---|---|
+| `""` (default) | `""` (default) | Install the version ELM preselects; skip the Round 2 upgrade. |
+| `"8.49.18"` (exact `X.Y.Z`) | `""` or `"8.49.19"` | Install the exact version; upgrade in Round 2 only when `sapEicUpgradeVersion` is set. |
+| `"8.49"` (`X.Y`) or `"auto"` | `""` | From ELM's offered release versions (`X.Y.Z`; suffixed builds like `-latest-...` are ignored), install the **2nd-highest** matching release and automatically upgrade to the **highest** in Round 2. |
+| any | `"8.49"` (`X.Y`) or `"auto"` | Round 2 upgrade picks the **highest** matching `X.Y.Z` release offered in ELM's upgrade list. |
+
+If `<major>.<minor>` or `auto` matches fewer than two release versions during
+install (or zero during upgrade), `sap-browser-session` stops and hands over.
 
 ## Use it
 
@@ -261,9 +279,10 @@ request number (`pr-<number>-eic`), which Pipelines as Code fills in.
 4. `wait-sap-browser-deploy` waits for the deploy marker from `sap-browser-session`
    before opening `approval-elm-eic-iflow-deployed`. Approve it once the deploy
    part finishes and the runtime is healthy.
-5. If `sapEicUpgradeVersion` is set, wait until `sap-browser-session`'s upgrade
-   part finishes before approving `approval-second-test-round` (otherwise
-   `watch-eic-upgrade-resources` exits before the upgrade zip is applied).
+5. If `sapEicUpgradeVersion` is set (or `sapEicInstallVersion` is `<major>.<minor>`
+   or `auto`), wait until `sap-browser-session`'s upgrade part finishes before
+   approving `approval-second-test-round` (otherwise `watch-eic-upgrade-resources`
+   exits before the upgrade zip is applied).
 6. Approve `approval-teardown` when tests are done: `sap-browser-session`
    deletes the EIC deployment and Edge Node in the same browser session, and
    `teardown-hosted-cluster` runs after it.

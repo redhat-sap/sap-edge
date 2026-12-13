@@ -18,7 +18,7 @@ import { chromium } from 'playwright';
 import { inClusterClient } from './cluster-reader.mjs';
 import { fetchElmCli, runElmInit } from './elm-cli.mjs';
 import { runDeployFlow, runTeardownFlow, runUpgradeFlow } from './elm-flow.mjs';
-import { contextPassword, elmPages } from './elm-pages.mjs';
+import { contextPassword, elmPages, isAutoVersionSpec } from './elm-pages.mjs';
 import { SetupError } from './inputs.mjs';
 import { isPages } from './is-pages.mjs';
 import { getTaskRunState, waitForApprovalGate, waitForPipelineTask } from './milestones.mjs';
@@ -604,6 +604,7 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
     if (isChained) {
       const gates = profile.approvalGates ?? {};
       const waitIntervalMs = Math.min(pollMs, keepAliveMs);
+      let upgradeVersion = options.upgradeVersion ?? '';
 
       const deployOutcome = await runPart('deploy', () => flows.deploy({
         ...common,
@@ -620,15 +621,24 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
         password: newPassword(),
         recordNode,
         readNodeRecord,
+        onResolvedUpgradeVersion: (version) => {
+          if (!upgradeVersion && version) upgradeVersion = version;
+        },
       }));
       await writeDeployMarker(deployOutcome);
+
+      // If installVersion requested an auto pair without reaching deploy resolution (e.g. already deployed),
+      // keep the spec so upgradeEic resolves the highest matching release in Round 2.
+      if (!upgradeVersion && isAutoVersionSpec(options.installVersion)) {
+        upgradeVersion = options.installVersion;
+      }
 
       const ensureCells = async () => {
         if (loadedCells) return loadedCells;
         return await loadCells('waiting-for-pipeline');
       };
 
-      if (options.upgradeVersion) {
+      if (upgradeVersion) {
         currentPart = 'upgrade';
         await writeStatus(directory, 'waiting-for-pipeline', { ...metadata, pipelineTask: gates.upgrade });
         const upgradeGateState = await waitForGate(read, {
@@ -657,7 +667,7 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
               ...common,
               timeoutMs: flowTimeoutMs(),
               cells: upgradeCells,
-              version: options.upgradeVersion,
+              version: upgradeVersion,
               waitForMarker,
             }));
           }
