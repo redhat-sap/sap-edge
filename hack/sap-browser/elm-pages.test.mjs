@@ -2085,6 +2085,16 @@ test('deploy_ui5_combobox_and_inline_step1_properties', async () => {
       <section id="gateways-step" style="display: none">
         <label>Deployment Name<input id="gateways-deployment" value="IstioGateways"></label>
         <label>IstioGateways (main namespace)<input id="gateways-ns" value="istio-gateways"></label>
+        <div class="sapMInputBase">
+          <input id="ingress-type-inner" role="combobox" aria-label="Ingress Service Type" value="LoadBalancer">
+          <span id="ingress-type-arrow" class="sapMInputBaseIcon"></span>
+        </div>
+        <div class="sapUiFormResGridLbl"><label><bdi>Client IP Preservation</bdi></label></div>
+        <div class="sapUiFormResGridEl"><div id="client-ip-cb" role="checkbox" aria-checked="false" class="sapMCb"></div></div>
+        <div class="sapMInputBase">
+          <input id="lb-provider-inner" role="combobox" aria-label="Load Balancer Provider" value="">
+          <span id="lb-provider-arrow" class="sapMInputBaseIcon"></span>
+        </div>
         <button id="step4-next">Next Step</button>
       </section>
       <section id="review-step" style="display: none">
@@ -2120,6 +2130,14 @@ test('deploy_ui5_combobox_and_inline_step1_properties', async () => {
           <ul role="listbox" class="sapMListUl">
             <li role="option">standalone</li>
             <li role="option">cluster</li>
+          </ul>
+        </div>
+        <div id="lb-provider-popover" class="sapMPopover" hidden>
+          <ul role="listbox" class="sapMListUl">
+            <li role="option">AWS</li>
+            <li role="option">Azure</li>
+            <li role="option">GCP</li>
+            <li role="option">Other</li>
           </ul>
         </div>
       </div>
@@ -2193,6 +2211,23 @@ test('deploy_ui5_combobox_and_inline_step1_properties', async () => {
             document.getElementById('valkey-mode-popover').hidden = true;
           };
         });
+        document.getElementById('lb-provider-arrow').onclick = () => {
+          hideAllPopovers('lb-provider-popover');
+          const pop = document.getElementById('lb-provider-popover');
+          pop.hidden = !pop.hidden;
+        };
+        document.querySelectorAll('#lb-provider-popover li').forEach(li => {
+          li.onclick = () => {
+            document.getElementById('lb-provider-inner').value = li.textContent;
+            document.getElementById('lb-provider-popover').hidden = true;
+          };
+        });
+        document.getElementById('client-ip-cb').onclick = () => {
+          const el = document.getElementById('client-ip-cb');
+          const next = el.getAttribute('aria-checked') !== 'true';
+          el.setAttribute('aria-checked', String(next));
+          document.getElementById('lb-provider-inner').value = '';
+        };
         document.getElementById('shared-fs').onclick = () => {
           const el = document.getElementById('shared-fs');
           const next = el.getAttribute('aria-checked') !== 'true';
@@ -2212,7 +2247,10 @@ test('deploy_ui5_combobox_and_inline_step1_properties', async () => {
         };
         document.getElementById('step2-next').onclick = () => showOnly('services-step');
         document.getElementById('step3-next').onclick = () => showOnly('gateways-step');
-        document.getElementById('step4-next').onclick = () => showOnly('review-step');
+        document.getElementById('step4-next').onclick = () => {
+          if (!document.getElementById('lb-provider-inner').value) return;
+          showOnly('review-step');
+        };
         document.getElementById('deploy').onclick = () => document.getElementById('deployed').textContent = 'true';
       </script>
     `);
@@ -2252,6 +2290,8 @@ test('deploy_ui5_combobox_and_inline_step1_properties', async () => {
     assert.equal(await page.locator('#valkey-mode-inner').inputValue(), 'cluster');
     assert.equal(await page.locator('#pg-ca').evaluate((el) => el.files?.[0]?.name), 'postgres-ca.crt');
     assert.equal(await page.locator('#valkey-ca').evaluate((el) => el.files?.[0]?.name), 'redis-ca.pem');
+    assert.equal(await page.locator('#client-ip-cb').getAttribute('aria-checked'), 'true');
+    assert.equal(await page.locator('#lb-provider-inner').inputValue(), 'Other');
     assert.equal(await page.locator('#deployed').innerText(), 'true');
   } finally {
     await page.close();
