@@ -516,7 +516,16 @@ test('deploy_keystore_handles_overflow_runtime_and_multicombobox_red_items', asy
         </div>
       </div>
 
+      <div id="removal-confirm-dialog" class="sapMDialog" style="display: none">
+        <h2>Confirmation</h2>
+        <p>The keystore will be removed from the following runtime(s).</p>
+        <label><input type="checkbox" id="confirm-removal-cb">Confirm the removal of the existing keystore</label>
+        <button id="confirm-removal-btn" disabled>Confirm</button>
+        <button id="cancel-removal-btn">Cancel</button>
+      </div>
+
       <output id="deploy-count">0</output>
+      <output id="confirmed-removals">0</output>
       <script>
         document.getElementById('runtime-overflow').onclick = () => {
           document.getElementById('runtime-popover').style.display = 'inline-block';
@@ -540,6 +549,7 @@ test('deploy_keystore_handles_overflow_runtime_and_multicombobox_red_items', asy
           const pop = document.getElementById('runtimes-multicombobox-popover');
           pop.hidden = !pop.hidden;
         };
+        let removedAnyInEdit = false;
         document.querySelectorAll('#runtimes-multicombobox-popover li [role="checkbox"]').forEach(cb => {
           cb.onclick = () => {
             const li = cb.closest('li');
@@ -547,14 +557,29 @@ test('deploy_keystore_handles_overflow_runtime_and_multicombobox_red_items', asy
             cb.setAttribute('aria-checked', String(next));
             cb.classList.toggle('sapMCbMarkChecked', next);
             li.setAttribute('aria-selected', String(next));
+            if (!next) removedAnyInEdit = true;
           };
         });
+        document.getElementById('confirm-removal-cb').onchange = (e) => {
+          document.getElementById('confirm-removal-btn').disabled = !e.target.checked;
+        };
+        document.getElementById('confirm-removal-btn').onclick = () => {
+          const count = Number(document.getElementById('confirmed-removals').textContent) + 1;
+          document.getElementById('confirmed-removals').textContent = String(count);
+          document.getElementById('removal-confirm-dialog').style.display = 'none';
+          document.getElementById('confirm-removal-cb').checked = false;
+          document.getElementById('confirm-removal-btn').disabled = true;
+        };
         document.getElementById('deploy-btn').onclick = () => {
           const popHidden = document.getElementById('runtimes-multicombobox-popover').hidden;
           if (!popHidden) throw new Error('Popover must be closed before clicking Deploy');
           document.getElementById('edit-keystore-dialog').style.display = 'none';
           const count = Number(document.getElementById('deploy-count').textContent) + 1;
           document.getElementById('deploy-count').textContent = String(count);
+          if (removedAnyInEdit) {
+            removedAnyInEdit = false;
+            document.getElementById('removal-confirm-dialog').style.display = 'block';
+          }
         };
       </script>
     `);
@@ -574,8 +599,9 @@ test('deploy_keystore_handles_overflow_runtime_and_multicombobox_red_items', asy
       'pr167-red': 'false',
     });
     assert.equal(await page.locator('#deploy-count').innerText(), '1');
+    assert.equal(await page.locator('#confirmed-removals').innerText(), '1');
 
-    // Second run must keep pr-176-eic checked rather than toggling it off.
+    // Second run removes nothing: Confirmation dialog does not appear, and pr-176-eic stays checked.
     await isPages.deployKeystore(page, { runtimes: ['pr-176-eic'] });
     assert.deepEqual(await stateMap(), {
       ci: 'true',
@@ -587,5 +613,6 @@ test('deploy_keystore_handles_overflow_runtime_and_multicombobox_red_items', asy
       'pr167-red': 'false',
     });
     assert.equal(await page.locator('#deploy-count').innerText(), '2');
+    assert.equal(await page.locator('#confirmed-removals').innerText(), '1');
   } finally { await page.close(); }
 });
