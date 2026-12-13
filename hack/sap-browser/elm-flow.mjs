@@ -305,6 +305,7 @@ export async function runDeployFlow(ctx) {
     if (!status || status.operation !== 'Successful') {
       const eicZipPath = await withLogin(page, steps, () => steps.downloadEicZip(page, { clusterName, deployment: cell.deployment, dir }), { waitForLogin, reopen: reopenNode });
       await uploadBundle(s3, { file: eicZipPath, s3Prefix, component: cell.component });
+      log?.(`Uploaded EIC bundle ${basename(eicZipPath)} for ${cell.deployment}.`);
     }
   }
 
@@ -316,6 +317,7 @@ export async function runDeployFlow(ctx) {
     const status = await withLogin(page, steps, () => steps.eicDeploymentStatus(page, { clusterName, deployment: cell.deployment }), { waitForLogin, reopen: reopenNode });
 
     if (!status || status.operation !== 'Successful') {
+      log?.(`Resuming EIC deployment ${cell.deployment}.`);
       await withLogin(page, steps, () => steps.resumeEicDeployment(page, { clusterName, deployment: cell.deployment }), { waitForLogin, reopen: reopenNode });
     }
   }
