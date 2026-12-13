@@ -19,29 +19,51 @@ export function runtimeLocationId(deployment) {
 }
 
 async function dismissShellDialogs(page) {
-  const modal = page.locator('.sapMDialog, [role="dialog"]')
+  const newsHeading = page.getByText(/News and Announcements|What's New/i).first();
+  if (!(await newsHeading.isVisible().catch(() => false))) {
+    return false;
+  }
+
+  const modal = page.locator('ui5-dialog, .sapMDialog, [role="dialog"], dialog')
     .filter({ hasText: /News and Announcements|What's New/i })
     .first();
-  if (await modal.isVisible().catch(() => false)) {
-    const closeBtn = modal.getByRole('button', { name: 'Close', exact: true }).first();
-    if (await closeBtn.isVisible().catch(() => false)) {
-      await closeBtn.click();
-      await modal.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
+  const modalCloseBtn = modal.getByRole('button', { name: 'Close', exact: true }).first();
+  if (await modalCloseBtn.isVisible().catch(() => false)) {
+    await modalCloseBtn.click();
+    await newsHeading.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
+    if (!(await newsHeading.isVisible().catch(() => false))) {
       return true;
     }
   }
-  return false;
+
+  // Fallback for shadow-DOM dialogs where slotted Close buttons sit outside inner role=dialog.
+  // Filter by exact text so icon-only close buttons (e.g. Notifications popover "×") are skipped.
+  const textCloseBtn = page.getByRole('button', { name: 'Close', exact: true })
+    .filter({ hasText: /^Close$/ })
+    .first();
+  if (await textCloseBtn.isVisible().catch(() => false)) {
+    await textCloseBtn.click();
+    await newsHeading.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
+    if (!(await newsHeading.isVisible().catch(() => false))) {
+      return true;
+    }
+  }
+
+  await page.keyboard.press('Escape').catch(() => {});
+  await newsHeading.waitFor({ state: 'hidden', timeout: 3000 }).catch(() => {});
+  return !(await newsHeading.isVisible().catch(() => false));
 }
 
 async function clickDismissingDialogs(page, locator) {
-  for (let attempt = 0; attempt < 3; attempt++) {
+  const maxAttempts = page.url().startsWith('about:') ? 3 : 6;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
     await dismissShellDialogs(page);
     try {
       await locator.click({ timeout: 5000 });
       return;
     } catch (error) {
-      const dismissed = await dismissShellDialogs(page);
-      if (attempt === 2 || !dismissed) throw error;
+      await dismissShellDialogs(page);
+      if (attempt === maxAttempts - 1) throw error;
     }
   }
 }
