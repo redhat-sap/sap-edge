@@ -583,6 +583,10 @@ export const elmPages = {
 
   async eicDeploymentStatus(page, { clusterName, deployment }) {
     const table = page.getByRole('grid', { name: 'All Deployments', exact: true });
+    if (!page.url().startsWith('about:')) {
+      await table.waitFor({ state: 'visible', timeout: 15000 }).catch(() => {});
+      await table.getByText(/\d+\.\d+\.\d+/).first().waitFor({ state: 'visible', timeout: 10000 }).catch(() => {});
+    }
     const trLocator = table.locator('tr');
     const allRows = (await trLocator.count()) > 0
       ? await trLocator.evaluateAll((rows) => {
@@ -590,7 +594,8 @@ export const elmPages = {
           for (const tr of rows) {
             const text = (tr.innerText || '').trim();
             if (!text) continue;
-            const isPopin = tr.classList.contains('sapMListTblSubRow') || /^Last Operation Status\b/i.test(text);
+            const isPopin = (tr.classList.contains('sapMListTblSubRow') || /Last Operation Status/i.test(text))
+              && !/\d+\.\d+\.\d+/.test(text);
             if (isPopin && groups.length > 0) {
               groups[groups.length - 1] += `\n${text}`;
             } else {
@@ -609,11 +614,16 @@ export const elmPages = {
         // Parse the row text to extract status, operation, and version
         // Format: "Running Object Status Entry successfully validated pr-1-eic-1 8.48.16 ... Last Operation Status : Successful"
         // or: "Initial Object Status pr-1-eic-1 8.48.16 ..."
-        // or UI5 sap.m.Table + .sapMListTblSubRow popin: "pr-176-eic\t8.49.18\nLast Operation Status:\nPrepared"
+        // or UI5 sap.m.Table + .sapMListTblSubRow popin: "pr-176-eic\t8.49.18\nLast Operation Status\nPrepared"
         const versionMatch = rowText.match(/(\d+\.\d+\.\d+)/);
         const statusMatch = rowText.match(/^(\w+)\s+Object Status/);
-        const operationMatch = rowText.match(/Last Operation Status\s*:\s*([^\r\n]+)/i);
-        const operation = operationMatch ? operationMatch[1].trim() : statusMatch?.[1];
+        const operationMatch = rowText.match(/Last Operation Status\s*:?\s*([^\r\n]+)/i);
+        const columnOpMatch = !operationMatch && !statusMatch
+          ? rowText.match(/\b(Initial|Prepared|Successful|In Progress|Failed)\b/i)
+          : null;
+        const operation = operationMatch
+          ? operationMatch[1].trim()
+          : (statusMatch?.[1] ?? columnOpMatch?.[1]);
         const status = statusMatch ? statusMatch[1] : operation;
 
         if (versionMatch && operation) {
