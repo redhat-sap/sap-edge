@@ -2014,6 +2014,7 @@ test('deploy_ui5_combobox_and_inline_step1_properties', async () => {
     await page.setContent(`
       <style>
         .sapMInputBaseIcon, .sapMSltArrow { display: inline-block; min-width: 24px; min-height: 20px; padding: 4px; }
+        .sapMCb { display: inline-block; width: 20px; height: 20px; }
         .sapMListUl { list-style: none; padding: 4px; margin: 0; }
         .sapMListUl li { min-height: 20px; padding: 4px; }
       </style>
@@ -2034,10 +2035,13 @@ test('deploy_ui5_combobox_and_inline_step1_properties', async () => {
           <label>Edge Local Authorization<input id="ela-ns"></label>
         </div>
         <div id="solution-properties-section">
-          <label><input type="checkbox" id="shared-fs">Enable Shared File System</label>
+          <div class="sapUiFormResGridLbl"><label><bdi>Enable Shared File System</bdi></label></div>
+          <div class="sapUiFormResGridEl"><div id="shared-fs" role="checkbox" aria-checked="false" class="sapMCb"></div></div>
           <label id="storage-class-wrap" style="display: none">Shared File System Storage<input id="storage-class"></label>
           <label>Default Virtual Host<input id="vhost"></label>
           <label>Default Virtual Host Key Alias<input id="key-alias"></label>
+          <div class="sapUiFormResGridLbl"><label><bdi>Enable Default Virtual Host HTTP</bdi></label></div>
+          <div class="sapUiFormResGridEl"><div id="http-enable" role="checkbox" aria-checked="false" class="sapMCb"></div></div>
         </div>
         <button id="step1-next">Next Step</button>
       </section>
@@ -2114,8 +2118,15 @@ test('deploy_ui5_combobox_and_inline_step1_properties', async () => {
             document.getElementById('versions-popover').hidden = true;
           };
         });
-        document.getElementById('shared-fs').onchange = (e) => {
-          document.getElementById('storage-class-wrap').style.display = e.target.checked ? 'inline-block' : 'none';
+        document.getElementById('shared-fs').onclick = () => {
+          const el = document.getElementById('shared-fs');
+          const next = el.getAttribute('aria-checked') !== 'true';
+          el.setAttribute('aria-checked', String(next));
+          document.getElementById('storage-class-wrap').style.display = next ? 'inline-block' : 'none';
+        };
+        document.getElementById('http-enable').onclick = () => {
+          const el = document.getElementById('http-enable');
+          el.setAttribute('aria-checked', String(el.getAttribute('aria-checked') !== 'true'));
         };
         document.getElementById('step1-next').onclick = () => showOnly('dependencies-step');
         document.getElementById('step2-next').onclick = () => showOnly('services-step');
@@ -2151,7 +2162,8 @@ test('deploy_ui5_combobox_and_inline_step1_properties', async () => {
     assert.equal(await page.locator('#main-ns').inputValue(), 'edge-icell');
     assert.equal(await page.locator('#vhost').inputValue(), 'eic.apps.x');
     assert.equal(await page.locator('#key-alias').inputValue(), 'slv-ic');
-    assert.equal(await page.locator('#shared-fs').isChecked(), true);
+    assert.equal(await page.locator('#shared-fs').getAttribute('aria-checked'), 'true');
+    assert.equal(await page.locator('#http-enable').getAttribute('aria-checked'), 'false');
     assert.equal(await page.locator('#storage-class').inputValue(), 'nfs-rwx');
     assert.equal(await page.locator('#deployed').innerText(), 'true');
   } finally {

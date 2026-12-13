@@ -70,6 +70,31 @@ export function resolveHighestEicVersion(rawTexts, spec) {
   return sorted[0];
 }
 
+/**
+ * Locate a checkbox by accessible name, falling back to the first UI5 checkbox
+ * following a separate label/bdi element with matching text.
+ */
+async function resolveLabeledCheckbox(page, labelText) {
+  const byRole = page.getByRole('checkbox', { name: new RegExp(labelText, 'i') });
+  if (await byRole.count() > 0) {
+    return byRole.first();
+  }
+  // In SAP UI5 forms where a separate sap.m.Label sits next to an unnamed sap.m.CheckBox,
+  // find the first role="checkbox" (or input[type="checkbox"]) following the label in DOM order.
+  const label = page.locator('bdi, label').filter({ hasText: new RegExp(labelText, 'i') }).first();
+  if (await label.count() > 0) {
+    const followingRole = label.locator('xpath=following::*[@role="checkbox"][1]');
+    if (await followingRole.count() > 0) {
+      return followingRole;
+    }
+    const followingInput = label.locator('xpath=following::input[@type="checkbox"][1]');
+    if (await followingInput.count() > 0) {
+      return followingInput;
+    }
+  }
+  return page.getByRole('checkbox').first();
+}
+
 async function resolveComboTrigger(page, arrowSelector, labelName) {
   const arrow = page.locator(arrowSelector);
   if (await arrow.count() > 0) {
@@ -387,9 +412,7 @@ export const elmPages = {
     await page.getByRole('textbox', { name: 'Default Virtual Host Key Alias', exact: true }).fill(cell.eic.keyAlias);
 
     // Enable shared file system (Solution Properties is a sibling section outside namespacesForm in ELM)
-    const sharedFsCheckbox = page.getByRole('checkbox', { name: /Enable Shared File System/i })
-      .or(page.locator('[id$="--namespacesForm--Form--Grid"] input[type="checkbox"]'))
-      .first();
+    const sharedFsCheckbox = await resolveLabeledCheckbox(page, 'Enable Shared File System');
     await setBoxState(page, sharedFsCheckbox, 'Enable Shared File System', true);
     await page.getByRole('textbox', { name: /Shared File System Storage/i }).first().fill(cell.eic.sharedFsStorageClass);
 
