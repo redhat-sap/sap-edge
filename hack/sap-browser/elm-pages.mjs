@@ -13,6 +13,40 @@ function notMapped(method) {
   throw new SetupError(`ELM screen step not mapped yet: ${method}. Record it with sapBrowserMode inspect.`);
 }
 
+/**
+ * Click a dropdown trigger and choose an exact option from either a SAP UI5
+ * root-level popover listbox or an inline `.list` element.
+ */
+export async function selectDropdownOption(page, trigger, value, { notOfferedMessage } = {}) {
+  await trigger.click();
+  // SAP UI5 renders Select/ComboBox popups at document root (#sap-ui-static / .sapMPopover)
+  // with role="listbox" and role="option", while unit-test fixtures nest a .list inside the trigger.
+  const popoverList = page.locator(
+    '#sap-ui-static [role="listbox"]:visible, .sapMPopover:visible [role="listbox"], .sapMPopover:visible .sapMSelectList, .sapMDialog:visible [role="listbox"], [role="listbox"]:visible'
+  ).last();
+  const inlineList = trigger.locator('.list:visible').first();
+  await popoverList.or(inlineList).waitFor({ state: 'visible', timeout: 10000 }).catch(() => {});
+
+  let option;
+  if (await popoverList.isVisible()) {
+    option = popoverList.getByRole('option', { name: value, exact: true })
+      .or(popoverList.getByText(value, { exact: true }))
+      .first();
+  } else if (await inlineList.isVisible()) {
+    option = inlineList.getByText(value, { exact: true }).first();
+  } else {
+    option = page.getByRole('option', { name: value, exact: true }).first();
+  }
+
+  if (notOfferedMessage) {
+    await option.waitFor({ state: 'visible', timeout: 1000 }).catch(() => {});
+    if (await option.count() === 0) {
+      throw new SetupError(notOfferedMessage);
+    }
+  }
+  await option.click();
+}
+
 export const elmPages = {
   async edgeNodeState(page, clusterName) {
     // Check if we're on the list page
@@ -200,34 +234,34 @@ export const elmPages = {
 
     // Handle solution: if provided and not empty, check if it's offered
     if (cell.eic.solution) {
-      const solutionCombo = page.locator('[id$="--solutionsList-arrow"]');
-      await solutionCombo.click();
-      // Look for the solution in the dropdown list, not in the selected item
-      const solutionList = solutionCombo.locator('.list');
-      const solutionOption = solutionList.getByText(cell.eic.solution, { exact: true });
-      if (await solutionOption.count() === 0) {
-        throw new SetupError(`Solution ${cell.eic.solution} is not offered by ELM.`);
-      }
-      await solutionOption.click();
+      const solutionArrow = page.locator('[id$="--solutionsList-arrow"]');
+      // Prefer the arrow element when present so we click the specific control rather than a parent combobox wrapper.
+      const solutionCombo = await solutionArrow.count() > 0
+        ? solutionArrow.first()
+        : page.getByRole('combobox', { name: 'Solution' }).first();
+      await selectDropdownOption(page, solutionCombo, cell.eic.solution, {
+        notOfferedMessage: `Solution ${cell.eic.solution} is not offered by ELM.`,
+      });
+      // Selecting a solution loads versions and Solution Properties asynchronously,
+      // which can overwrite Deployment Name and only then reveals Next Step.
+      await page.getByRole('button', { name: 'Next Step', exact: true }).waitFor({ state: 'visible', timeout: 60000 });
     }
     // If solution is empty, keep the preselected solution
 
-    // Fill deployment name
-    await page.getByRole('textbox', { name: 'Deployment Name', exact: true }).fill(cell.deployment);
-
     // Handle version: if provided and not empty, check if it's offered
     if (cell.eic.version) {
-      const versionCombo = page.locator('[id$="--versionCombo-arrow"]');
-      await versionCombo.click();
-      // Look for the version in the dropdown list, not in the selected item
-      const versionList = versionCombo.locator('.list');
-      const versionOption = versionList.getByText(cell.eic.version, { exact: true });
-      if (await versionOption.count() === 0) {
-        throw new SetupError(`EIC version ${cell.eic.version} is not offered by ELM.`);
-      }
-      await versionOption.click();
+      const versionArrow = page.locator('[id$="--versionCombo-arrow"]');
+      const versionCombo = await versionArrow.count() > 0
+        ? versionArrow.first()
+        : page.getByRole('combobox', { name: 'Version' }).first();
+      await selectDropdownOption(page, versionCombo, cell.eic.version, {
+        notOfferedMessage: `EIC version ${cell.eic.version} is not offered by ELM.`,
+      });
     }
     // If version is empty, keep the preselected version
+
+    // Fill deployment name after solution/version selection so ELM doesn't overwrite it
+    await page.getByRole('textbox', { name: 'Deployment Name', exact: true }).fill(cell.deployment);
 
     // Step 1: Namespaces
     await page.getByRole('button', { name: 'Next Step', exact: true }).click();
