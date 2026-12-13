@@ -222,6 +222,24 @@ export async function selectDropdownOption(page, trigger, value, { notOfferedMes
   await clickDropdownOption(page, dropdown, value, { notOfferedMessage });
 }
 
+async function openDeploymentOperations(page, deployment) {
+  const table = page.getByRole('grid', { name: 'All Deployments', exact: true });
+  const deploymentCell = table.getByText(deployment, { exact: true }).first();
+  await deploymentCell.waitFor({ state: 'visible' });
+
+  const row = table.locator('tr, [role="row"]').filter({ has: page.getByText(deployment, { exact: true }) }).first();
+  if (await row.count() > 0) {
+    const rowOps = row.getByLabel('Operations', { exact: true }).first();
+    if (await rowOps.count() > 0) {
+      await rowOps.click();
+      return;
+    }
+  }
+
+  await deploymentCell.click();
+  await page.getByLabel('Operations', { exact: true }).first().click();
+}
+
 export const elmPages = {
   async edgeNodeState(page, clusterName) {
     // Check if we're on the list page
@@ -533,13 +551,7 @@ export const elmPages = {
   },
 
   async downloadEicZip(page, { clusterName, deployment, dir }) {
-    // Find the deployment row and click it to open Operations menu
-    const table = page.getByRole('grid', { name: 'All Deployments', exact: true });
-    const row = table.getByText(deployment, { exact: true });
-    await row.click();
-
-    // Click Operations menu
-    await page.getByLabel('Operations', { exact: true }).click();
+    await openDeploymentOperations(page, deployment);
 
     // Click Download Kubernetes Resources
     await page.getByText('Download Kubernetes Resources', { exact: true }).click();
@@ -547,7 +559,10 @@ export const elmPages = {
     // Click Download button and wait for download
     const [download] = await Promise.all([
       page.waitForEvent('download'),
-      page.getByRole('button', { name: 'Download', description: 'Default Action' }).click(),
+      page.getByRole('button', { name: 'Download', description: 'Default Action' })
+        .or(page.getByRole('button', { name: 'Download', exact: true }))
+        .first()
+        .click(),
     ]);
 
     const filename = download.suggestedFilename();
@@ -557,13 +572,7 @@ export const elmPages = {
   },
 
   async resumeEicDeployment(page, { clusterName, deployment }) {
-    // Find the deployment row and click it to open Operations menu
-    const table = page.getByRole('grid', { name: 'All Deployments', exact: true });
-    const row = table.getByText(deployment, { exact: true });
-    await row.click();
-
-    // Click Operations menu
-    await page.getByLabel('Operations', { exact: true }).click();
+    await openDeploymentOperations(page, deployment);
 
     // Click Resume Operation
     await page.getByText('Resume Operation', { exact: true }).click();
@@ -574,7 +583,23 @@ export const elmPages = {
 
   async eicDeploymentStatus(page, { clusterName, deployment }) {
     const table = page.getByRole('grid', { name: 'All Deployments', exact: true });
-    const allRows = await table.locator('div').allInnerTexts();
+    const trLocator = table.locator('tr');
+    const allRows = (await trLocator.count()) > 0
+      ? await trLocator.evaluateAll((rows) => {
+          const groups = [];
+          for (const tr of rows) {
+            const text = (tr.innerText || '').trim();
+            if (!text) continue;
+            const isPopin = tr.classList.contains('sapMListTblSubRow') || /^Last Operation Status\b/i.test(text);
+            if (isPopin && groups.length > 0) {
+              groups[groups.length - 1] += `\n${text}`;
+            } else {
+              groups.push(text);
+            }
+          }
+          return groups;
+        })
+      : await table.locator('div').allInnerTexts();
 
     for (const rowText of allRows) {
       // Match deployment name exactly - use hyphen-aware boundaries to prevent pr-1-eic-1 matching pr-1-eic-1-services or pr-1-eic-10
@@ -584,14 +609,17 @@ export const elmPages = {
         // Parse the row text to extract status, operation, and version
         // Format: "Running Object Status Entry successfully validated pr-1-eic-1 8.48.16 ... Last Operation Status : Successful"
         // or: "Initial Object Status pr-1-eic-1 8.48.16 ..."
+        // or UI5 sap.m.Table + .sapMListTblSubRow popin: "pr-176-eic\t8.49.18\nLast Operation Status:\nPrepared"
         const versionMatch = rowText.match(/(\d+\.\d+\.\d+)/);
         const statusMatch = rowText.match(/^(\w+)\s+Object Status/);
-        const operationMatch = rowText.match(/Last Operation Status\s*:\s*(\w+)/i);
+        const operationMatch = rowText.match(/Last Operation Status\s*:\s*([^\r\n]+)/i);
+        const operation = operationMatch ? operationMatch[1].trim() : statusMatch?.[1];
+        const status = statusMatch ? statusMatch[1] : operation;
 
-        if (versionMatch && statusMatch) {
+        if (versionMatch && operation) {
           return {
-            operation: operationMatch ? operationMatch[1] : statusMatch[1],
-            status: statusMatch[1],
+            operation,
+            status,
             version: versionMatch[1],
           };
         }
@@ -602,13 +630,7 @@ export const elmPages = {
   },
 
   async upgradeEic(page, { clusterName, deployment, version, log }) {
-    // Find the deployment row and click it to open Operations menu
-    const table = page.getByRole('grid', { name: 'All Deployments', exact: true });
-    const row = table.getByText(deployment, { exact: true });
-    await row.click();
-
-    // Click Operations menu
-    await page.getByLabel('Operations', { exact: true }).click();
+    await openDeploymentOperations(page, deployment);
 
     // Click Upgrade menu option (first occurrence)
     await page.getByText('Upgrade', { exact: true }).first().click();
@@ -640,13 +662,7 @@ export const elmPages = {
   },
 
   async deleteEicDeployment(page, { clusterName, deployment }) {
-    // Find the deployment row and click it to open Operations menu
-    const table = page.getByRole('grid', { name: 'All Deployments', exact: true });
-    const row = table.getByText(deployment, { exact: true });
-    await row.click();
-
-    // Click Operations menu
-    await page.getByLabel('Operations', { exact: true }).click();
+    await openDeploymentOperations(page, deployment);
 
     // Click Delete menu option (first occurrence)
     await page.getByText('Delete', { exact: true }).first().click();
