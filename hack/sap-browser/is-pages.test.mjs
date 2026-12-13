@@ -490,6 +490,7 @@ test('deploy_keystore_handles_overflow_runtime_and_multicombobox_red_items', asy
       <div id="edit-keystore-dialog" class="sapMDialog" style="display: none">
         <h2>Edit Keystore</h2>
         <div class="sapMInputBase">
+          <div role="listbox" class="sapMTokenizer"><span>Edge Integration Cell</span></div>
           <input role="combobox" aria-label="Runtimes" readonly>
           <span id="runtimes-arrow" class="sapMInputBaseIcon">v</span>
         </div>
@@ -541,6 +542,11 @@ test('deploy_keystore_handles_overflow_runtime_and_multicombobox_red_items', asy
             }
             document.getElementById('runtime-select-popover').hidden = true;
           };
+        });
+        document.addEventListener('keydown', (e) => {
+          if (e.key === 'Escape') {
+            document.getElementById('edit-keystore-dialog').style.display = 'none';
+          }
         });
         document.getElementById('edit-btn').onclick = () => {
           document.getElementById('edit-keystore-dialog').style.display = 'block';
@@ -624,7 +630,7 @@ test('deploy_keystore_handles_hidden_whats_new_and_direct_manage_keystore', asyn
     await page.setContent(`
       <style>
         div, button, li { min-height: 20px; padding: 4px; }
-        .backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.4); z-index: 200; }
+        .backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.4); z-index: 300; }
         #__dialog0 { background: white; margin: 40px; padding: 20px; }
         #edit-keystore-dialog { position: fixed; left: 0; right: 0; top: 0; height: 180px; background: white; z-index: 150; }
         .sapMPopover { position: fixed; left: 0; right: 0; top: 120px; bottom: 0; background: white; z-index: 200; }
@@ -656,6 +662,7 @@ test('deploy_keystore_handles_hidden_whats_new_and_direct_manage_keystore', asyn
       <div id="edit-keystore-dialog" class="sapMDialog" style="display: none">
         <h2>Edit Keystore</h2>
         <div class="sapMInputBase">
+          <div role="listbox" class="sapMTokenizer"><span>Edge Integration Cell</span></div>
           <input role="combobox" aria-label="Runtimes" readonly>
           <span id="runtimes-arrow" class="sapMInputBaseIcon">v</span>
         </div>
@@ -680,6 +687,11 @@ test('deploy_keystore_handles_hidden_whats_new_and_direct_manage_keystore', asyn
         document.getElementById('__dialog0-closeBtn').onclick = () => {
           document.getElementById('news-backdrop').style.display = 'none';
         };
+        document.addEventListener('keydown', (e) => {
+          if (e.key === 'Escape') {
+            document.getElementById('edit-keystore-dialog').style.display = 'none';
+          }
+        });
         document.getElementById('edit-btn').onclick = () => {
           document.getElementById('edit-keystore-dialog').style.display = 'block';
         };
@@ -717,7 +729,7 @@ test('deploy_keystore_clicks_root_selRuntimeLocation_when_arrow_hidden_and_news_
     await page.setContent(`
       <style>
         div, button, li { min-height: 20px; padding: 4px; }
-        .backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.4); z-index: 200; }
+        .backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.4); z-index: 300; }
         #__dialog0 { background: white; margin: 40px; padding: 20px; }
         #edit-keystore-dialog { position: fixed; left: 0; right: 0; top: 0; height: 180px; background: white; z-index: 150; }
         .sapMPopover { position: fixed; left: 0; right: 0; top: 120px; bottom: 0; background: white; z-index: 200; }
@@ -751,6 +763,7 @@ test('deploy_keystore_clicks_root_selRuntimeLocation_when_arrow_hidden_and_news_
       <div id="edit-keystore-dialog" class="sapMDialog" style="display: none">
         <h2>Edit Keystore</h2>
         <div class="sapMInputBase">
+          <div role="listbox" class="sapMTokenizer"><span>Edge Integration Cell</span></div>
           <input role="combobox" aria-label="Runtimes" readonly>
           <span id="runtimes-arrow" class="sapMInputBaseIcon">v</span>
         </div>
@@ -796,6 +809,11 @@ test('deploy_keystore_clicks_root_selRuntimeLocation_when_arrow_hidden_and_news_
             }
             document.getElementById('runtime-select-popover').hidden = true;
           };
+        });
+        document.addEventListener('keydown', (e) => {
+          if (e.key === 'Escape') {
+            document.getElementById('edit-keystore-dialog').style.display = 'none';
+          }
         });
         document.getElementById('edit-btn').onclick = () => {
           document.getElementById('edit-keystore-dialog').style.display = 'block';

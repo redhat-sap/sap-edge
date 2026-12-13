@@ -48,10 +48,12 @@ async function dismissShellDialogsInScope(page, scope) {
 
   for (const closeBtn of closeCandidates) {
     if (await closeBtn.isVisible().catch(() => false)) {
-      await closeBtn.click().catch(() => {});
-      await modal.or(newsHeading).first().waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
-      if (await isClosed()) {
-        return true;
+      const clicked = await closeBtn.click({ timeout: 2000 }).then(() => true).catch(() => false);
+      if (clicked) {
+        await modal.or(newsHeading).first().waitFor({ state: 'hidden', timeout: 2000 }).catch(() => {});
+        if (await isClosed()) {
+          return true;
+        }
       }
     }
   }
@@ -170,7 +172,15 @@ async function configureKeystoreRuntimes(page, runtimes) {
     return { deselectedCount: 0 };
   }
 
-  const optionRows = dropdown.list.locator('li[role="option"], li.sapMLIB, [role="option"]');
+  const popoverList = page.locator('#sap-ui-static .sapMPopover, .sapMPopover')
+    .filter({ visible: true })
+    .locator('[role="listbox"], .sapMSelectList, .sapMListUl')
+    .filter({ has: page.locator('li[role="option"], li.sapMLIB, [role="option"]') })
+    .last();
+  await popoverList.waitFor({ state: 'visible', timeout: 2000 }).catch(() => {});
+  const activeList = (await popoverList.isVisible().catch(() => false)) ? popoverList : dropdown.list;
+
+  const optionRows = activeList.locator('li[role="option"], li.sapMLIB, [role="option"]');
   const items = await optionRows.evaluateAll((els) => els.map((el, index) => {
     const text = (el.innerText || '').trim();
     const checked = el.getAttribute('aria-selected') === 'true'
@@ -206,26 +216,26 @@ async function configureKeystoreRuntimes(page, runtimes) {
         await clickOptionCheckbox(optionRows.nth(match.index));
       }
     } else {
-      const fallbackOpt = dropdown.list.getByRole('option', { name: want, exact: true })
-        .or(dropdown.list.getByText(want, { exact: true }))
+      const fallbackOpt = activeList.getByRole('option', { name: want, exact: true })
+        .or(activeList.getByText(want, { exact: true }))
         .first();
       await fallbackOpt.click();
     }
   }
 
-  if (await dropdown.list.isVisible().catch(() => false)) {
+  const openPopover = page.locator('#sap-ui-static .sapMPopover, .sapMPopover')
+    .filter({ visible: true })
+    .filter({ has: page.locator('li[role="option"], li.sapMLIB, [role="option"]') })
+    .last();
+  if (await openPopover.isVisible().catch(() => false)) {
     await runtimesTrigger.click({ timeout: 2000 }).catch(() => {});
-    await dropdown.list.waitFor({ state: 'hidden', timeout: 2000 }).catch(() => {});
+    await openPopover.waitFor({ state: 'hidden', timeout: 2000 }).catch(() => {});
   }
-  if (await dropdown.list.isVisible().catch(() => false)) {
-    await page.keyboard.press('Escape').catch(() => {});
-    await dropdown.list.waitFor({ state: 'hidden', timeout: 2000 }).catch(() => {});
-  }
-  if (await dropdown.list.isVisible().catch(() => false)) {
+  if (await openPopover.isVisible().catch(() => false)) {
     const dialogTitle = page.getByText('Edit Keystore', { exact: true }).first();
     if (await dialogTitle.isVisible().catch(() => false)) {
       await dialogTitle.click({ timeout: 2000 }).catch(() => {});
-      await dropdown.list.waitFor({ state: 'hidden', timeout: 2000 }).catch(() => {});
+      await openPopover.waitFor({ state: 'hidden', timeout: 2000 }).catch(() => {});
     }
   }
   return { deselectedCount };
