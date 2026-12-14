@@ -208,8 +208,8 @@ test('fresh_run_order', async () => {
       { isMethod: 'runtimeReady', deployment: 'pr-123-eic' },
       { isMethod: 'deployArtifact', pkg: 'APIMUsecases', artifact: 'ipfilterAPI', deployment: 'pr-123-eic' },
       { isMethod: 'deployArtifact', pkg: 'APIMUsecases', artifact: 'testAPI', deployment: 'pr-123-eic' },
-      { isMethod: 'deployArtifact', pkg: 'Arpith_Test', artifact: 'Arp_https', deployment: 'pr-123-eic' },
-      { isMethod: 'deployArtifact', pkg: 'SLV_TEST_FLOW_ELSTER', artifact: 'SLV_FLOW_ELSTER', deployment: 'pr-123-eic' },
+      { isMethod: 'deployArtifact', pkg: 'ArpithTest', artifact: 'Arp_https', deployment: 'pr-123-eic' },
+      { isMethod: 'deployArtifact', pkg: 'SLVTESTFLOWELSTER', artifact: 'SLV_FLOW_ELSTER', deployment: 'pr-123-eic' },
       { isMethod: 'artifactStates', deployment: 'pr-123-eic' },
     ];
 
@@ -338,8 +338,8 @@ test('resume_initialized_skips_sap_changes', async () => {
       { isMethod: 'runtimeReady', deployment: 'pr-123-eic' },
       { isMethod: 'deployArtifact', pkg: 'APIMUsecases', artifact: 'ipfilterAPI', deployment: 'pr-123-eic' },
       { isMethod: 'deployArtifact', pkg: 'APIMUsecases', artifact: 'testAPI', deployment: 'pr-123-eic' },
-      { isMethod: 'deployArtifact', pkg: 'Arpith_Test', artifact: 'Arp_https', deployment: 'pr-123-eic' },
-      { isMethod: 'deployArtifact', pkg: 'SLV_TEST_FLOW_ELSTER', artifact: 'SLV_FLOW_ELSTER', deployment: 'pr-123-eic' },
+      { isMethod: 'deployArtifact', pkg: 'ArpithTest', artifact: 'Arp_https', deployment: 'pr-123-eic' },
+      { isMethod: 'deployArtifact', pkg: 'SLVTESTFLOWELSTER', artifact: 'SLV_FLOW_ELSTER', deployment: 'pr-123-eic' },
       { isMethod: 'artifactStates', deployment: 'pr-123-eic' },
     ];
 
@@ -468,8 +468,8 @@ test('resume_eic_deployed_skips_deploy', async () => {
       { isMethod: 'runtimeReady', deployment: 'pr-123-eic' },
       { isMethod: 'deployArtifact', pkg: 'APIMUsecases', artifact: 'ipfilterAPI', deployment: 'pr-123-eic' },
       { isMethod: 'deployArtifact', pkg: 'APIMUsecases', artifact: 'testAPI', deployment: 'pr-123-eic' },
-      { isMethod: 'deployArtifact', pkg: 'Arpith_Test', artifact: 'Arp_https', deployment: 'pr-123-eic' },
-      { isMethod: 'deployArtifact', pkg: 'SLV_TEST_FLOW_ELSTER', artifact: 'SLV_FLOW_ELSTER', deployment: 'pr-123-eic' },
+      { isMethod: 'deployArtifact', pkg: 'ArpithTest', artifact: 'Arp_https', deployment: 'pr-123-eic' },
+      { isMethod: 'deployArtifact', pkg: 'SLVTESTFLOWELSTER', artifact: 'SLV_FLOW_ELSTER', deployment: 'pr-123-eic' },
       { isMethod: 'artifactStates', deployment: 'pr-123-eic' },
     ];
 
