@@ -5,20 +5,22 @@ SPDX-License-Identifier: Apache-2.0
 
 # ARO with hosted control planes on Tekton
 
-Use [aro-hcp-edgelm-validation](../.tekton/pipelines/aro-hcp-edgelm-validation-pipeline.yaml)
+Use [OSSM3 single-EIC validation](#ossm3-single-eic-validation) for restricted access and iFlow tests,
+[aro-hcp-edgelm-validation](../.tekton/pipelines/aro-hcp-edgelm-validation-pipeline.yaml)
 to check Edge LM, or [aro-hcp-cluster-only-validation](../.tekton/pipelines/aro-hcp-cluster-only-validation-pipeline.yaml)
 for a disposable cluster without Edge LM checks. The [Bicep template](aro-hcp.bicep) creates a VNet with worker
 and delegated integration subnets, a network security group, 13 managed identities, scoped role
 assignments, a Key Vault with an etcd encryption key, the hosted cluster and one worker pool.
 The API, ingress and Key Vault endpoint are public. Key Vault access uses Azure RBAC.
 
-The example uses West Europe, OpenShift 4.22 and three `Standard_D4s_v6` workers. Change
+The examples use West Europe, OpenShift 4.22 and three workers. The EIC example uses
+`Standard_D8s_v6` (24 worker vCPUs total), the others use `Standard_D4s_v6`. Change
 `workerCount` (minimum two) and `workerVmSize` as needed. Set `aroVersion` to a minor version
 and leave `nodePoolVersion` empty to select the highest enabled stable patch in that minor
 and region. To pin a patch, set the full version in `nodePoolVersion`.
 
 Keep the classic ARO templates for existing standard architecture clusters and EIC pipelines.
-This pipeline does not migrate clusters, schedule workloads on control plane nodes, configure
+The Azure templates do not migrate clusters, schedule workloads on control plane nodes, configure
 custom DNS, install EIC or deploy PostgreSQL, Redis or Quay. The repository's `hcp-*` pipelines
 use KubeVirt.
 
@@ -56,7 +58,15 @@ oc apply -f .tekton/tasks/git-clone.yaml \
 The [Edge LM PipelineRun](../.tekton/aro-hcp-edgelm-validation-run.yaml) targets pull
 requests into `main`. Leave the cluster-only run in `.tekton-examples/` to avoid starting
 two Azure clusters. The pipeline provisions `aro-hcp-elm-pr<PR number>` and waits for
-the requested workers to become Ready. Three separate approvals allow up to 112 hours each.
+the requested workers to become Ready.
+
+The active run sets `skipEdgelmValidation` to `"true"`. It goes directly to
+`manual-approval-teardown` after worker readiness, skipping both Edge LM approvals,
+both pod checks and Jira reporting even when `jiraIssueKey` is set. This switch
+does not reuse an existing cluster or change a run already in progress.
+
+For both Edge LM rounds, use `"false"` (the pipeline and example default).
+Each approval allows up to 112 hours.
 
 1. Register the cluster in SAP Edge Lifecycle Management and deploy Edge LM. Use the
    [connection instructions](#run-and-connect) below after setting
@@ -72,6 +82,61 @@ the requested workers to become Ready. Three separate approvals allow up to 112 
    Jira comments are disabled by default. To enable the success comment before teardown,
    set `jiraIssueKey` and select the correct `jiraSecretName` (default `jira-secret`).
    See [recovery](#teardown-and-recovery) for failed checks or expired approvals.
+
+## OSSM3 single-EIC validation
+
+The [pipeline](../.tekton/pipelines/aro-hcp-ossm3-single-eic-validation-pipeline.yaml)
+provisions a separate `aro-hcp-eic-pr<N>` cluster. Its [run template](../.tekton-examples/aro-hcp-ossm3-single-eic-validation-run.yaml)
+is opt-in. To start it manually, use the [manual run command](#run-and-connect) with
+`.tekton-examples/aro-hcp-ossm3-single-eic-validation-run.yaml`. For PR testing, enable
+only the desired run in `.tekton/` to avoid paying for both clusters.
+
+Complete the Azure setup above. In the pipeline namespace, check that the OBC
+`sap-eic-restricted-cluster-config-resources` has its Secret and ConfigMap and that
+`eic-auth-secret` contains the Basic authentication value in `authKey`. Restrict access
+to the namespace, workspace and bucket. Uploaded SAP bundles run with cluster admin
+rights. The runner needs to manage Secrets and ConfigMaps and read PipelineRuns and
+approval status. Install the additional tasks and pipeline from a reviewed revision.
+
+```bash
+oc apply -f .tekton/tasks/aro-hcp-ossm3-access-task.yaml \
+  -f .tekton/tasks/aro-hcp-ossm3-cleanup-task.yaml \
+  -f .tekton/tasks/ossm3-prepare-restricted-resources-prefix-task.yaml \
+  -f .tekton/tasks/ossm3-wait-for-restricted-resources-task.yaml \
+  -f .tekton/tasks/ossm3-verify-operators-task.yaml \
+  -f .tekton/tasks/ossm3-download-and-apply-rbac-task.yaml \
+  -f .tekton/tasks/ossm3-prepare-namespaces-task.yaml \
+  -f .tekton/tasks/ossm3-configure-mesh-task.yaml \
+  -f .tekton/tasks/ossm3-generate-sa-based-kubeconfig-task.yaml \
+  -f .tekton/tasks/ossm3-watch-eic-upgrade-resources-task.yaml \
+  -f .tekton/tasks/endpoint-tests.yaml -f .tekton/tasks/rate-limit-test-task.yaml \
+  -f .tekton/pipelines/aro-hcp-ossm3-single-eic-validation-pipeline.yaml
+```
+
+1. At `wait-elm-zip`, add a restricted-access Edge Node in ELM. Follow the log's
+   upload plan for `restricted-resources/aro-hcp-eic-pr<N>/elm/`. Wait for the prompt
+   before uploading because prefix preparation archives earlier bundles.
+2. At `wait-eic-zip`, register with the restricted kubeconfig from the pipeline
+   namespace Secret `edgelm-kubeconfig-generated-<PipelineRun UID>`, key `kubeconfig`.
+   Supply your registry and configure storage and data services in ELM. Deploy one EIC
+   and upload its original bundle to `edge-icell/` under the same prefix.
+3. Wait for `approval-elm-eic-iflow-deployed` before confirming resource application in
+   ELM so the mesh labels are in place. Configure `eic.<cluster ingress domain>` and
+   deploy the iFlows. Approve once the Istio gateway is reachable from Tekton.
+   The tests use the `istio-ingressgateway` load balancer unless `publicDNS` is true.
+   Each round checks `/httpbinipfilter`, `/http/test1`, `/http/testelster`, `/slvredis`
+   and the HTTP 429 rate limit on `/slvredis`.
+4. During `approval-second-test-round`, optionally upgrade the cell. The watcher applies
+   new EIC bundles from `edge-icell/`. Approve within 20 hours once the iFlows are ready.
+   Both zip waits and the deployment and teardown approvals allow 72 hours each.
+5. After round two, remove the EIC and deregister the Edge Node in ELM, then approve
+   `approval-teardown` for [Azure cleanup](#teardown-and-recovery).
+
+Each phase requests fresh temporary admin access after its manual wait. The shared OSSM3
+tasks read `aro-<PipelineRun UID>-admin-kubeconfig` in the pipeline namespace. The pipeline
+deletes it after each phase. A final task also removes the restricted Secret and
+`cluster-info-<PipelineRun UID>` ConfigMap. If cancellation prevents final cleanup,
+check for those run-specific objects and the run's PVC before leaving the namespace.
 
 ## Run and connect
 
@@ -118,7 +183,8 @@ and [request your own credential](https://learn.microsoft.com/azure/openshift/co
 
 ## Teardown and recovery
 
-Approve `manual-approval-teardown` when testing is finished. The task checks the PipelineRun
+Approve `manual-approval-teardown` (OSSM3 uses `approval-teardown`) when testing is finished.
+The task checks the PipelineRun
 UID against the cluster tag and verifies the deployment's resource IDs against live tags.
 It waits for [HCP deletion](https://learn.microsoft.com/azure/openshift/delete-hosted-control-planes-cluster)
 and removes only the verified dependencies with this run's name prefix. It preserves the
@@ -142,6 +208,8 @@ group for leftovers before reusing a cluster name. Never use the classic teardow
 ```bash
 bicep build bicep/aro-hcp.bicep --stdout >/dev/null  # v0.49.2
 bash hack/tekton-tests/test_aro_hcp.sh
+bash hack/tekton-tests/test_aro_hcp_ossm3.sh
+bash hack/tekton-tests/test_two_pass_wiring.sh
 bash hack/tekton-tests/test_naming.sh
 python3 -I hack/tekton-tests/check_pipeline.py .tekton/pipelines/*.yaml .tekton-examples/*-run.yaml
 ```

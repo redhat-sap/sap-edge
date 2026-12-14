@@ -1,0 +1,547 @@
+# SPDX-FileCopyrightText: 2026 SAP edge team
+# SPDX-License-Identifier: Apache-2.0
+
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: aro-hcp-ossm3-single-eic-validation-pipeline
+spec:
+  description: Deploy ARO HCP and validate one restricted-access EIC on OSSM3 before and after the upgrade window.
+  params:
+    - name: repoUrl
+      type: string
+    - name: revision
+      type: string
+    - name: aroClusterName
+      type: string
+    - name: azureSecretName
+      type: string
+      default: azure-hcp-sp-secret
+    - name: aroLocation
+      type: string
+      default: westeurope
+    - name: aroVersion
+      type: string
+      default: "4.22"
+    - name: nodePoolVersion
+      type: string
+      description: Optional full stable patch in the selected minor release.
+      default: ""
+    - name: workerVmSize
+      type: string
+      default: Standard_D8s_v6
+    - name: workerCount
+      type: string
+      default: "3"
+    - name: obcName
+      type: string
+      default: sap-eic-restricted-cluster-config-resources
+    - name: s3Prefix
+      type: string
+      description: Dedicated restricted-resources/<aroClusterName>/ prefix.
+    - name: elmZipFolders
+      type: string
+      default: elm
+    - name: eicZipFolders
+      type: string
+      default: edge-icell
+    - name: ossm3Channel
+      type: string
+      default: stable-3.2
+    - name: eicAuthSecretName
+      type: string
+      default: eic-auth-secret
+    - name: publicDNS
+      type: string
+      default: "false"
+    - name: jiraSecretName
+      type: string
+      default: "jira-secret"
+    - name: jiraIssueKey
+      type: string
+      description: Optional Jira issue for a success comment after both checks.
+      default: ""
+  workspaces:
+    - name: source
+  results:
+    - name: api-url
+      value: $(tasks.deploy-aro-hcp.results.api-url)
+    - name: console-url
+      value: $(tasks.deploy-aro-hcp.results.console-url)
+    - name: node-pool-version
+      value: $(tasks.deploy-aro-hcp.results.node-pool-version)
+  tasks:
+    - name: fetch-repository
+      taskRef: { name: git-clone }
+      params:
+        - name: url
+          value: $(params.repoUrl)
+        - name: revision
+          value: $(params.revision)
+      workspaces:
+        - name: output
+          workspace: source
+
+    - name: preflight-check
+      params:
+        - { name: obcName, value: "$(params.obcName)" }
+        - { name: eicAuthSecretName, value: "$(params.eicAuthSecretName)" }
+        - { name: s3Prefix, value: "$(params.s3Prefix)" }
+        - { name: aroClusterName, value: "$(params.aroClusterName)" }
+      taskSpec:
+        params:
+          - { name: obcName, type: string }
+          - { name: eicAuthSecretName, type: string }
+          - { name: s3Prefix, type: string }
+          - { name: aroClusterName, type: string }
+        steps:
+          - name: check-inputs
+            image: registry.redhat.io/openshift4/ose-cli-rhel9:v4.22
+            env:
+              - name: OBC
+                value: $(params.obcName)
+              - name: AUTH_SECRET
+                value: $(params.eicAuthSecretName)
+              - name: PREFIX
+                value: $(params.s3Prefix)
+              - name: CLUSTER
+                value: $(params.aroClusterName)
+            script: |
+              #!/usr/bin/env bash
+              set -euo pipefail
+              [[ $PREFIX == "restricted-resources/$CLUSTER/" ]] || { echo "Use a dedicated cluster prefix" >&2; exit 1; }
+              require_keys() {
+                local resource=$1 key
+                shift
+                for key in "$@"; do
+                  if [[ -z $(oc get "$resource" -o "jsonpath={.data.$key}") ]]; then
+                    echo "Missing $key in $resource" >&2
+                    exit 1
+                  fi
+                done
+              }
+              require_keys "secret/$OBC" AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
+              require_keys "configmap/$OBC" BUCKET_NAME BUCKET_HOST BUCKET_PORT
+              require_keys "secret/$AUTH_SECRET" authKey
+
+    - name: deploy-aro-hcp
+      runAfter: [fetch-repository, preflight-check]
+      taskRef: { name: aro-hcp-deploy }
+      timeout: 2h
+      params:
+        - name: runId
+          value: $(context.pipelineRun.uid)
+        - name: aroClusterName
+          value: $(params.aroClusterName)
+        - name: azureSecretName
+          value: $(params.azureSecretName)
+        - name: aroLocation
+          value: $(params.aroLocation)
+        - name: aroVersion
+          value: $(params.aroVersion)
+        - name: nodePoolVersion
+          value: $(params.nodePoolVersion)
+        - name: workerVmSize
+          value: $(params.workerVmSize)
+        - name: workerCount
+          value: $(params.workerCount)
+      workspaces:
+        - name: source
+          workspace: source
+
+    # Only archive previous uploads after this run has claimed the cluster name.
+    - name: prepare-restricted-resources-prefix
+      runAfter: [deploy-aro-hcp]
+      taskRef: { name: ossm3-prepare-restricted-resources-prefix }
+      params:
+        - { name: obcName, value: "$(params.obcName)" }
+        - { name: s3Prefix, value: "$(params.s3Prefix)" }
+        - { name: components, value: "$(params.elmZipFolders) $(params.eicZipFolders)" }
+        - { name: archiveExisting, value: "true" }
+
+    - name: wait-elm-zip
+      runAfter: [prepare-restricted-resources-prefix]
+      taskRef: { name: ossm3-wait-for-restricted-resources }
+      timeout: 72h
+      params:
+        - { name: obcName, value: "$(params.obcName)" }
+        - { name: s3Prefix, value: "$(params.s3Prefix)" }
+        - { name: components, value: "$(params.elmZipFolders)" }
+        - name: instructions
+          value: |
+            Add $(params.aroClusterName) as a restricted-access Edge Node in ELM.
+            Upload the original ELM restricted-resources zip to elm/. Wait for the next pass before registration.
+            $(tasks.prepare-restricted-resources-prefix.results.uploadPlan)
+
+    - name: request-elm-access
+      runAfter: [wait-elm-zip]
+      taskRef: { name: aro-hcp-ossm3-access }
+      timeout: 15m
+      params:
+        - { name: runId, value: "$(context.pipelineRun.uid)" }
+        - { name: aroClusterName, value: "$(params.aroClusterName)" }
+        - { name: azureSecretName, value: "$(params.azureSecretName)" }
+      workspaces:
+        - { name: source, workspace: source }
+
+    - name: verify-operators
+      runAfter: [request-elm-access]
+      taskRef: { name: ossm3-verify-operators }
+      params:
+        - { name: hostedClusterName, value: "aro-$(context.pipelineRun.uid)" }
+        - { name: hostedClusterNamespace, value: "$(context.pipelineRun.namespace)" }
+        - { name: ossm3Channel, value: "$(params.ossm3Channel)" }
+      workspaces:
+        - { name: source, workspace: source }
+
+    - name: apply-elm-resources
+      runAfter: [verify-operators]
+      taskRef: { name: ossm3-download-and-apply-rbac }
+      params:
+        - { name: hostedClusterName, value: "aro-$(context.pipelineRun.uid)" }
+        - { name: hostedClusterNamespace, value: "$(context.pipelineRun.namespace)" }
+        - { name: obcName, value: "$(params.obcName)" }
+        - { name: s3Prefix, value: "$(params.s3Prefix)" }
+        - { name: requiredComponents, value: "$(params.elmZipFolders)" }
+      workspaces:
+        - { name: source, workspace: source }
+
+    - name: prepare-namespaces
+      runAfter: [apply-elm-resources]
+      taskRef: { name: ossm3-prepare-namespaces }
+      params:
+        - { name: hostedClusterName, value: "aro-$(context.pipelineRun.uid)" }
+        - { name: hostedClusterNamespace, value: "$(context.pipelineRun.namespace)" }
+      workspaces:
+        - { name: source, workspace: source }
+
+    - name: configure-mesh
+      runAfter: [prepare-namespaces]
+      taskRef: { name: ossm3-configure-mesh }
+      params:
+        - { name: hostedClusterName, value: "aro-$(context.pipelineRun.uid)" }
+        - { name: hostedClusterNamespace, value: "$(context.pipelineRun.namespace)" }
+      workspaces:
+        - { name: source, workspace: source }
+
+    - name: generate-sa-based-kubeconfig
+      runAfter: [configure-mesh]
+      taskRef: { name: ossm3-generate-sa-based-kubeconfig }
+      params:
+        - { name: hostedClusterName, value: "aro-$(context.pipelineRun.uid)" }
+        - { name: hostedClusterNamespace, value: "$(context.pipelineRun.namespace)" }
+        - { name: generatedSecretName, value: "edgelm-kubeconfig-generated-$(context.pipelineRun.uid)" }
+      workspaces:
+        - { name: source, workspace: source }
+
+    - name: release-elm-access
+      runAfter: [generate-sa-based-kubeconfig]
+      taskRef: { name: aro-hcp-ossm3-cleanup }
+      params:
+        - { name: runId, value: "$(context.pipelineRun.uid)" }
+      workspaces:
+        - { name: source, workspace: source }
+
+    - name: wait-eic-zip
+      runAfter: [release-elm-access]
+      taskRef: { name: ossm3-wait-for-restricted-resources }
+      timeout: 72h
+      params:
+        - { name: obcName, value: "$(params.obcName)" }
+        - { name: s3Prefix, value: "$(params.s3Prefix)" }
+        - { name: components, value: "$(params.eicZipFolders)" }
+        - name: instructions
+          value: |
+            Register $(params.aroClusterName) in ELM using restricted access and the kubeconfig in Secret
+            edgelm-kubeconfig-generated-$(context.pipelineRun.uid) in $(context.pipelineRun.namespace).
+            Deploy one EIC with your registry and upload its original restricted-resources zip to edge-icell/.
+            Confirm the resources in ELM only when approval-elm-eic-iflow-deployed is waiting.
+            $(tasks.prepare-restricted-resources-prefix.results.uploadPlan)
+
+    - name: request-eic-access
+      runAfter: [wait-eic-zip]
+      taskRef: { name: aro-hcp-ossm3-access }
+      timeout: 15m
+      params:
+        - { name: runId, value: "$(context.pipelineRun.uid)" }
+        - { name: aroClusterName, value: "$(params.aroClusterName)" }
+        - { name: azureSecretName, value: "$(params.azureSecretName)" }
+      workspaces:
+        - { name: source, workspace: source }
+
+    - name: apply-eic-resources
+      runAfter: [request-eic-access]
+      taskRef: { name: ossm3-download-and-apply-rbac }
+      params:
+        - { name: hostedClusterName, value: "aro-$(context.pipelineRun.uid)" }
+        - { name: hostedClusterNamespace, value: "$(context.pipelineRun.namespace)" }
+        - { name: obcName, value: "$(params.obcName)" }
+        - { name: s3Prefix, value: "$(params.s3Prefix)" }
+        - { name: requiredComponents, value: "$(params.eicZipFolders)" }
+        - { name: archiveAfterApply, value: "true" }
+      workspaces:
+        - { name: source, workspace: source }
+
+    - name: prepare-namespaces-eic
+      runAfter: [apply-eic-resources]
+      taskRef: { name: ossm3-prepare-namespaces }
+      params:
+        - { name: hostedClusterName, value: "aro-$(context.pipelineRun.uid)" }
+        - { name: hostedClusterNamespace, value: "$(context.pipelineRun.namespace)" }
+      workspaces:
+        - { name: source, workspace: source }
+
+    - name: configure-mesh-eic
+      runAfter: [prepare-namespaces-eic]
+      taskRef: { name: ossm3-configure-mesh }
+      params:
+        - { name: hostedClusterName, value: "aro-$(context.pipelineRun.uid)" }
+        - { name: hostedClusterNamespace, value: "$(context.pipelineRun.namespace)" }
+      workspaces:
+        - { name: source, workspace: source }
+
+    - name: release-eic-access
+      runAfter: [configure-mesh-eic]
+      taskRef: { name: aro-hcp-ossm3-cleanup }
+      params:
+        - { name: runId, value: "$(context.pipelineRun.uid)" }
+      workspaces:
+        - { name: source, workspace: source }
+
+    - name: approval-elm-eic-iflow-deployed
+      runAfter: [release-eic-access]
+      taskRef:
+        apiVersion: openshift-pipelines.org/v1alpha1
+        kind: ApprovalTask
+      params:
+        - name: approvers
+          value: [mjiao, rbhandar, ksatarin, "kube:admin"]
+        - { name: numberOfApprovalsRequired, value: "1" }
+        - { name: timeout, value: "72h" }
+        - name: description
+          value: |
+            Confirm the EIC resources in ELM for $(params.aroClusterName). Deploy EIC and the test iFlows.
+            Approve when the Istio gateway and all four endpoints are ready.
+
+    - name: validate-and-create-configmap
+      runAfter: [approval-elm-eic-iflow-deployed]
+      taskRef: { name: aro-hcp-ossm3-access }
+      timeout: 15m
+      params:
+        - { name: runId, value: "$(context.pipelineRun.uid)" }
+        - { name: aroClusterName, value: "$(params.aroClusterName)" }
+        - { name: azureSecretName, value: "$(params.azureSecretName)" }
+        - { name: discoverIngress, value: "true" }
+        - { name: publicDNS, value: "$(params.publicDNS)" }
+      workspaces:
+        - { name: source, workspace: source }
+
+    - name: test-httpbinipfilter
+      runAfter: [validate-and-create-configmap]
+      taskRef: { name: endpoint-tests }
+      timeout: 15m
+      params:
+        - { name: endpointPath, value: "/httpbinipfilter" }
+        - { name: clusterConfigMapName, value: "cluster-info-$(context.pipelineRun.uid)" }
+        - { name: eicAuthSecretName, value: "$(params.eicAuthSecretName)" }
+        - { name: publicDNS, value: "$(params.publicDNS)" }
+      workspaces:
+        - { name: source, workspace: source }
+
+    - name: test-http-test1
+      runAfter: [validate-and-create-configmap]
+      taskRef: { name: endpoint-tests }
+      timeout: 15m
+      params:
+        - { name: endpointPath, value: "/http/test1" }
+        - { name: clusterConfigMapName, value: "cluster-info-$(context.pipelineRun.uid)" }
+        - { name: eicAuthSecretName, value: "$(params.eicAuthSecretName)" }
+        - { name: publicDNS, value: "$(params.publicDNS)" }
+      workspaces:
+        - { name: source, workspace: source }
+
+    - name: test-http-testelster
+      runAfter: [validate-and-create-configmap]
+      taskRef: { name: endpoint-tests }
+      timeout: 15m
+      params:
+        - { name: endpointPath, value: "/http/testelster" }
+        - { name: clusterConfigMapName, value: "cluster-info-$(context.pipelineRun.uid)" }
+        - { name: eicAuthSecretName, value: "$(params.eicAuthSecretName)" }
+        - { name: publicDNS, value: "$(params.publicDNS)" }
+      workspaces:
+        - { name: source, workspace: source }
+
+    - name: test-slvredis
+      runAfter: [validate-and-create-configmap]
+      taskRef: { name: endpoint-tests }
+      timeout: 15m
+      params:
+        - { name: endpointPath, value: "/slvredis" }
+        - { name: clusterConfigMapName, value: "cluster-info-$(context.pipelineRun.uid)" }
+        - { name: eicAuthSecretName, value: "$(params.eicAuthSecretName)" }
+        - { name: publicDNS, value: "$(params.publicDNS)" }
+      workspaces:
+        - { name: source, workspace: source }
+
+    - name: test-ratelimit-slvredis
+      runAfter: [test-slvredis]
+      taskRef: { name: rate-limit-test }
+      timeout: 15m
+      params:
+        - { name: endpointPath, value: "/slvredis" }
+        - { name: clusterConfigMapName, value: "cluster-info-$(context.pipelineRun.uid)" }
+        - { name: eicAuthSecretName, value: "$(params.eicAuthSecretName)" }
+        - { name: publicDNS, value: "$(params.publicDNS)" }
+      workspaces:
+        - { name: source, workspace: source }
+
+    # Bound the parallel upgrade window to the lifetime of the fresh HCP credential.
+    - name: approval-second-test-round
+      runAfter: [test-httpbinipfilter, test-http-test1, test-http-testelster, test-slvredis, test-ratelimit-slvredis]
+      taskRef:
+        apiVersion: openshift-pipelines.org/v1alpha1
+        kind: ApprovalTask
+      params:
+        - name: approvers
+          value: [mjiao, rbhandar, ksatarin, "kube:admin"]
+        - { name: numberOfApprovalsRequired, value: "1" }
+        - { name: timeout, value: "20h" }
+        - name: description
+          value: |
+            Round one passed on $(params.aroClusterName). For an upgrade, upload the EIC zip to
+            $(params.s3Prefix)$(params.eicZipFolders)/ and wait for the watcher to apply it.
+            Approve when the iFlows are ready for a second round, including when skipping the upgrade.
+
+    - name: watch-eic-upgrade-resources
+      runAfter: [test-httpbinipfilter, test-http-test1, test-http-testelster, test-slvredis, test-ratelimit-slvredis]
+      taskRef: { name: ossm3-watch-eic-upgrade-resources }
+      timeout: 21h
+      params:
+        - { name: hostedClusterName, value: "aro-$(context.pipelineRun.uid)" }
+        - { name: hostedClusterNamespace, value: "$(context.pipelineRun.namespace)" }
+        - { name: obcName, value: "$(params.obcName)" }
+        - { name: s3Prefix, value: "$(params.s3Prefix)" }
+        - { name: components, value: "$(params.eicZipFolders)" }
+        - { name: pipelineRun, value: "$(context.pipelineRun.name)" }
+        - { name: approvalTaskName, value: "approval-second-test-round" }
+      workspaces:
+        - { name: source, workspace: source }
+
+    - name: release-upgrade-access
+      runAfter: [watch-eic-upgrade-resources]
+      taskRef: { name: aro-hcp-ossm3-cleanup }
+      params:
+        - { name: runId, value: "$(context.pipelineRun.uid)" }
+      workspaces:
+        - { name: source, workspace: source }
+
+    - name: test-httpbinipfilter-round2
+      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
+      taskRef: { name: endpoint-tests }
+      timeout: 15m
+      params:
+        - { name: endpointPath, value: "/httpbinipfilter" }
+        - { name: clusterConfigMapName, value: "cluster-info-$(context.pipelineRun.uid)" }
+        - { name: eicAuthSecretName, value: "$(params.eicAuthSecretName)" }
+        - { name: publicDNS, value: "$(params.publicDNS)" }
+      workspaces:
+        - { name: source, workspace: source }
+
+    - name: test-http-test1-round2
+      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
+      taskRef: { name: endpoint-tests }
+      timeout: 15m
+      params:
+        - { name: endpointPath, value: "/http/test1" }
+        - { name: clusterConfigMapName, value: "cluster-info-$(context.pipelineRun.uid)" }
+        - { name: eicAuthSecretName, value: "$(params.eicAuthSecretName)" }
+        - { name: publicDNS, value: "$(params.publicDNS)" }
+      workspaces:
+        - { name: source, workspace: source }
+
+    - name: test-http-testelster-round2
+      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
+      taskRef: { name: endpoint-tests }
+      timeout: 15m
+      params:
+        - { name: endpointPath, value: "/http/testelster" }
+        - { name: clusterConfigMapName, value: "cluster-info-$(context.pipelineRun.uid)" }
+        - { name: eicAuthSecretName, value: "$(params.eicAuthSecretName)" }
+        - { name: publicDNS, value: "$(params.publicDNS)" }
+      workspaces:
+        - { name: source, workspace: source }
+
+    - name: test-slvredis-round2
+      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
+      taskRef: { name: endpoint-tests }
+      timeout: 15m
+      params:
+        - { name: endpointPath, value: "/slvredis" }
+        - { name: clusterConfigMapName, value: "cluster-info-$(context.pipelineRun.uid)" }
+        - { name: eicAuthSecretName, value: "$(params.eicAuthSecretName)" }
+        - { name: publicDNS, value: "$(params.publicDNS)" }
+      workspaces:
+        - { name: source, workspace: source }
+
+    - name: test-ratelimit-slvredis-round2
+      runAfter: [test-slvredis-round2]
+      taskRef: { name: rate-limit-test }
+      timeout: 15m
+      params:
+        - { name: endpointPath, value: "/slvredis" }
+        - { name: clusterConfigMapName, value: "cluster-info-$(context.pipelineRun.uid)" }
+        - { name: eicAuthSecretName, value: "$(params.eicAuthSecretName)" }
+        - { name: publicDNS, value: "$(params.publicDNS)" }
+      workspaces:
+        - { name: source, workspace: source }
+
+    - name: update-jira-ticket
+      runAfter: [test-httpbinipfilter-round2, test-http-test1-round2, test-http-testelster-round2, test-slvredis-round2, test-ratelimit-slvredis-round2, release-upgrade-access]
+      when:
+        - input: $(params.jiraIssueKey)
+          operator: notin
+          values: [""]
+      taskRef: { name: jira-add-comment-custom }
+      params:
+        - { name: jiraSecretName, value: "$(params.jiraSecretName)" }
+        - { name: jiraIssueKey, value: "$(params.jiraIssueKey)" }
+        - name: comment
+          value: |
+            Both rounds of OSSM3 single-EIC endpoint and rate-limit tests passed on ARO HCP
+            $(params.aroClusterName) in $(context.pipelineRun.name).
+
+    - name: approval-teardown
+      runAfter: [update-jira-ticket]
+      taskRef:
+        apiVersion: openshift-pipelines.org/v1alpha1
+        kind: ApprovalTask
+      params:
+        - name: approvers
+          value: [mjiao, rbhandar, ksatarin, "kube:admin"]
+        - { name: numberOfApprovalsRequired, value: "1" }
+        - { name: timeout, value: "72h" }
+        - name: description
+          value: |
+            Remove the EIC and deregister the Edge Node in ELM.
+            Approve deleting $(params.aroClusterName) and its run-owned Azure resources.
+
+    - name: teardown-aro-hcp
+      runAfter: [approval-teardown]
+      taskRef: { name: aro-hcp-teardown }
+      timeout: 2h
+      params:
+        - { name: runId, value: "$(context.pipelineRun.uid)" }
+        - { name: aroClusterName, value: "$(params.aroClusterName)" }
+        - { name: azureSecretName, value: "$(params.azureSecretName)" }
+      workspaces:
+        - { name: source, workspace: source }
+
+  finally:
+    - name: cleanup-test-artifacts
+      taskRef: { name: aro-hcp-ossm3-cleanup }
+      params:
+        - { name: runId, value: "$(context.pipelineRun.uid)" }
+        - { name: cleanupAll, value: "true" }
+      workspaces:
+        - { name: source, workspace: source }

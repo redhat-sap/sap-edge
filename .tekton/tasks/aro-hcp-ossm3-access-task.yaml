@@ -1,0 +1,103 @@
+# SPDX-FileCopyrightText: 2026 SAP edge team
+# SPDX-License-Identifier: Apache-2.0
+
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: aro-hcp-ossm3-access
+spec:
+  description: Request temporary access for one OSSM3 phase on the run-owned ARO HCP cluster.
+  params:
+    - name: aroClusterName
+      type: string
+    - name: azureSecretName
+      type: string
+      default: azure-hcp-sp-secret
+    - name: runId
+      type: string
+    - name: discoverIngress
+      type: string
+      default: "false"
+    - name: publicDNS
+      type: string
+      default: "false"
+  workspaces:
+    - name: source
+  volumes:
+    - name: access
+      emptyDir:
+        medium: Memory
+  steps:
+    - name: request-access
+      image: mcr.microsoft.com/azure-cli:2.93.0-azurelinux3.0
+      workingDir: $(workspaces.source.path)
+      env:
+        - name: RUN_ID
+          value: $(params.runId)
+        - name: ARO_CLUSTER_NAME
+          value: $(params.aroClusterName)
+        - name: CLIENT_ID
+          valueFrom:
+            secretKeyRef: { name: "$(params.azureSecretName)", key: CLIENT_ID }
+        - name: CLIENT_SECRET
+          valueFrom:
+            secretKeyRef: { name: "$(params.azureSecretName)", key: CLIENT_SECRET }
+        - name: TENANT_ID
+          valueFrom:
+            secretKeyRef: { name: "$(params.azureSecretName)", key: TENANT_ID }
+        - name: SUBSCRIPTION_ID
+          valueFrom:
+            secretKeyRef: { name: "$(params.azureSecretName)", key: SUBSCRIPTION_ID }
+        - name: ARO_RESOURCE_GROUP
+          valueFrom:
+            secretKeyRef: { name: "$(params.azureSecretName)", key: ARO_RESOURCE_GROUP }
+        - name: KUBECONFIG
+          value: /hcp-access/config
+      volumeMounts:
+        - name: access
+          mountPath: /hcp-access
+      command: [bash, hack/aro/hcp.sh, access]
+    - name: publish-access
+      image: registry.redhat.io/openshift4/ose-cli-rhel9:v4.22
+      env:
+        - name: RUN_ID
+          value: $(params.runId)
+        - name: DISCOVER_INGRESS
+          value: $(params.discoverIngress)
+        - name: PUBLIC_DNS
+          value: $(params.publicDNS)
+        - name: TARGET_CONFIG
+          value: /hcp-access/config
+      volumeMounts:
+        - name: access
+          mountPath: /hcp-access
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+        trap 'rm -f "$TARGET_CONFIG"' EXIT
+        [[ -s $TARGET_CONFIG ]] || { echo "Missing HCP kubeconfig" >&2; exit 1; }
+
+        # Only reads with --kubeconfig target Azure. Keep the Secret and test
+        # ConfigMap in the PipelineRun namespace on the management cluster.
+        unset KUBECONFIG
+        if [[ $DISCOVER_INGRESS == true ]]; then
+          domain=$(oc --kubeconfig="$TARGET_CONFIG" get ingress.config.openshift.io cluster -o jsonpath='{.spec.domain}')
+          [[ -n $domain ]] || { echo "Missing HCP ingress domain" >&2; exit 1; }
+          address=""
+          if [[ $PUBLIC_DNS != true ]]; then
+            # A single EIC must have exactly one addressable Istio gateway.
+            gateways=$(oc --kubeconfig="$TARGET_CONFIG" get services -A \
+              --field-selector metadata.name=istio-ingressgateway \
+              -o 'jsonpath={range .items[*].status.loadBalancer.ingress[*]}{.ip}{" "}{.hostname}{"\n"}{end}')
+            read -r address extra <<< "${gateways//$'\n'/ }"
+            if [[ -z $address || -n $extra ]]; then
+              echo "Expected one istio-ingressgateway load balancer address" >&2
+              exit 1
+            fi
+          fi
+          oc create configmap "cluster-info-$RUN_ID" --from-literal=host="eic.$domain" --from-literal=ingressIP="$address"
+        fi
+
+        # The shared OSSM3 tasks read <hostedClusterName>-admin-kubeconfig.
+        # Create only, so stale access can never be silently reused.
+        oc create secret generic "aro-$RUN_ID-admin-kubeconfig" --from-file=kubeconfig="$TARGET_CONFIG"

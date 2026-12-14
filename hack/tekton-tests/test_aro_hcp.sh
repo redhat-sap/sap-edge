@@ -135,6 +135,49 @@ for extra in 'Failed||' 'Pending||' 'Running|False|' 'Running|True|deleting'; do
   reject_edgelm "$PODS"$'\n'"extra|$extra"
 done
 
+# Check both modes without putting a when on an ApprovalTask. Each optional
+# approval consumes a result from a regular task gated by the skip switch.
+python3 -I - <<'PY'
+import yaml
+
+with open("../../.tekton/pipelines/aro-hcp-edgelm-validation-pipeline.yaml", encoding="utf-8") as f:
+    spec = yaml.safe_load(f)["spec"]
+params = {p["name"]: p for p in spec["params"]}
+assert params["skipEdgelmValidation"]["default"] == "false"
+tasks = {t["name"]: t for t in spec["tasks"]}
+registration = "prepare-edgelm-registration"
+first = "deployment-status-report"
+second = "deployment-status-report-round2"
+jira = "update-jira-deployment-status"
+for gate, producer, result, check in [
+    ("manual-approval-post-deployment", registration, "instructions", first),
+    ("approval-second-validation-round", first, "summary", second),
+]:
+    approval = tasks[gate]
+    assert approval["taskRef"]["kind"] == "ApprovalTask" and "when" not in approval
+    description = next(p["value"] for p in approval["params"] if p["name"] == "description")
+    assert f"$(tasks.{producer}.results.{result})" in description
+    assert tasks[check]["runAfter"] == [gate]
+assert tasks[jira]["runAfter"] == [second]
+
+for skip in ("true", "false"):
+    for issue in ("", "TEST-1"):
+        values = {"$(params.skipEdgelmValidation)": skip, "$(params.jiraIssueKey)": issue}
+        for name in (registration, first, second, jira):
+            conditions = tasks[name]["when"]
+            assert all(c["operator"] == "notin" for c in conditions)
+            enabled = all(values[c["input"]] not in c["values"] for c in conditions)
+            assert enabled == (skip == "false" and (name != jira or bool(issue))), (name, skip, issue)
+
+for name in ("fetch-repository", "deploy-aro-hcp", "manual-approval-teardown", "teardown-aro-hcp"):
+    assert "when" not in tasks[name]
+teardown = tasks["manual-approval-teardown"]
+assert teardown["taskRef"]["kind"] == "ApprovalTask"
+assert set(teardown["runAfter"]) == {"deploy-aro-hcp", jira}
+assert ".results." not in str(teardown["params"])
+assert tasks["teardown-aro-hcp"]["runAfter"] == ["manual-approval-teardown"]
+PY
+
 OWNER=other run_hcp teardown
 assert_rc 1
 if grep -q delete "$LOG"; then fail "deleted another run's cluster"; fi
