@@ -730,11 +730,20 @@ export const isPages = {
       await page.goto(monitoringUrl.toString());
       await dismissShellDialogs(page);
 
-      const grid = page.getByRole('grid').first();
+      // Use CSS grid locator so late News and Announcements (aria-modal="true") cannot hide the table.
+      const grid = page.locator('table[role="grid"], [role="grid"]').first();
       const gridWaitMs = page.url().startsWith('about:') ? 500 : 3000;
-      const gridVisible = await grid.waitFor({ state: 'visible', timeout: gridWaitMs })
-        .then(() => true)
-        .catch(() => false);
+      let gridVisible = false;
+      const overviewDeadline = Date.now() + gridWaitMs;
+      while (Date.now() < overviewDeadline) {
+        await dismissShellDialogs(page);
+        if (await grid.isVisible().catch(() => false)) {
+          gridVisible = true;
+          break;
+        }
+        await grid.waitFor({ state: 'visible', timeout: Math.min(500, Math.max(50, overviewDeadline - Date.now())) }).then(() => { gridVisible = true; }, () => {});
+        if (gridVisible) break;
+      }
 
       if (!gridVisible) {
         // Real Overview page renders tiles; open Manage Integration Content directly via URL.
@@ -742,10 +751,18 @@ export const isPages = {
           JSON.stringify({ edge: { runtimeLocationId: runtimeLocId }, type: 'ALL', status: 'ALL' }),
         );
         const artifactsUrl = new URL(`/shell/monitoring/Artifacts/${artifactsSegment}`, page.url());
-        await page.goto(artifactsUrl.toString());
-        await dismissShellDialogs(page);
-        await grid.waitFor({ state: 'visible', timeout: 15000 }).catch(() => {});
+        await page.goto(artifactsUrl.toString(), { waitUntil: 'domcontentloaded' });
+        const rowOrGrid = grid.locator('tbody tr.sapMListTblRow, tbody tr').first().or(grid);
+        for (let attempt = 0; attempt < 5; attempt++) {
+          await dismissShellDialogs(page);
+          if (await rowOrGrid.first().isVisible().catch(() => false)) {
+            break;
+          }
+          await rowOrGrid.first().waitFor({ state: 'visible', timeout: 3000 }).catch(() => {});
+        }
       }
+
+      await dismissShellDialogs(page);
 
       // Parse artifact states from UI5 table main rows (skipping popin sub-rows) or legacy div rows.
       let rows;

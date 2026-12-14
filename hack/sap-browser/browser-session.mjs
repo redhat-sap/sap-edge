@@ -654,6 +654,7 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
         },
       }));
       await writeDeployMarker(deployOutcome);
+      log(`Browser deploy part finished (${deployOutcome}).`);
 
       // If installVersion requested an auto pair without reaching deploy resolution (e.g. already deployed),
       // keep the spec so upgradeEic resolves the highest matching release in Round 2.
