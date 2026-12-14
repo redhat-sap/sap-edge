@@ -171,7 +171,8 @@ var workerSubnetId = '${network.id}/subnets/workers'
 resource cluster 'Microsoft.RedHatOpenShift/hcpOpenShiftClusters@2026-10-01' = {
   name: clusterName
   location: location
-  tags: tags
+  // Only the cluster's sapEdgeRun changes when another PipelineRun takes over.
+  tags: union(tags, { sapEdgeDeployment: runId })
   identity: {
     type: 'UserAssigned'
     userAssignedIdentities: union({ '${identities[serviceIndex].id}': {} }, toObject(items(cpIds), entry => entry.value, entry => {}))

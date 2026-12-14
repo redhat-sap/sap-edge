@@ -15,9 +15,10 @@ The API, ingress and Key Vault endpoint are public. Key Vault access uses Azure 
 
 The examples use West Europe, OpenShift 4.22 and three workers. The EIC example uses
 `Standard_D8s_v6` (24 worker vCPUs total), the others use `Standard_D4s_v6`. Change
-`workerCount` (minimum two) and `workerVmSize` as needed. Set `aroVersion` to a minor version
-and leave `nodePoolVersion` empty to select the highest enabled stable patch in that minor
-and region. To pin a patch, set the full version in `nodePoolVersion`.
+`workerCount` (minimum two) and `workerVmSize` as needed. Set `aroVersion` to a minor version.
+An empty `nodePoolVersion` selects the highest enabled stable patch in that minor and region
+on creation and keeps the running patch on reuse. To pin a patch, set the full version
+in `nodePoolVersion`.
 
 Keep the classic ARO templates for existing standard architecture clusters and EIC pipelines.
 The Azure templates do not migrate clusters, schedule workloads on control plane nodes, configure
@@ -33,10 +34,12 @@ use KubeVirt.
    roles in the template. Scope the RBAC Administrator delegation to the test group and
    restrict it to those roles and service principals. The identity also needs read access
    to HCP versions in the subscription. Confirm it can request
-   temporary admin credentials. Prefer a dedicated group.
+   temporary admin credentials and merge tags on the HCP cluster. Prefer a dedicated group.
 2. Use OpenShift Pipelines with the `ApprovalTask` controller. Check the pipeline's approver
    list and the example's PVC storage class. The runner needs access to Azure, GitHub
    releases for Bicep, the Red Hat and Microsoft registries, and the new cluster API.
+   Use one Tekton namespace for all runs of a cluster. Its service account needs a
+   mounted API token and permission to create and delete ConfigMaps in that namespace.
 3. In the pipeline namespace, create the Secret from a private file outside the repository
    containing one `KEY=value` per line for `CLIENT_ID`, `CLIENT_SECRET`, `TENANT_ID`,
    `SUBSCRIPTION_ID` (Azure subscription UUID) and `ARO_RESOURCE_GROUP` (for example
@@ -53,6 +56,35 @@ oc apply -f .tekton/tasks/git-clone.yaml \
   -f .tekton/pipelines/aro-hcp-cluster-only-validation-pipeline.yaml
 ```
 
+## Rerunning the same cluster
+
+All three ARO HCP pipelines use the same deployment script. Rerun a PR with the same
+cluster name to repeat testing. A missing cluster is created using Bicep. An existing
+cluster must have a successful original deployment, matching resource tags, worker
+subnet, minor version, worker size and replica count. Both the cluster and the
+`workers` pool must be in `Succeeded` state. An explicit patch must match too.
+On mismatch the run stops without applying Bicep or changing ownership.
+
+On reuse the script records the original deployment UID in `sapEdgeDeployment`
+and updates only the cluster's `sapEdgeRun` to the new PipelineRun UID. Older
+clusters from this template use their original `sapEdgeRun` on first reuse. The
+dependencies retain their original tags. Each run requests fresh temporary access,
+reports the actual worker version and waits for Ready workers. Existing workloads
+and data remain in place. The selected validation steps run again.
+
+**Only approve teardown on the latest owner.** A prior run can no longer request
+access or delete the cluster after handoff. A handoff does not revoke previously issued
+credentials or stop tasks already running. Stop superseded validation runs, and
+never approve an older teardown during handoff, especially one using the old script.
+If the new run fails after handoff, rerun it with the same cluster name.
+
+The script serializes deployment, credential requests and teardown through a temporary
+`sap-edge-hcp-<cluster name>` ConfigMap in the pipeline namespace. A conflicting
+operation fails and can be retried after the current operation finishes. No lock is
+held during manual approvals. After a forced cancellation, inspect the ConfigMap's
+`data.runId` and confirm that the owning task and its Azure operation have stopped
+before removing a stale lock.
+
 ## Edge LM validation
 
 The [Edge LM PipelineRun](../.tekton/aro-hcp-edgelm-validation-run.yaml) targets pull
@@ -62,8 +94,8 @@ the requested workers to become Ready.
 
 The active run sets `skipEdgelmValidation` to `"true"`. It goes directly to
 `manual-approval-teardown` after worker readiness, skipping both Edge LM approvals,
-both pod checks and Jira reporting even when `jiraIssueKey` is set. This switch
-does not reuse an existing cluster or change a run already in progress.
+both pod checks and Jira reporting even when `jiraIssueKey` is set. Cluster reuse
+works with either value of this switch.
 
 For both Edge LM rounds, use `"false"` (the pipeline and example default).
 Each approval allows up to 112 hours.
@@ -187,16 +219,17 @@ Approve `manual-approval-teardown` (OSSM3 uses `approval-teardown`) when testing
 The task checks the PipelineRun
 UID against the cluster tag and verifies the deployment's resource IDs against live tags.
 It waits for [HCP deletion](https://learn.microsoft.com/azure/openshift/delete-hosted-control-planes-cluster)
-and removes only the verified dependencies with this run's name prefix. It preserves the
+and removes only the verified dependencies with the original deployment's prefix. It preserves the
 customer group and leaves Key Vault soft deletion in effect.
 
 **A failed, cancelled or expired run can leave billable resources.** The cluster-only
-approval waits up to 14 days. Set `PIPELINE_RUN` to the run name and `ARO_RESOURCE_GROUP` to the group in the
-Secret. Inventory the resources in the correct subscription before manual cleanup.
+approval waits up to 14 days. Set `ARO_CLUSTER_NAME` and `ARO_RESOURCE_GROUP` and inventory
+the resources in the correct subscription before manual cleanup. The cluster and
+its dependencies can have different run UIDs.
 
 ```bash
-RUN_ID=$(oc get pipelinerun "$PIPELINE_RUN" -o jsonpath='{.metadata.uid}')
-az resource list --resource-group "$ARO_RESOURCE_GROUP" --tag "sapEdgeRun=$RUN_ID" -o table
+az resource list --resource-group "$ARO_RESOURCE_GROUP" --tag "sapEdgeCluster=$ARO_CLUSTER_NAME" \
+  --query '[].{name:name,run:tags.sapEdgeRun,deployment:tags.sapEdgeDeployment}' -o table
 ```
 
 If the HCP cluster exists, delete it first and wait for deletion to finish. Then remove

@@ -232,7 +232,7 @@ spec:
         - name: timeout
           value: "112h"
         - name: description
-          value: "Approve removal of $(params.aroClusterName) and its run-owned Azure resources after testing."
+          value: "Approve deleting $(params.aroClusterName) and its original Azure resources, including a reused cluster. Only approve the latest run."
 
     - name: teardown-aro-hcp
       runAfter: [manual-approval-teardown]

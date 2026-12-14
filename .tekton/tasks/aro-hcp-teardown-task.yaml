@@ -6,7 +6,7 @@ kind: Task
 metadata:
   name: aro-hcp-teardown
 spec:
-  description: Remove the approved PipelineRun's HCP cluster and its tagged dependencies.
+  description: Remove the HCP cluster and its original dependencies only if the approved run still owns it.
   params:
     - name: aroClusterName
       type: string
