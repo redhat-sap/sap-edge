@@ -32,7 +32,8 @@ spec:
       default: Standard_D8s_v6
     - name: workerCount
       type: string
-      default: "3"
+      description: "Number of worker VMs, independent of the ELM high availability setting"
+      default: "2"
     - name: obcName
       type: string
       default: sap-eic-restricted-cluster-config-resources
@@ -81,7 +82,7 @@ spec:
     # --- SAP browser automation (optional) ---
     - name: sapBrowserMode
       type: string
-      description: "Optional Playwright browser for the ELM and Integration Suite steps: disabled (default; everything by hand), inspect (log in, then record the screens with Playwright Inspector) or auto (Playwright adds the Edge Node, puts the zips into the S3 folders, deploys EIC and the test iFlows, and deletes the Edge Node at teardown; on any problem it hands over to you). Needs the taskRunSpecs of the run file; the approvals stay"
+      description: "Optional Playwright browser for the ELM and Integration Suite steps: disabled (default; everything by hand), inspect (log in, then record the screens with Playwright Inspector) or auto (Playwright adds the Edge Node, puts the zips into the S3 folders, deploys EIC and the test iFlows, and deletes the Edge Node at teardown. Unconfirmed cleanup blocks cluster destruction). Needs the taskRunSpecs of the run file; the approvals stay"
       default: "disabled"
     - name: sapBrowserImage
       type: string
@@ -103,6 +104,10 @@ spec:
       type: string
       description: "Optional limit in minutes for the interactive OpenShift and SAP login; empty (default): no extra bound, waits until login finishes or the run stops"
       default: ""
+    - name: sapMplDiagnosticSeconds
+      type: string
+      description: "Seconds to monitor MPL diagnostics before Stop when shared storage is configured (1-600)"
+      default: "5"
     - name: sapBrowserKeepAliveMinutes
       type: string
       description: "Minutes between ELM keep-alive checks in a separate tab while idle in the single browser session (1-1440)"
@@ -369,6 +374,8 @@ spec:
           value: $(params.sapBrowserSessionMinutes)
         - name: loginMinutes
           value: $(params.sapBrowserLoginMinutes)
+        - name: diagnosticSeconds
+          value: $(params.sapMplDiagnosticSeconds)
         - name: keepAliveMinutes
           value: $(params.sapBrowserKeepAliveMinutes)
         - name: autoApprove
@@ -891,6 +898,10 @@ spec:
         - { name: timeout, value: "72h" }
         - name: description
           value: |
+            After approval, auto mode runs MPL diagnostics on shared storage for
+            $(params.sapMplDiagnosticSeconds) seconds before EIC deletion. Diagnostic
+            or cleanup failure keeps the cluster for investigation.
+
             When working manually, remove EIC and deregister the Edge Node before approving.
             In auto mode the browser cleans up its own ELM resources after approval.
             Approve deleting $(params.aroClusterName) and its original Azure resources,
@@ -898,6 +909,11 @@ spec:
 
     - name: teardown-aro-hcp
       runAfter: [approval-teardown, sap-browser-session]
+      when:
+        # An empty image skips the session. In auto mode keep the cluster for recovery.
+        - input: "$(params.sapBrowserMode)/$(tasks.sap-browser-image.results.image)"
+          operator: notin
+          values: ["auto/"]
       taskRef: { name: aro-hcp-teardown }
       timeout: 2h
       params:

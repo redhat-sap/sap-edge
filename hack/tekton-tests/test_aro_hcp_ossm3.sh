@@ -36,7 +36,7 @@ case "$*" in
   "--kubeconfig=$BASELINE_CONFIG get nodes "*)
     [[ $(cat "$BASELINE_CONFIG") == private-config ]]
     echo "$NODES" ;;
-  "--kubeconfig=$TARGET_CONFIG get nodes "*) printf 'node/%s\n' a b c ;;
+  "--kubeconfig=$TARGET_CONFIG get nodes "*) printf 'node/%s\n' a b ;;
   "--kubeconfig=$TARGET_CONFIG wait "*) exit "${WAIT_RC:-0}" ;;
   "create secret generic aro-$RUN_ID-admin-kubeconfig --from-file=kubeconfig=$TARGET_CONFIG") [[ -s $TARGET_CONFIG ]] ;;
   "create configmap cluster-info-$RUN_ID "*) ;;
@@ -95,13 +95,13 @@ assert_file_contains "$LOG" "create secret generic aro-$RUN_ID-admin-kubeconfig"
 publish true
 assert_rc 0
 assert_file_contains "$LOG" "create configmap cluster-info-$RUN_ID --from-literal=host=eic.apps.example.test --from-literal=ingressIP=192.0.2.1"
-VERIFY_WORKERS=3 publish true
+VERIFY_WORKERS=2 publish true
 assert_rc 0
 assert_file_contains "$LOG" 'wait nodes .*Ready'
 assert_file_contains "$LOG" 'wait istio/default'
 assert_file_contains "$LOG" 'wait --for=condition=Progressing=false clusterversion/version'
 assert_file_contains "$LOG" "create configmap cluster-info-$RUN_ID"
-VERIFY_WORKERS=3 WAIT_RC=1 publish true
+VERIFY_WORKERS=2 WAIT_RC=1 publish true
 assert_rc 1
 if grep -q '^create ' "$LOG"; then fail "published config before platform ready"; fi
 

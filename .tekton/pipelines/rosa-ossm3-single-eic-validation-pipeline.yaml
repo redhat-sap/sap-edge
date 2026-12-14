@@ -133,7 +133,7 @@ spec:
     # --- SAP browser automation (optional) ---
     - name: sapBrowserMode
       type: string
-      description: "Set deployPostgres, deployRedis and deployQuay to false for auto. Optional Playwright browser for the ELM and Integration Suite steps: disabled (default; everything by hand), inspect (log in, then record the screens with Playwright Inspector) or auto (Playwright adds the Edge Node, puts the zips into the S3 folders, deploys EIC and the test iFlows, and deletes the Edge Node at teardown; on any problem it hands over to you). Needs the taskRunSpecs of the run file; the approvals stay"
+      description: "Set deployPostgres, deployRedis and deployQuay to false for auto. Optional Playwright browser for the ELM and Integration Suite steps: disabled (default; everything by hand), inspect (log in, then record the screens with Playwright Inspector) or auto (Playwright adds the Edge Node, puts the zips into the S3 folders, deploys EIC and the test iFlows, and deletes the Edge Node at teardown. Unconfirmed cleanup blocks cluster destruction). Needs the taskRunSpecs of the run file; the approvals stay"
       default: "disabled"
     - name: sapBrowserImage
       type: string
@@ -1300,6 +1300,11 @@ spec:
     # Teardown after approval
     - name: teardown-rosa
       runAfter: [approval-teardown, sap-browser-session]
+      when:
+        # An empty image skips the session. In auto mode keep the cluster for recovery.
+        - input: "$(params.sapBrowserMode)/$(params.skipEicValidation)/$(tasks.sap-browser-image.results.image)"
+          operator: notin
+          values: ["auto/false/"]
       taskRef: { name: rosa-teardown }
       params:
         - name: clusterName

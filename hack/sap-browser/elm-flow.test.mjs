@@ -4066,3 +4066,51 @@ test('successful_eic_reuses_archived_eic_bundle_when_s3_supports_list_and_get', 
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('teardown validates every shared cell before deletion and checks ownership again', async () => {
+  for (const scenario of ['success', 'diagnostic failure', 'changed owner', 'missing deployment', 'remove failed']) {
+    const calls = [];
+    let elmId = '12345';
+    const deleted = new Set();
+    const flow = runTeardownFlow({
+      page: makeFakePage(),
+      inputs: { clusterName: 'test-cluster' },
+      cells: ['one', 'local', 'two'].map(deployment => ({
+        deployment, eic: { sharedFsStorageClass: deployment === 'local' ? '' : 'nfs-rwx' },
+      })),
+      diagnosticSeconds: 300,
+      readNodeRecord: async () => ({ name: 'test-cluster', elmId }),
+      steps: makeFakeSteps({
+        async edgeNodeState() { return 'initialized'; },
+        async edgeNodeElmId() { return elmId; },
+        async eicDeploymentStatus(page, { deployment }) {
+          return deleted.has(deployment) || scenario === 'missing deployment' ? null : { operation: 'Successful' };
+        },
+        async deleteEicDeployment(page, { deployment }) {
+          calls.push('delete ' + deployment);
+          deleted.add(deployment);
+        },
+        async removeEdgeNode() {
+          calls.push('remove');
+          if (scenario === 'remove failed') throw new Error(scenario);
+        },
+      }),
+      isSteps: {
+        async runMplDiagnostic(page, { deployment, diagnosticSeconds }) {
+          assert.equal(diagnosticSeconds, 300);
+          calls.push('validate ' + deployment);
+          if (deployment === 'two' && scenario === 'diagnostic failure') throw new Error(scenario);
+          if (scenario === 'changed owner') elmId = '67890';
+        },
+      },
+      pollMs: 1, timeoutMs: 500, log() {},
+    });
+    if (scenario === 'success') assert.equal(await flow, 'edge-node-deleted');
+    else await assert.rejects(flow, /diagnostic failure|was not created|successful EIC|remove failed/);
+    if (scenario === 'success' || scenario === 'remove failed') {
+      assert.deepEqual(calls, ['validate one', 'validate two', 'delete one', 'delete local', 'delete two', 'remove']);
+    } else {
+      assert.ok(calls.every(call => call.startsWith('validate ')));
+    }
+  }
+});

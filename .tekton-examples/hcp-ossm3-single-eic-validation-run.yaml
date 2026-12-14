@@ -117,6 +117,9 @@ spec:
     # auto, uncomment taskRunSpecs above. The ELM URL comes from the Secret
     # sap-elm-url (key url) unless sapElmUrl is set. The runner image is built
     # into eic's Quay when missing (sapBrowserImage overrides it).
+    # Monitor the running MPL task on shared storage for 5 seconds. Use "300" for five minutes.
+    # - name: sapMplDiagnosticSeconds
+    #   value: "5"
     - name: sapBrowserMode
       value: "disabled"
     # - name: sapElmUrl

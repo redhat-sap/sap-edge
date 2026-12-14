@@ -1524,18 +1524,25 @@ test('remove_types_node_name', async () => {
         <label>Edge Node Name<input id="node-name"></label>
         <button id="remove-btn" title="Default Action">Remove</button>
       </dialog>
+      <table id="nodes" role="grid" aria-label="All Edge Nodes" hidden><tbody><tr><td>other-node</td></tr></tbody></table>
       <output id="removed">false</output>
       <script>
         document.getElementById('remove-header').onclick = () => {
           document.getElementById('confirm-dialog').style.display = 'block';
         };
-        document.getElementById('remove-btn').onclick = () => document.getElementById('removed').textContent = 'true';
+        document.getElementById('remove-btn').onclick = () => {
+          document.getElementById('removed').textContent = 'true';
+          document.getElementById('confirm-dialog').style.display = 'none';
+          document.getElementById('nodes').hidden = false;
+        };
       </script>
     `);
 
     await elmPages.removeEdgeNode(page, { clusterName: 'hcp-x' });
     assert.equal(await page.locator('#node-name').inputValue(), 'hcp-x');
     assert.equal(await page.locator('#removed').innerText(), 'true');
+    await page.locator('#nodes td').evaluate(cell => { cell.textContent = 'hcp-x'; });
+    await assert.rejects(elmPages.removeEdgeNode(page, { clusterName: 'hcp-x', timeoutMs: 100 }), /still listed/);
   } finally { await page.close(); }
 });
 

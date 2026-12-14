@@ -582,7 +582,7 @@ export async function runUpgradeFlow({ page, steps, inputs, cells, version, s3, 
   return 'upgraded';
 }
 
-export async function runTeardownFlow({ page, steps, inputs, cells, readNodeRecord, waitForLogin, log, pollMs, timeoutMs }) {
+export async function runTeardownFlow({ page, steps, isSteps, diagnosticSeconds, inputs, cells, readNodeRecord, waitForLogin, log, pollMs, timeoutMs }) {
   const { clusterName } = inputs;
 
   let nodeUrl = null;
@@ -607,6 +607,7 @@ export async function runTeardownFlow({ page, steps, inputs, cells, readNodeReco
     captureNodeUrl();
   };
 
+  const listUrl = page.url();
   // Check node state
   const state = await withLogin(page, steps, () => steps.edgeNodeState(page, clusterName), { waitForLogin, reopen });
   captureNodeUrl();
@@ -619,12 +620,30 @@ export async function runTeardownFlow({ page, steps, inputs, cells, readNodeReco
     return 'nothing-to-delete';
   }
 
-  // Check ownership
-  const record = await readNodeRecord();
-  const currentElmId = await withLogin(page, steps, () => steps.edgeNodeElmId(page), { waitForLogin, reopen: reopenNode });
+  // Pin the original ELM identity across navigation and the diagnostic window.
+  const verifyOwnership = async (expectedId) => {
+    const record = await readNodeRecord();
+    const id = await withLogin(page, steps, () => steps.edgeNodeElmId(page), { waitForLogin, reopen: reopenNode });
+    const currentId = normalizeId(id ?? '');
+    if (!currentId || record?.name !== clusterName || normalizeId(record.elmId) !== currentId
+        || (expectedId && expectedId !== currentId)) {
+      throw new SetupError('The Edge Node was not created by this run; remove it by hand');
+    }
+    return currentId;
+  };
+  const expectedId = await verifyOwnership();
 
-  if (!record || normalizeId(record.elmId) !== normalizeId(currentElmId)) {
-    throw new SetupError('The Edge Node was not created by this run; remove it by hand');
+  // Validate all shared filesystems before deleting anything. Never replay Create and Run on login failure.
+  for (const cell of cells) {
+    if (!cell.eic?.sharedFsStorageClass) continue;
+    const { deployment } = cell;
+    const status = await withLogin(page, steps, () => steps.eicDeploymentStatus(page, { clusterName, deployment }), { waitForLogin, reopen: reopenNode });
+    if (status?.operation !== 'Successful') {
+      throw new SetupError(`Cannot run MPL diagnostics for ${deployment} without a successful EIC deployment.`);
+    }
+    await isSteps.runMplDiagnostic(page, { deployment, diagnosticSeconds, log });
+    await reopenNode();
+    await verifyOwnership(expectedId);
   }
 
   // Delete each cell's deployment (skip if absent)
@@ -652,8 +671,8 @@ export async function runTeardownFlow({ page, steps, inputs, cells, readNodeReco
     flowName: 'EIC deployment deletion',
   });
 
-  // Remove the edge node
-  await withLogin(page, steps, () => steps.removeEdgeNode(page, { clusterName }), { waitForLogin, reopen: reopenNode });
+  await verifyOwnership(expectedId);
+  await steps.removeEdgeNode(page, { clusterName, listUrl, pollMs, timeoutMs });
 
   return 'edge-node-deleted';
 }

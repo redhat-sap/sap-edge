@@ -443,6 +443,8 @@ test('session_limit_optional', async () => folderTest(async (directory) => {
   assert.equal(defaults.sessionMinutes, null);
   assert.equal(defaults.loginMinutes, null);
   assert.equal(defaults.keepAliveMinutes, 10);
+  assert.equal(defaults.diagnosticSeconds, 5);
+  assert.equal(hcpPipelineOptions(environment(directory, { SAP_MPL_DIAGNOSTIC_SECONDS: '300' })).diagnosticSeconds, 300);
   assert.equal(defaults.skipTeardown, false);
   assert.equal(hcpPipelineOptions(environment(directory, { SAP_BROWSER_LOGIN_MINUTES: '' })).loginMinutes, null);
   assert.equal(hcpPipelineOptions(environment(directory, { SAP_BROWSER_LOGIN_MINUTES: '30' })).loginMinutes, 30);
@@ -453,6 +455,7 @@ test('session_limit_optional', async () => folderTest(async (directory) => {
   for (const overrides of [
     { SAP_BROWSER_SESSION_MINUTES: '20161' }, { SAP_BROWSER_SESSION_MINUTES: '0' },
     { SAP_BROWSER_LOGIN_MINUTES: '0' },
+    { SAP_MPL_DIAGNOSTIC_SECONDS: '0' }, { SAP_MPL_DIAGNOSTIC_SECONDS: '1.5' }, { SAP_MPL_DIAGNOSTIC_SECONDS: '601' },
     { SAP_BROWSER_SESSION_MINUTES: '20', SAP_BROWSER_LOGIN_MINUTES: '21' },
     { SAP_BROWSER_KEEP_ALIVE_MINUTES: '0' }, { SAP_BROWSER_KEEP_ALIVE_MINUTES: '1441' },
     { SKIP_TEARDOWN: 'yes' },

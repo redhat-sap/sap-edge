@@ -49,33 +49,39 @@ spec:
       value: "mj-pull-secret"
     - name: eicAuthSecretName
       value: "eic-auth-secret"
+    # Internal PostgreSQL and Redis, no registry replication.
+    - name: sapSharedFsStorageClass
+      value: "azurefile-csi"  # Empty disables shared storage.
+    - name: deployPostgres
+      value: "false"
+    - name: deployRedis
+      value: "false"
+    - name: deployQuay
+      value: "false"
+    - name: publicDNS
+      value: "false"
+    # SAP Browser and EIC versions
     # Log in via the Route in sap-browser-session. Set Secret sap-elm-url (key url).
-    # Use internal PostgreSQL and Redis. Leave image replication off.
-    # Set sapSharedFsStorageClass to "" to turn shared storage off.
-    # Auto mode reads the iFlow list from ConfigMap sap-browser-config (key artifacts).
-    # Set its repository key for image builds or provide sapBrowserImage.
+    # Set sap-browser-config.artifacts for iFlows and repository for image builds.
+    - name: sapMplDiagnosticSeconds
+      value: "5"  # Use "300" for five minutes on shared storage.
     - name: sapBrowserMode
       value: "auto"
     - name: sapBrowserAutoApprove
       value: "true"  # Deployment and Round 2 only. Teardown remains manual.
     # - name: sapBrowserImage
     #   value: "<prebuilt-runner-image>"
-    # - name: sapEicInstallVersion
-    #   value: "auto"  # Install the previous release and upgrade in Round 2.
-    - name: deployPostgres
-      value: "false"
-    - name: deployRedis
-      value: "false"
-    - name: publicDNS
-      value: "false"
-    - name: deployQuay
-      value: "false"
-    # Optional extra endpoint round before any EIC upgrade.
-    # auto requests recommended updates. manual waits for an external upgrade.
+    # Leave both versions empty for ELM defaults, or pin both to exact versions.
+    # Set only the install version to "auto" to install the previous release and upgrade to the newest.
+    - name: sapEicInstallVersion
+      value: ""
+    - name: sapEicUpgradeVersion
+      value: ""
+    # Optional platform upgrade and extra endpoint tests before the EIC upgrade.
     - name: platformUpgradeMode
-      value: "disabled"
+      value: "disabled"  # disabled, auto (request updates), manual (observe only)
     - name: platformUpgradeVersion
-      value: ""  # Set a supported X.Y or X.Y.Z when enabling upgrades.
+      value: ""  # Required for auto/manual. Use X.Y or X.Y.Z.
     - name: platformUpgradeTimeout
       value: "12h"
     - name: skipEicValidation

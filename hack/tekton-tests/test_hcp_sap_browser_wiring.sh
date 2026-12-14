@@ -40,6 +40,7 @@ expected = {
     "sapBrowserSessionMinutes": "",
     "sapBrowserLoginMinutes": "",
     "sapBrowserKeepAliveMinutes": "10",
+    "sapMplDiagnosticSeconds": "5",
     "oauthProxyImage": "registry.redhat.io/openshift4/ose-oauth-proxy-rhel9:v4.20",
     "sapEicSolution": "Edge Integration Cell (dev)",
     "sapEicKeyAlias": "slv-ic",
@@ -157,6 +158,7 @@ expected = {
         "when": when_enabled,
         "runAfter": {"sap-browser-access"},
         "params": {**browser_params, "phase": "run",
+                   "diagnosticSeconds": "$(params.sapMplDiagnosticSeconds)",
                    "keepAliveMinutes": "$(params.sapBrowserKeepAliveMinutes)",
                    "skipTeardown": "$(params.skipTeardown)",
                    "autoApprove": "$(params.sapBrowserAutoApprove)",
@@ -230,7 +232,11 @@ RESULT_REF = re.compile(r"\$\(tasks\.([^.]+)\.results\.")
 # shares the sap-browser-image `when` guard so it skips whenever the session skips.
 for name, task in {**tasks, **finally_tasks}.items():
     sources = set(RESULT_REF.findall(str(task)))
-    if name not in ("sap-browser-session", "wait-sap-browser-deploy"):
+    if name == "teardown-hosted-cluster":
+        check("sap-browser-access" not in sources and
+              {"input": "$(params.sapBrowserMode)/" + IMAGE, "operator": "notin", "values": ["auto/"]} in task["when"],
+              "missing browser image must block automatic cluster teardown")
+    elif name not in ("sap-browser-session", "wait-sap-browser-deploy"):
         check(not sources & {"sap-browser-image", "sap-browser-access"},
               f"{name} must not consume sap-browser-image or sap-browser-access results")
 check(set(RESULT_REF.findall(str(tasks.get("sap-browser-session", {})))) == {"sap-browser-image", "sap-browser-access"},

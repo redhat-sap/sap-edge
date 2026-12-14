@@ -745,3 +745,17 @@ test('auto_approve_without_upgrade_version_still_approves_round2_and_route_gates
   assert.ok(!h.calls.some((c) => Array.isArray(c) && c[0] === 'flow:upgrade'));
   assert.equal(await readFile(join(directory, 'upgrade-outcome'), 'utf8'), 'not-run');
 }));
+
+test('failed automatic cleanup reports failed teardown without waiting for manual handover', async () => folderTest(async directory => {
+  const cluster = createFakeCluster({ 'approval-teardown': 'True' });
+  let seen;
+  const h = harness({ cluster, flows: {
+    async teardown(ctx) {
+      seen = [ctx.diagnosticSeconds, typeof ctx.isSteps.runMplDiagnostic];
+      throw new Error('diagnostic failed');
+    },
+  } });
+  assert.equal(await main(environment(directory, { SAP_MPL_DIAGNOSTIC_SECONDS: '300' }), h.deps), 'failed');
+  assert.deepEqual(seen, [300, 'function']);
+  assert.equal(await readFile(join(directory, 'teardown-outcome'), 'utf8'), 'failed');
+}));
