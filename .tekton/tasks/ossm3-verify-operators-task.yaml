@@ -23,6 +23,13 @@ spec:
       type: string
       description: "Name of the Secret containing kubeconfig for hub cluster (optional, uses in-cluster config if empty)"
       default: ""
+    - name: aroHcpRunId
+      type: string
+      default: ""
+    - name: aroHcpPullSecretName
+      type: string
+      default: ""
+      description: Optional pipeline namespace Secret for registry.redhat.io on ARO HCP only
     - name: ossm3Channel
       type: string
       description: "OLM subscription channel for the OSSM3 operator"
@@ -42,6 +49,13 @@ spec:
       imagePullPolicy: IfNotPresent
       timeout: "336h"
       workingDir: $(workspaces.source.path)
+      env:
+        - name: ARO_HCP_RUN_ID
+          value: $(params.aroHcpRunId)
+        - name: ARO_HCP_PULL_SECRET
+          value: $(params.aroHcpPullSecretName)
+        - name: PIPELINE_NAMESPACE
+          value: $(context.taskRun.namespace)
       script: |
         #!/usr/bin/env bash
         set -euo pipefail
@@ -123,6 +137,18 @@ spec:
           echo "🔍 Verifying access to hosted cluster..."
           oc get nodes
           echo "✅ Successfully connected to hosted cluster"
+        fi
+
+        if [[ -n "${ARO_HCP_PULL_SECRET:-}" ]]; then
+          [[ -n "$ARO_HCP_RUN_ID" && "$CLUSTER_NAME" == "aro-$ARO_HCP_RUN_ID" && "$CLUSTER_NS" == "$PIPELINE_NAMESPACE" &&
+             "$USE_WORKSPACE_KC" == false && -z "$HUB_KUBECONFIG_SECRET" ]] || {
+            echo "Red Hat pull secret setup requires the run-owned ARO HCP kubeconfig" >&2
+            exit 1
+          }
+          command -v python3 >/dev/null || dnf -q install -y python3
+          # Only the source read uses the pipeline service account. Keep secret data off the workspace and command line.
+          env -u KUBECONFIG oc get "secret/$ARO_HCP_PULL_SECRET" -n "$PIPELINE_NAMESPACE" -o json |
+            python3 -I hack/aro/hcp_pull_secret.py
         fi
 
         # Wait for OLM to be ready (check exit code, not output)

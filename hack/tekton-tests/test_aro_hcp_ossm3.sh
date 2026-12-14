@@ -7,6 +7,7 @@ cd "$(dirname "$0")"
 # shellcheck source=hack/tekton-tests/lib.sh
 source lib.sh
 
+python3 -I -B test_hcp_pull_secret.py
 work=$(tmp_dir)
 export PATH="$work:$PATH" LOG="$work/calls" TARGET_CONFIG="$work/config"
 export RUN_ID=12345678-9abc-4def-8123-456789abcdef
@@ -28,7 +29,7 @@ set -eu
 [[ -z ${KUBECONFIG:-} ]]
 echo "$*" >> "$LOG"
 case "$*" in
-  "get secret/bucket -o jsonpath="*|"get configmap/bucket -o jsonpath="*|"get secret/auth -o jsonpath="*)
+  "get secret/bucket -o jsonpath="*|"get configmap/bucket -o jsonpath="*|"get secret/auth -o jsonpath="*|"get secret/pull -o jsonpath="*)
     if [[ $* != *".${MISSING_KEY:-none}}" ]]; then echo private-value; fi ;;
   "--kubeconfig=$TARGET_CONFIG get ingress.config.openshift.io cluster "*) echo "$DOMAIN" ;;
   "--kubeconfig=$TARGET_CONFIG get services -A --field-selector metadata.name=istio-ingressgateway "*) echo "$GATEWAYS" ;;
@@ -55,13 +56,15 @@ with open("../../.tekton/pipelines/aro-hcp-ossm3-single-eic-validation-pipeline.
 task = next(t for t in tasks if t["name"] == "preflight-check")
 print(task["taskSpec"]["steps"][0]["script"])
 PY
-export OBC=bucket AUTH_SECRET=auth CLUSTER=test-hcp PREFIX=restricted-resources/test-hcp/
+export PULL_SECRET_NAME=pull OBC=bucket AUTH_SECRET=auth CLUSTER=test-hcp PREFIX=restricted-resources/test-hcp/
 bash "$work/preflight" > "$work/output"
 if grep -q private-value "$work/output"; then fail "preflight exposed a credential"; fi
 for key in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY BUCKET_HOST BUCKET_PORT BUCKET_NAME authKey; do
   if MISSING_KEY="$key" bash "$work/preflight" > "$work/output" 2>&1; then fail "missing $key accepted"; fi
   assert_file_contains "$work/output" "Missing $key"
 done
+if MISSING_KEY=PULL_SECRET bash "$work/preflight" > "$work/output" 2>&1; then fail "missing pull secret accepted"; fi
+assert_file_contains "$work/output" "Missing .dockerconfigjson or PULL_SECRET"
 if PREFIX=restricted-resources/ bash "$work/preflight" > "$work/output" 2>&1; then fail "shared prefix accepted"; fi
 
 BROWSER_MODE=auto RUN_NUMBER=177 UPGRADE_MODE=auto UPGRADE_TARGET=5.0 UPGRADE_TIMEOUT=12h bash "$work/preflight"
@@ -155,6 +158,14 @@ for task in tasks.values():
         assert values["hostedClusterName"] == "aro-" + uid
         assert values["hostedClusterNamespace"] == "$(context.pipelineRun.namespace)"
         assert values.get("useWorkspaceKubeconfig", "false") == "false"
+assert params(tasks["verify-operators"])["aroHcpPullSecretName"] == "$(params.pullSecretName)"
+assert params(tasks["verify-operators"])["aroHcpRunId"] == uid
+assert params(tasks["preflight-check"])["pullSecretName"] == "$(params.pullSecretName)"
+with open("../../.tekton/tasks/ossm3-verify-operators-task.yaml", encoding="utf-8") as f:
+    verify = yaml.safe_load(f)["spec"]
+assert all(p["default"] == "" for p in verify["params"] if p["name"].startswith("aroHcp"))
+script = verify["steps"][0]["script"]
+assert script.index("env -u KUBECONFIG oc get") < script.index("hcp_pull_secret.py") < script.index("kind: Subscription")
 assert params(tasks["generate-sa-based-kubeconfig"])["generatedSecretName"] == "edgelm-kubeconfig-generated-" + uid
 assert params(tasks["validate-and-create-configmap"])["discoverIngress"] == "true"
 assert params(tasks["sap-browser-access"])["azureHosted"] == "true"
@@ -193,6 +204,7 @@ for gate in ("approval-elm-eic-iflow-deployed", "approval-second-test-round", "a
     assert (runner in params(tasks[gate])["approvers"]) == (gate != "approval-teardown")
 with open("../../.tekton-examples/aro-hcp-ossm3-single-eic-validation-run.yaml", encoding="utf-8") as f:
     run = yaml.safe_load(f)["spec"]
+assert params(run)["pullSecretName"] == "mj-pull-secret"
 assert params(run)["sapBrowserMode"] == "auto" and params(run)["platformUpgradeMode"] == "disabled"
 assert run["taskRunSpecs"] == [{"pipelineTaskName": "sap-browser-session", "serviceAccountName": "hcp-sap-browser-runner"}]
 cleanup, revoke = spec["finally"]

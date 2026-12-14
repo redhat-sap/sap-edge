@@ -303,3 +303,4 @@ endpointslices
 machinepool
 machinepools
 kubelet
+dockerconfigjson

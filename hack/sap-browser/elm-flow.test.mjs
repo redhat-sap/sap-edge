@@ -87,9 +87,11 @@ test('fresh_run_order', async () => {
         calls.push({ method: 'setUpCloudConnector', clusterName, kubeconfigFile, password, dir });
         return join(dir, 'context.yaml');
       },
-      async eicDeploymentStatus(page, { clusterName, deployment }) {
+      async eicDeploymentStatus(page, { clusterName, deployment, beforeDeploy, nodeUrl }) {
         calls.push({ method: 'eicDeploymentStatus', clusterName, deployment });
         const callCount = calls.filter(c => c.method === 'eicDeploymentStatus').length;
+        assert.equal(Boolean(beforeDeploy), callCount === 1);
+        if (beforeDeploy) assert.equal(nodeUrl, page.url());
         // First 3 calls return null (deploy check, zip check, resume check), then Successful for poll
         return callCount > 3 ? { operation: 'Successful', status: 'Ready', version: '1.0.0' } : null;
       },
@@ -141,7 +143,7 @@ test('fresh_run_order', async () => {
     };
 
     const fakePage = {
-      url() { return 'https://example.com/some/page'; },
+      url() { return 'https://example.com/#/clusters/12345'; },
       async goto(url) { calls.push({ goto: url }); },
       async reload() { calls.push({ reload: true }); },
     };

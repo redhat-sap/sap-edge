@@ -382,6 +382,57 @@ async function waitForEdgeNodesTableLoaded(
   throw new SetupError('ELM "All Edge Nodes" table did not finish loading within timeout.');
 }
 
+// ELM can still be reconciling the node after the CLI has finished. Only
+// return "absent" on a loaded node with an actionable Deploy Solution button.
+async function waitForDeploymentAction(page, table, {
+  deployment, nodeUrl, log, timeoutMs = 300000, refreshMs = 15000, pollMs = 1000,
+}) {
+  const target = nodeUrl || page.url();
+  const id = target.match(NODE_PAGE_URL)?.[1];
+  if (!id) throw new SetupError('Cannot verify the ELM node before deployment.');
+  const tab = page.getByRole('tab', { name: 'Deployments', exact: true });
+  const button = page.getByRole('button', { name: 'Deploy Solution', exact: true });
+  const deadline = Date.now() + timeoutMs;
+  let refreshAt = Date.now() + refreshMs;
+  let reason = 'waiting for All Deployments';
+
+  while (Date.now() < deadline) {
+    if (await elmPages.isSessionExpired(page)) throw new SetupError('ELM session expired.');
+    const current = page.url().match(NODE_PAGE_URL)?.[1];
+    if (current && current !== id) throw new SetupError('ELM switched Edge Nodes before deployment.');
+    if (current === id) {
+      if (!await table.isVisible() && await tab.isVisible() && await tab.getAttribute('aria-selected') === 'false') {
+        await tab.click({ timeout: 5000 });
+      }
+      const loaded = await table.isVisible() && await table.getAttribute('aria-busy') !== 'true'
+        && await table.getByText(/\d+\.\d+\.\d+/).first().isVisible();
+      if (loaded) {
+        const status = await elmPages.readDeploymentRow(table, deployment);
+        if (status) return status;
+        if (status === undefined) {
+          reason = 'existing EIC status is incomplete';
+        } else if (await button.isVisible() && await button.isEnabled()) {
+          return null;
+        } else {
+          reason = await button.isVisible() ? 'Deploy Solution is disabled' : 'Deploy Solution is missing';
+        }
+      } else {
+        reason = 'waiting for All Deployments';
+      }
+    } else {
+      reason = 'waiting for the original Edge Node';
+    }
+    if (Date.now() >= refreshAt) {
+      log?.(`ELM ${reason}. Refreshing the Edge Node before deployment.`);
+      if (current === id) await page.reload({ waitUntil: 'domcontentloaded' });
+      else await page.goto(target, { waitUntil: 'domcontentloaded' });
+      refreshAt = Date.now() + refreshMs;
+    }
+    await page.waitForTimeout(pollMs);
+  }
+  throw new SetupError(`ELM did not become ready for deployment (${reason}). Check the Edge Node and permissions before continuing.`);
+}
+
 export const elmPages = {
   async edgeNodeState(page, clusterName, opts = {}) {
     const initMarker = page.getByText('Initialize Edge Node', { exact: true })
@@ -565,17 +616,6 @@ export const elmPages = {
 
   async deployEic(page, { clusterName, cell, log }) {
     const deployBtn = page.getByRole('button', { name: 'Deploy Solution', exact: true });
-    const initTab = page.getByText('Initialize Edge Node', { exact: true }).first();
-    const deadline = Date.now() + 180000;
-    while (!await deployBtn.isVisible()) {
-      if (await initTab.isVisible() && Date.now() < deadline) {
-        await page.waitForTimeout(5000);
-        await page.reload({ waitUntil: 'domcontentloaded' });
-        await deployBtn.or(initTab).waitFor({ state: 'visible', timeout: 30000 }).catch(() => {});
-        continue;
-      }
-      break;
-    }
     await deployBtn.click();
 
     // Handle solution: if provided and not empty, check if it's offered
@@ -739,12 +779,18 @@ export const elmPages = {
     await page.getByRole('button', { name: 'Resume', exact: true }).click();
   },
 
-  async eicDeploymentStatus(page, { clusterName, deployment }) {
+  async eicDeploymentStatus(page, options) {
+    const { deployment, beforeDeploy } = options;
     const table = page.getByRole('grid', { name: 'All Deployments', exact: true });
+    if (beforeDeploy) return waitForDeploymentAction(page, table, options);
     if (!page.url().startsWith('about:')) {
       await table.waitFor({ state: 'visible', timeout: 15000 }).catch(() => {});
       await table.getByText(/\d+\.\d+\.\d+/).first().waitFor({ state: 'visible', timeout: 10000 }).catch(() => {});
     }
+    return (await elmPages.readDeploymentRow(table, deployment)) ?? null;
+  },
+
+  async readDeploymentRow(table, deployment) {
     const trLocator = table.locator('tr');
     const allRows = (await trLocator.count()) > 0
       ? await trLocator.evaluateAll((rows) => {
@@ -791,6 +837,8 @@ export const elmPages = {
             version: versionMatch[1],
           };
         }
+        // A matching row with no operation yet must never trigger a second deployment.
+        return undefined;
       }
     }
 

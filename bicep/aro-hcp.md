@@ -46,7 +46,7 @@ use KubeVirt.
 3. In the pipeline namespace, create the Secret from a private file outside the repository
    containing one `KEY=value` per line for `CLIENT_ID`, `CLIENT_SECRET`, `TENANT_ID`,
    `SUBSCRIPTION_ID` (Azure subscription UUID) and `ARO_RESOURCE_GROUP` (for example
-   `manjun-hcp`). No classic ARO domain or pull secret parameter is required.
+   `manjun-hcp`). Cluster creation requires no classic ARO domain or pull secret. OSSM3 needs a registry credential as described below.
 
 ```bash
 oc create secret generic azure-hcp-sp-secret --from-env-file="$HOME/.azure-hcp.env"
@@ -127,6 +127,16 @@ provisions a separate `aro-hcp-eic-pr<N>` cluster. Its [run template](../.tekton
 is opt-in. To start it manually, use the [manual run command](#run-and-connect) with
 `.tekton-examples/aro-hcp-ossm3-single-eic-validation-run.yaml`. For PR testing, enable
 only the desired run in `.tekton/` to avoid paying for both clusters.
+
+For OSSM3, set `pullSecretName` to an existing Secret in the PipelineRun namespace
+(`mj-pull-secret` in the examples). Use Docker config JSON in `PULL_SECRET` or
+`.dockerconfigjson` with a valid `auths["registry.redhat.io"].auth` entry.
+Before installing the operator, `verify-operators` merges only this registry into
+[`kube-system/additional-pull-secret`](https://learn.microsoft.com/en-us/azure/openshift/how-to-add-pull-secrets)
+on the target cluster and waits up to five minutes for `kube-system/global-pull-secret`
+to reflect the credential. The credential remains available to workloads on that
+cluster. This is independent of SAP image replication. For a reused cluster with
+a failed bundle unpack, check the Subscription and marketplace jobs for a retry.
 
 Complete the Azure setup above. In the pipeline namespace, check that the OBC
 `sap-eic-restricted-cluster-config-resources` has its Secret and ConfigMap and that
