@@ -11,7 +11,7 @@ metadata:
 spec:
   description: >-
     Optional Playwright browser session for the SAP ELM and Integration Suite
-    steps of an HCP PipelineRun (phase deploy, upgrade, teardown, or run for
+    steps of an HCP, ARO or ROSA PipelineRun (phase deploy, upgrade, teardown, or run for
     one chained session across the whole PipelineRun). Chromium
     runs on a virtual display in the task pod; the user reaches it through a
     per-run Route behind the OpenShift OAuth proxy (only users allowed to
@@ -22,7 +22,7 @@ spec:
     failures, such as a wrong image or a missing ServiceAccount, still fail the
     task). Needs the ServiceAccount hcp-sap-browser-runner
     (hack/sap-browser/hcp-runner-rbac.yaml) via taskRunSpecs and the per-run
-    Secret access of hcp-sap-browser-access.
+    Secret access granted by sap-browser-access.
   params:
     - name: mode
       type: string
@@ -53,6 +53,18 @@ spec:
       type: string
     - name: pipelineRunUID
       type: string
+    - name: platform
+      type: string
+      default: hcp
+      description: hcp, aro, aro-hcp or rosa
+    - name: ingressDomain
+      type: string
+      default: ""
+      description: Cluster ingress domain for ARO and ROSA
+    - name: sharedFsStorageClass
+      type: string
+      default: ""
+      description: ARO shared file system class (empty disables it), ignored on ROSA
     - name: hostedClusterName
       type: string
       description: Hosted cluster name (also the Edge Node name)
@@ -65,7 +77,7 @@ spec:
       description: Number of EIC cells of the dedicated pipeline (empty for the single-EIC pipeline)
     - name: datastoreType
       type: string
-      description: redis, valkey-standalone or valkey-cluster
+      description: redis, valkey-standalone, valkey-cluster or internal
     - name: highAvailability
       type: string
       default: 'false'
@@ -241,6 +253,12 @@ spec:
           value: $(workspaces.source.bound)
         - name: SAP_BROWSER_SOURCE
           value: $(workspaces.source.path)
+        - name: SAP_BROWSER_ARTIFACTS
+          valueFrom:
+            configMapKeyRef:
+              name: sap-browser-config
+              key: artifacts
+              optional: true
         - name: SAP_BROWSER_MODE
           value: $(params.mode)
         - name: SAP_BROWSER_PHASE
@@ -259,6 +277,12 @@ spec:
           value: $(params.pipelineRun)
         - name: PIPELINE_RUN_UID
           value: $(params.pipelineRunUID)
+        - name: SAP_BROWSER_PLATFORM
+          value: $(params.platform)
+        - name: INGRESS_DOMAIN
+          value: $(params.ingressDomain)
+        - name: SHARED_FS_STORAGE_CLASS
+          value: $(params.sharedFsStorageClass)
         - name: HOSTED_CLUSTER_NAME
           value: $(params.hostedClusterName)
         - name: POD_NAME

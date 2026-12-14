@@ -171,7 +171,10 @@ for name, (secret, key, optional) in secret_refs.items():
 for name, (configmap, key) in configmap_refs.items():
     if env.get(name) != {"name": name, "valueFrom": {"configMapKeyRef": {"name": configmap, "key": key}}}:
         errors.append(f"env {name} should come from configMapKeyRef {configmap}/{key}, got {env.get(name)}")
-expected_names = set(expected_values) | set(field_refs) | set(secret_refs) | set(configmap_refs)
+artifact_ref = {"name": "sap-browser-config", "key": "artifacts", "optional": True}
+if env.get("SAP_BROWSER_ARTIFACTS", {}).get("valueFrom", {}).get("configMapKeyRef") != artifact_ref:
+    errors.append("SAP_BROWSER_ARTIFACTS must come from sap-browser-config.artifacts")
+expected_names = {"SAP_BROWSER_ARTIFACTS"} | set(expected_values) | set(field_refs) | set(secret_refs) | set(configmap_refs)
 if set(env) != expected_names:
     errors.append(f"unexpected/missing env: extra {sorted(set(env) - expected_names)}, missing {sorted(expected_names - set(env))}")
 

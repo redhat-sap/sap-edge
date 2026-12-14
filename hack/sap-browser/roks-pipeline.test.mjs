@@ -27,6 +27,7 @@ async function folderTest(work) {
 function environment(directory, overrides = {}) {
   return {
     SAP_BROWSER_MODE: 'auto',
+    SAP_BROWSER_ARTIFACTS: '[{"pkg":"ExampleFlows","artifact":"sampleFlow"}]',
     SAP_BROWSER_PHASE: 'deploy',
     SAP_ELM_URL: ELM,
     PIPELINE_NAMESPACE: 'sap-edge-ci',

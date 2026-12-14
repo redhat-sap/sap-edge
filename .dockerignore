@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: 2026 SAP edge team
+# SPDX-License-Identifier: Apache-2.0
+
+.git
+.env
+.aws
+.venv
+.tox
+node_modules
+kubeconfig
+.sap-browser
+**/.sap-browser
+**/[Ee][Ll][Mm][Bb]*.[Zz][Ii][Pp]
+**/restricted-resources*.[Zz][Ii][Pp]
+**/context.cfg
+**/elm-init-transcript.log
+**/elm-screens.md
+**/elm-add-edge-nodes.mjs
+**/elm-cloud-connector.mjs
+**/sap-browser-config.json
+**/sap-browser-config.y*ml
+hack/sap-browser/*.test.mjs
+hack/sap-browser/*.md

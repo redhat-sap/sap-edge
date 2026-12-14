@@ -4,7 +4,14 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { chromium } from 'playwright';
-import { ARTIFACTS, runtimeLocationId, runtimeName, isPages } from './is-pages.mjs';
+import { runtimeLocationId, runtimeName, isPages } from './is-pages.mjs';
+
+const artifacts = [
+  { pkg: 'ExampleApis', artifact: 'filterApi' },
+  { pkg: 'ExampleApis', artifact: 'sampleApi' },
+  { pkg: 'ExampleFlows', artifact: 'sampleFlow' },
+  { pkg: 'ExampleData', artifact: 'dataFlow' },
+];
 
 let browser;
 before(async () => {
@@ -167,7 +174,7 @@ test('artifact_deployed_to_runtime_profile', async () => {
         </style>
         <section>
           <h2 aria-label="Artifacts (2)">Artifacts (2)</h2>
-          <div id="artifact-row">Item Selection ipfilterAPI Flow ...</div>
+          <div id="artifact-row">Item Selection filterApi Flow ...</div>
         </section>
         <button aria-label="Actions">Actions</button>
         <button id="deploy-option">Deploy</button>
@@ -209,10 +216,10 @@ test('artifact_deployed_to_runtime_profile', async () => {
     // Start on a real origin
     await page.goto('https://tenant.test/shell/home');
 
-    await isPages.deployArtifact(page, { pkg: 'APIMUsecases', artifact: 'ipfilterAPI', deployment: 'pr-1-eic-2' });
+    await isPages.deployArtifact(page, { pkg: 'ExampleApis', artifact: 'filterApi', deployment: 'pr-1-eic-2' });
 
     // Assert the package URL was requested
-    assert.ok(requestedUrls.some(url => url.includes('/shell/design/contentpackage/APIMUsecases?section=ARTIFACTS')),
+    assert.ok(requestedUrls.some(url => url.includes('/shell/design/contentpackage/ExampleApis?section=ARTIFACTS')),
       'Expected package URL to be requested');
 
     const deployed = await page.locator('#deployed-to').innerText();
@@ -233,10 +240,10 @@ test('artifact_states_parsed', async () => {
       const fixtureHtml = `
         <div id="tile">All4Started</div>
         <div role="grid">
-          <div>ipfilterAPI Started API Last Modified: 2026-11-03</div>
-          <div>testAPI Started API Last Modified: 2026-11-03</div>
-          <div>Arp_https Started Integration Flow Last Modified: 2026-11-03</div>
-          <div>SLV_FLOW_ELSTER Started Integration Flow Last Modified: 2026-11-03</div>
+          <div>filterApi Started API Last Modified: 2026-11-03</div>
+          <div>sampleApi Started API Last Modified: 2026-11-03</div>
+          <div>sampleFlow Started Integration Flow Last Modified: 2026-11-03</div>
+          <div>dataFlow Started Integration Flow Last Modified: 2026-11-03</div>
         </div>
         <button>Reload content</button>
       `;
@@ -246,7 +253,7 @@ test('artifact_states_parsed', async () => {
     // Start on a real origin
     await page.goto('https://tenant.test/shell/home');
 
-    const states = await isPages.artifactStates(page, { deployment: 'pr-1-eic-2' });
+    const states = await isPages.artifactStates(page, { artifacts, deployment: 'pr-1-eic-2' });
 
     // Assert the monitoring URL was requested with the runtime location id
     const expectedPath = '/shell/monitoring/Overview/' + encodeURIComponent('{"edge":{"runtimeLocationId":"pr1eic2"}}');
@@ -254,10 +261,10 @@ test('artifact_states_parsed', async () => {
       `Expected monitoring URL with runtime location id to be requested: ${expectedPath}`);
 
     assert.deepEqual(states, {
-      ipfilterAPI: 'Started',
-      testAPI: 'Started',
-      Arp_https: 'Started',
-      SLV_FLOW_ELSTER: 'Started',
+      filterApi: 'Started',
+      sampleApi: 'Started',
+      sampleFlow: 'Started',
+      dataFlow: 'Started',
     });
   } finally { await page.close(); }
 });
@@ -942,17 +949,17 @@ test('deploy_artifact_live_ui5_table_action_sheet_and_aria_modal_select', async 
             <button title="Actions" disabled>Actions</button>
             <table role="grid" aria-multiselectable="true">
               <tbody>
-                <tr data-artifact="testAPI_copy">
-                  <td><div class="sapMObjectIdentifierTitle">testAPI_copy</div><div>This is testAPI API</div></td>
-                  <td><button title="Actions" data-row="testAPI_copy"><span aria-hidden="true">•••</span></button></td>
+                <tr data-artifact="sampleApi_copy">
+                  <td><div class="sapMObjectIdentifierTitle">sampleApi_copy</div><div>This is sampleApi API</div></td>
+                  <td><button title="Actions" data-row="sampleApi_copy"><span aria-hidden="true">•••</span></button></td>
                 </tr>
-                <tr data-artifact="testAPI">
-                  <td><div class="sapMObjectIdentifierTitle">testAPI</div><div>Primary test API</div></td>
-                  <td><button title="Actions" data-row="testAPI"><span aria-hidden="true">•••</span></button></td>
+                <tr data-artifact="sampleApi">
+                  <td><div class="sapMObjectIdentifierTitle">sampleApi</div><div>Primary test API</div></td>
+                  <td><button title="Actions" data-row="sampleApi"><span aria-hidden="true">•••</span></button></td>
                 </tr>
-                <tr data-artifact="ipfilterAPI">
-                  <td><div class="sapMObjectIdentifierTitle">ipfilterAPI</div></td>
-                  <td><button title="Actions" data-row="ipfilterAPI"><span aria-hidden="true">•••</span></button></td>
+                <tr data-artifact="filterApi">
+                  <td><div class="sapMObjectIdentifierTitle">filterApi</div></td>
+                  <td><button title="Actions" data-row="filterApi"><span aria-hidden="true">•••</span></button></td>
                 </tr>
               </tbody>
             </table>
@@ -1032,10 +1039,10 @@ test('deploy_artifact_live_ui5_table_action_sheet_and_aria_modal_select', async 
     });
 
     await page.goto('https://tenant.test/shell/home');
-    await isPages.deployArtifact(page, { pkg: 'APIMUsecases', artifact: 'testAPI', deployment: 'pr-176-eic' });
+    await isPages.deployArtifact(page, { pkg: 'ExampleApis', artifact: 'sampleApi', deployment: 'pr-176-eic' });
 
-    assert.ok(requestedUrls.some(u => u.includes('/shell/design/contentpackage/APIMUsecases?section=ARTIFACTS')));
-    assert.equal(await page.locator('#result').innerText(), 'testAPI|Edge Integration Cell - pr-176-eic');
+    assert.ok(requestedUrls.some(u => u.includes('/shell/design/contentpackage/ExampleApis?section=ARTIFACTS')));
+    assert.equal(await page.locator('#result').innerText(), 'sampleApi|Edge Integration Cell - pr-176-eic');
   } finally { await page.close(); }
 });
 
@@ -1055,13 +1062,13 @@ test('artifact_states_navigates_from_overview_tiles_to_artifacts_table', async (
             <table role="grid">
               <thead><tr><th>Name</th><th>Status</th><th>Row Popin</th></tr></thead>
               <tbody>
-                <tr class="sapMListTblRow"><td>ipfilterAPI</td><td>Started</td></tr>
+                <tr class="sapMListTblRow"><td>filterApi</td><td>Started</td></tr>
                 <tr class="sapMListTblSubRow"><td colspan="2">API</td></tr>
-                <tr class="sapMListTblRow"><td>testAPI</td><td>Started</td></tr>
+                <tr class="sapMListTblRow"><td>sampleApi</td><td>Started</td></tr>
                 <tr class="sapMListTblSubRow"><td colspan="2">API</td></tr>
-                <tr class="sapMListTblRow"><td>Arp_https</td><td>Started</td></tr>
+                <tr class="sapMListTblRow"><td>sampleFlow</td><td>Started</td></tr>
                 <tr class="sapMListTblSubRow"><td colspan="2">Integration Flow</td></tr>
-                <tr class="sapMListTblRow"><td>SLV_FLOW_ELSTER</td><td>Started</td></tr>
+                <tr class="sapMListTblRow"><td>dataFlow</td><td>Started</td></tr>
                 <tr class="sapMListTblSubRow"><td colspan="2">Integration Flow</td></tr>
               </tbody>
             </table>
@@ -1081,15 +1088,15 @@ test('artifact_states_navigates_from_overview_tiles_to_artifacts_table', async (
     });
 
     await page.goto('https://tenant.test/shell/home');
-    const states = await isPages.artifactStates(page, { deployment: 'pr-176-eic' });
+    const states = await isPages.artifactStates(page, { artifacts, deployment: 'pr-176-eic' });
 
     assert.ok(requestedUrls.some(u => u.includes('/shell/monitoring/Overview/')));
     assert.ok(requestedUrls.some(u => u.includes('/shell/monitoring/Artifacts/')));
     assert.deepEqual(states, {
-      ipfilterAPI: 'Started',
-      testAPI: 'Started',
-      Arp_https: 'Started',
-      SLV_FLOW_ELSTER: 'Started',
+      filterApi: 'Started',
+      sampleApi: 'Started',
+      sampleFlow: 'Started',
+      dataFlow: 'Started',
     });
   } finally { await page.close(); }
 });
@@ -1476,7 +1483,7 @@ test('runtime_ready_returns_true_when_connectivity_vhost_and_ip_are_available', 
                 <span class="sapUiInvisibleText">Entry successfully validated</span>
                 <span>Available</span>
               </div>
-              <div><span>Default Virtual Host</span><span>eic.apps.hcp-eli-single-pr176.apps.eli.ocpxu01.sap</span></div>
+              <div><span>Default Virtual Host</span><span>eic.apps.cluster.example.com</span></div>
               <div><span>External IP</span><span>10.60.0.123</span></div>
               <div><span>Runtime Location Id</span><span>pr176eic</span></div>
             </div>
@@ -1526,13 +1533,13 @@ test('artifact_states_dismisses_late_news_dialog_and_reads_table', async () => {
             <table role="grid">
               <thead><tr><th></th><th>Name</th><th>Status</th><th></th></tr></thead>
               <tbody>
-                <tr class="sapMListTblRow"><td></td><td>SLV_FLOW_ELSTER</td><td>Started</td><td></td></tr>
+                <tr class="sapMListTblRow"><td></td><td>dataFlow</td><td>Started</td><td></td></tr>
                 <tr class="sapMListTblSubRow"><td colspan="4">Integration Flow</td></tr>
-                <tr class="sapMListTblRow"><td></td><td>Arp_https</td><td>Started</td><td></td></tr>
+                <tr class="sapMListTblRow"><td></td><td>sampleFlow</td><td>Started</td><td></td></tr>
                 <tr class="sapMListTblSubRow"><td colspan="4">Integration Flow</td></tr>
-                <tr class="sapMListTblRow"><td></td><td>testAPI</td><td>Starting</td><td></td></tr>
+                <tr class="sapMListTblRow"><td></td><td>sampleApi</td><td>Starting</td><td></td></tr>
                 <tr class="sapMListTblSubRow"><td colspan="4">API</td></tr>
-                <tr class="sapMListTblRow"><td></td><td>ipfilterAPI</td><td>Error</td><td></td></tr>
+                <tr class="sapMListTblRow"><td></td><td>filterApi</td><td>Error</td><td></td></tr>
                 <tr class="sapMListTblSubRow"><td colspan="4">API</td></tr>
               </tbody>
             </table>
@@ -1555,12 +1562,12 @@ test('artifact_states_dismisses_late_news_dialog_and_reads_table', async () => {
     });
 
     await page.goto('https://tenant.test/shell/home');
-    const states = await isPages.artifactStates(page, { deployment: 'pr-176-eic' });
+    const states = await isPages.artifactStates(page, { artifacts, deployment: 'pr-176-eic' });
     assert.deepEqual(states, {
-      SLV_FLOW_ELSTER: 'Started',
-      Arp_https: 'Started',
-      testAPI: 'Starting',
-      ipfilterAPI: 'Error',
+      dataFlow: 'Started',
+      sampleFlow: 'Started',
+      sampleApi: 'Starting',
+      filterApi: 'Error',
     });
   } finally { await page.close(); }
 });

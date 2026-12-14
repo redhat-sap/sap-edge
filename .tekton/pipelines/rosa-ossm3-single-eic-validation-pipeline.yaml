@@ -8,7 +8,7 @@ kind: Pipeline
 metadata:
   name: rosa-ossm3-single-eic-validation-pipeline
   annotations:
-    description: "Complete SAP Edge Integration Cell validation pipeline for ROSA: deploys ROSA HCP with AWS services (RDS PostgreSQL, ElastiCache Redis, S3 for Quay via Terraform), Quay registry operator, applies the OSSM3 restricted-resources in two passes (ELM bundle first, EIC bundle after the Edge Node is registered), runs comprehensive endpoint tests, and tears down infrastructure"
+    description: "Complete SAP Edge Integration Cell validation pipeline for ROSA: deploys ROSA HCP with optional AWS services (RDS PostgreSQL, ElastiCache Redis, S3 for Quay via Terraform), optional Quay registry operator, applies the OSSM3 restricted-resources in two passes (ELM bundle first, EIC bundle after the Edge Node is registered), runs comprehensive endpoint tests, and tears down infrastructure"
 spec:
   params:
     - name: repoUrl
@@ -116,6 +116,74 @@ spec:
       type: string
       description: "EIC zip folder under s3Prefix (uploaded after the Edge Node is registered and EIC is deployed in ELM). The pipeline creates it, waits until it holds a zip (wait-eic-zip) and applies only it in the second pass (apply-eic-resources)."
       default: "edge-icell"
+
+    - name: platformUpgradeMode
+      type: string
+      default: "disabled"
+      description: "disabled, auto (recommended updates only), or manual (observe an operator-led upgrade)"
+    - name: platformUpgradeVersion
+      type: string
+      default: ""
+      description: "Required for auto and manual. Use X.Y for a stream or X.Y.Z for an exact release."
+    - name: platformUpgradeTimeout
+      type: string
+      default: "12h"
+      description: "Time allowed for platform upgrade and manual intervention, e.g. 12h or 90m"
+
+    # --- SAP browser automation (optional) ---
+    - name: sapBrowserMode
+      type: string
+      description: "Set deployPostgres, deployRedis and deployQuay to false for auto. Optional Playwright browser for the ELM and Integration Suite steps: disabled (default; everything by hand), inspect (log in, then record the screens with Playwright Inspector) or auto (Playwright adds the Edge Node, puts the zips into the S3 folders, deploys EIC and the test iFlows, and deletes the Edge Node at teardown; on any problem it hands over to you). Needs the taskRunSpecs of the run file; the approvals stay"
+      default: "disabled"
+    - name: sapBrowserImage
+      type: string
+      description: "SAP browser runner image to use as is; empty (default): sap-browser-image builds it from hack/sap-browser/Containerfile into eic's Quay when its content-hash tag is missing"
+      default: ""
+    - name: sapElmUrl
+      type: string
+      description: "Direct SAP Edge Lifecycle Management HTTPS URL; defaults to the url key of Secret sap-elm-url"
+      default: ""
+    - name: sapBrowserHA
+      type: string
+      description: "Register the Edge Node as highly available in ELM (independent of PostgreSQL HA)"
+      default: "false"
+    - name: sapBrowserSessionMinutes
+      type: string
+      description: "Optional upper bound in minutes for the browser session (1-20160); empty (default): no extra bound, runs until the teardown part ends or the run stops"
+      default: ""
+    - name: sapBrowserLoginMinutes
+      type: string
+      description: "Optional limit in minutes for the interactive OpenShift and SAP login; empty (default): no extra bound, waits until login finishes or the run stops"
+      default: ""
+    - name: sapBrowserKeepAliveMinutes
+      type: string
+      description: "Minutes between ELM keep-alive checks in a separate tab while idle in the single browser session (1-1440)"
+      default: "10"
+    - name: oauthProxyImage
+      type: string
+      description: "OpenShift OAuth proxy image that protects the browser Route (registry.redhat.io: the pipeline cluster may have no internal image registry)"
+      default: "registry.redhat.io/openshift4/ose-oauth-proxy-rhel9:v4.20"
+    - name: sapEicSolution
+      type: string
+      description: "Solution the browser selects in ELM for the EIC deployment"
+      default: "Edge Integration Cell (dev)"
+    - name: sapEicKeyAlias
+      type: string
+      description: "Default virtual host key alias of the EIC deployment"
+      default: "slv-ic"
+    - name: sapEicInstallVersion
+      type: string
+      description: "EIC version the browser deploys: exact X.Y.Z, X.Y or auto (2nd-highest release install + highest Round 2 upgrade), or empty (ELM preselected). Hands over if unresolvable"
+      default: ""
+    - name: sapEicUpgradeVersion
+      type: string
+      description: "EIC version for Round 2 upgrade: exact X.Y.Z, X.Y or auto (highest matching release), or empty (none unless sapEicInstallVersion is X.Y or auto)"
+      default: ""
+    - name: sapBrowserAutoApprove
+      type: string
+      description: "When sapBrowserMode is auto, automatically approve approval-elm-eic-iflow-deployed and approval-second-test-round once ready (approval-teardown remains manual)"
+      default: "true"
+
   workspaces:
     - name: source
   tasks:
@@ -132,8 +200,22 @@ spec:
         - name: output
           workspace: source
 
-    - name: deploy-rosa
+    - name: sap-browser-image
       runAfter: [fetch-repository]
+      taskRef: { name: sap-browser-image }
+      params:
+        - name: mode
+          value: $(params.sapBrowserMode)
+        - name: skip
+          value: $(params.skipEicValidation)
+        - name: image
+          value: $(params.sapBrowserImage)
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: deploy-rosa
+      runAfter: [fetch-repository, preflight-check]
       taskRef: { name: rosa-deploy-with-eic-services }
       params:
         - name: clusterName
@@ -226,6 +308,22 @@ spec:
     - name: preflight-check
       taskRef: { name: ossm3-preflight-check }
       params:
+        - name: platformUpgradeMode
+          value: $(params.platformUpgradeMode)
+        - name: platformUpgradeVersion
+          value: $(params.platformUpgradeVersion)
+        - name: platformUpgradeTimeout
+          value: $(params.platformUpgradeTimeout)
+        - name: sapBrowserMode
+          value: $(params.sapBrowserMode)
+        - name: skipEicValidation
+          value: $(params.skipEicValidation)
+        - name: deployPostgres
+          value: $(params.deployPostgres)
+        - name: deployRedis
+          value: $(params.deployRedis)
+        - name: deployQuay
+          value: $(params.deployQuay)
         - name: obcName
           value: $(params.obcName)
         - name: pullSecretName
@@ -247,6 +345,127 @@ spec:
           value: "$(params.elmZipFolders) $(params.eicZipFolders)"
         - name: archiveExisting
           value: "true"
+
+    # Read the target before the first upload. The browser only sees the
+    # restricted kubeconfig generated later, after ELM resources are applied.
+    - name: sap-browser-access
+      runAfter: [validate-and-get-access, prepare-restricted-resources-prefix]
+      taskRef: { name: sap-browser-cluster-access }
+      params:
+        - name: mode
+          value: $(params.sapBrowserMode)
+        - name: runnerImage
+          value: $(tasks.sap-browser-image.results.image)
+        - name: clusterName
+          value: $(params.clusterName)
+        - name: pipelineRun
+          value: $(context.pipelineRun.name)
+        - name: pipelineRunUID
+          value: $(context.pipelineRun.uid)
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: sap-browser-session
+      runAfter: [sap-browser-access]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+        - input: $(params.sapBrowserMode)
+          operator: notin
+          values: [disabled]
+        - input: $(tasks.sap-browser-image.results.image)
+          operator: notin
+          values: [""]
+      taskRef: { name: hcp-sap-browser }
+      params:
+        - name: mode
+          value: $(params.sapBrowserMode)
+        - name: phase
+          value: run
+        - name: runnerImage
+          value: $(tasks.sap-browser-image.results.image)
+        - name: oauthProxyImage
+          value: $(params.oauthProxyImage)
+        - name: elmUrl
+          value: $(params.sapElmUrl)
+        - name: pipelineRun
+          value: $(context.pipelineRun.name)
+        - name: pipelineRunUID
+          value: $(context.pipelineRun.uid)
+        - name: platform
+          value: rosa
+        - name: ingressDomain
+          value: $(tasks.sap-browser-access.results.ingressDomain)
+        - name: hostedClusterName
+          value: $(params.clusterName)
+        - name: s3Prefix
+          value: $(params.s3Prefix)
+        - name: cellCount
+          value: ""
+        - name: datastoreType
+          value: internal
+        - name: highAvailability
+          value: $(params.sapBrowserHA)
+        - name: deploymentNamePrefix
+          value: pr-$(params.pullRequestNumber)
+        - name: eicSolution
+          value: $(params.sapEicSolution)
+        - name: eicKeyAlias
+          value: $(params.sapEicKeyAlias)
+        - name: eicInstallVersion
+          value: $(params.sapEicInstallVersion)
+        - name: eicUpgradeVersion
+          value: $(params.sapEicUpgradeVersion)
+        - name: registrySecretName
+          value: ""
+        - name: obcName
+          value: $(params.obcName)
+        - name: clusterEdgeNodeId
+          value: $(tasks.sap-browser-access.results.clusterEdgeNodeId)
+        - name: sessionMinutes
+          value: $(params.sapBrowserSessionMinutes)
+        - name: loginMinutes
+          value: $(params.sapBrowserLoginMinutes)
+        - name: keepAliveMinutes
+          value: $(params.sapBrowserKeepAliveMinutes)
+        - name: autoApprove
+          value: $(params.sapBrowserAutoApprove)
+      # Only the helper code: the rest of the workspace (e.g. kubeconfigs)
+      # stays out of the pod with the shared browser
+      workspaces:
+        - name: source
+          workspace: source
+          subPath: hack/sap-browser
+
+    # Waits for the deploy part of sap-browser-session to write its S3 marker
+    # (or for the TaskRun to finish) so approval-elm-eic-iflow-deployed opens
+    # only once the deploy browser part has completed.
+    - name: wait-sap-browser-deploy
+      runAfter: [sap-browser-access]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+        - input: $(params.sapBrowserMode)
+          operator: notin
+          values: [disabled]
+        - input: $(tasks.sap-browser-image.results.image)
+          operator: notin
+          values: [""]
+      taskRef: { name: hcp-wait-sap-browser-deploy }
+      params:
+        - name: obcName
+          value: $(params.obcName)
+        - name: s3Prefix
+          value: $(params.s3Prefix)
+        - name: pipelineRun
+          value: $(context.pipelineRun.name)
+        - name: pipelineRunUID
+          value: $(context.pipelineRun.uid)
+        - name: browserTaskName
+          value: sap-browser-session
 
     # Wait for the ELM zip (first pass; the EIC zip can only be downloaded after
     # the Edge Node is registered with the restricted kubeconfig, see
@@ -346,8 +565,7 @@ spec:
     # Second pass (EIC). Every task carries the skipEicValidation gate: a task
     # skipped by its own `when` does not block the tasks that run after it, so
     # apply-eic-resources would otherwise run without a zip.
-    # Wait for the EIC zip (log: what to do in ELM and the upload plan); after
-    # the registry, which ELM needs for the Edge Node.
+    # Wait for the EIC zip after the restricted kubeconfig and any optional Quay deployment.
     - name: wait-eic-zip
       runAfter: [generate-sa-based-kubeconfig, deploy-quay]
       when:
@@ -365,7 +583,7 @@ spec:
         - name: instructions
           value: |
             ROSA cluster $(params.clusterName), second pass: the ELM resources are applied and the mesh is
-            running; the AWS PostgreSQL/Redis connection data is in the validate-and-get-access log.
+            running. In auto mode follow sap-browser-session and only take over if requested.
             1. Register the cluster in ELM with the restricted kubeconfig in Secret
                edgelm-kubeconfig-generated-$(params.clusterName) (check "Restricted Access").
             2. Deploy Edge Integration Cell (EIC) on that Edge Node.
@@ -434,9 +652,9 @@ spec:
         - name: source
           workspace: source
 
-    # Manual approval gate after OSSM3 setup (both passes) and Quay deployment
+    # Approval gate after OSSM3 setup (both passes) and optional Quay deployment
     - name: approval-elm-eic-iflow-deployed
-      runAfter: [deploy-quay, configure-mesh-eic]
+      runAfter: [deploy-quay, configure-mesh-eic, wait-sap-browser-deploy]
       when:
         - input: $(params.skipEicValidation)
           operator: in
@@ -453,9 +671,10 @@ spec:
             - kubeadmin
             - kube:admin
             - system:admin
+            - system:serviceaccount:$(context.pipelineRun.namespace):hcp-sap-browser-runner
         - name: description
           value: |
-            ROSA cluster, AWS services (RDS PostgreSQL, ElastiCache Redis, S3), Quay registry, and OSSM3 restricted-access setup are complete.
+            ROSA cluster and OSSM3 restricted-access setup are complete.
 
             Restricted kubeconfig stored as Secret 'edgelm-kubeconfig-generated-$(params.clusterName)'.
 
@@ -463,7 +682,7 @@ spec:
             was registered; registration, EIC deployment and the EIC zip upload happened before this gate,
             see wait-eic-zip).
 
-            🔧 Please complete the following manually:
+            🔧 If the browser is disabled or hands over, complete any remaining steps:
             1. In ELM, confirm the EIC restricted resources as applied and wait until EIC is deployed
             2. Deploy iFlows for testing
 
@@ -608,7 +827,192 @@ spec:
         - name: source
           workspace: source
 
-    # Manual approval before second round of tests
+    # Keep EIC fixed while the platform changes. The browser waits for the
+    # existing EIC upgrade gate throughout this optional endpoint test round.
+    - name: upgrade-platform
+      runAfter:
+        - test-httpbinipfilter
+        - test-http-test1
+        - test-http-testelster
+        - test-slvredis
+        - test-ratelimit-slvredis
+      when:
+        - input: $(params.platformUpgradeMode)
+          operator: in
+          values: [auto, manual]
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+      taskRef: { name: rosa-upgrade-cluster }
+      params:
+        - name: clusterName
+          value: $(params.clusterName)
+        - name: awsRegion
+          value: $(params.awsRegion)
+        - name: awsSecretName
+          value: $(params.awsSecretName)
+        - name: redhatTokenSecretName
+          value: $(params.redhatTokenSecretName)
+        - name: mode
+          value: $(params.platformUpgradeMode)
+        - name: targetVersionPrefix
+          value: $(params.platformUpgradeVersion)
+        - name: upgradeTimeout
+          value: $(params.platformUpgradeTimeout)
+        - name: verifyMesh
+          value: "true"
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: refresh-platform-configmap
+      runAfter: [upgrade-platform]
+      when:
+        - input: $(params.platformUpgradeMode)
+          operator: in
+          values: [auto, manual]
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+      taskRef: { name: rosa-validate-and-create-configmap }
+      params:
+        - name: clusterName
+          value: $(params.clusterName)
+        - name: awsRegion
+          value: $(params.awsRegion)
+        - name: awsSecretName
+          value: $(params.awsSecretName)
+        - name: redhatTokenSecretName
+          value: $(params.redhatTokenSecretName)
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: test-httpbinipfilter-platform
+      runAfter: [refresh-platform-configmap]
+      when:
+        - input: $(params.platformUpgradeMode)
+          operator: in
+          values: [auto, manual]
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+        - input: $(params.skipAutomatedTests)
+          operator: in
+          values: ["false"]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /httpbinipfilter
+        - name: clusterConfigMapName
+          value: "cluster-info-rosa-$(params.clusterName)"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: test-http-test1-platform
+      runAfter: [refresh-platform-configmap]
+      when:
+        - input: $(params.platformUpgradeMode)
+          operator: in
+          values: [auto, manual]
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /http/test1
+        - name: clusterConfigMapName
+          value: "cluster-info-rosa-$(params.clusterName)"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: test-http-testelster-platform
+      runAfter: [refresh-platform-configmap]
+      when:
+        - input: $(params.platformUpgradeMode)
+          operator: in
+          values: [auto, manual]
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /http/testelster
+        - name: clusterConfigMapName
+          value: "cluster-info-rosa-$(params.clusterName)"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: test-slvredis-platform
+      runAfter: [refresh-platform-configmap]
+      when:
+        - input: $(params.platformUpgradeMode)
+          operator: in
+          values: [auto, manual]
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+        - input: $(params.skipAutomatedTests)
+          operator: in
+          values: ["false"]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /slvredis
+        - name: clusterConfigMapName
+          value: "cluster-info-rosa-$(params.clusterName)"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: test-ratelimit-slvredis-platform
+      runAfter: [test-slvredis-platform]
+      when:
+        - input: $(params.platformUpgradeMode)
+          operator: in
+          values: [auto, manual]
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+        - input: $(params.skipAutomatedTests)
+          operator: in
+          values: ["false"]
+      taskRef: { name: rate-limit-test }
+      params:
+        - name: endpointPath
+          value: /slvredis
+        - name: clusterConfigMapName
+          value: "cluster-info-rosa-$(params.clusterName)"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+      workspaces:
+        - name: source
+          workspace: source
+
+    # Approval before the second round of tests
     - name: approval-second-test-round
       runAfter:
         - test-httpbinipfilter
@@ -616,6 +1020,11 @@ spec:
         - test-http-testelster
         - test-slvredis
         - test-ratelimit-slvredis
+        - test-httpbinipfilter-platform
+        - test-http-test1-platform
+        - test-http-testelster-platform
+        - test-slvredis-platform
+        - test-ratelimit-slvredis-platform
       when:
         - input: $(params.skipEicValidation)
           operator: in
@@ -632,9 +1041,10 @@ spec:
             - kubeadmin
             - kube:admin
             - system:admin
+            - system:serviceaccount:$(context.pipelineRun.namespace):hcp-sap-browser-runner
         - name: description
           value: |
-            First round of endpoint tests completed successfully.
+            Baseline and any requested platform checks have finished. Review results before upgrading EIC.
 
             Cluster: $(params.clusterName)
 
@@ -659,6 +1069,11 @@ spec:
         - test-http-testelster
         - test-slvredis
         - test-ratelimit-slvredis
+        - test-httpbinipfilter-platform
+        - test-http-test1-platform
+        - test-http-testelster-platform
+        - test-slvredis-platform
+        - test-ratelimit-slvredis-platform
       when:
         - input: $(params.skipEicValidation)
           operator: in
@@ -815,7 +1230,7 @@ spec:
           value: |
             h2. ✅ Complete EIC Validation Pipeline Completed (ROSA)
 
-            ROSA HCP cluster with full EIC infrastructure and all automated endpoint tests completed successfully.
+            ROSA HCP cluster and selected EIC endpoint tests completed successfully.
 
             *Infrastructure Configuration:*
             * *Cluster Name:* $(params.clusterName)
@@ -824,14 +1239,15 @@ spec:
             * *RDS PostgreSQL:* $(params.deployPostgres) (VPC private, Terraform-managed)
             * *ElastiCache Redis:* $(params.deployRedis) (VPC private, Terraform-managed)
             * *S3 for Quay:* $(params.deployQuay) (Encrypted, Terraform-managed)
-            * *Quay Registry:* ✅ Deployed
+            * *Quay Registry:* $(params.deployQuay)
 
             *Pipeline Status:*
             * Repository cloned: ✅
-            * ROSA deployment with AWS services: ✅ Completed
-            * Quay registry deployment: ✅ Completed
+            * ROSA deployment and requested AWS services: ✅ Completed
             * Validation and access setup: ✅ Completed
-            * Endpoint tests (2 rounds): ✅ All Passed
+            * Platform upgrade mode: $(params.platformUpgradeMode)
+            * Requested platform version: $(params.platformUpgradeVersion)
+            * Endpoint test selection uses skipAutomatedTests=$(params.skipAutomatedTests)
 
             *Pipeline Details:*
             * *Repository:* $(params.repoUrl)
@@ -839,32 +1255,11 @@ spec:
             * *Revision:* $(params.revision)
             * *Public DNS:* $(params.publicDNS)
 
-            *Executed Tests (Round 1):*
-            * test-httpbinipfilter ✅
-            * test-http-test1 ✅
-            * test-http-testelster ✅
-            * test-slvredis ✅
-            * test-ratelimit-slvredis ✅
-
-            *Executed Tests (Round 2):*
-            * test-httpbinipfilter-round2 ✅
-            * test-http-test1-round2 ✅
-            * test-http-testelster-round2 ✅
-            * test-slvredis-round2 ✅
-            * test-ratelimit-slvredis-round2 ✅
-
-            *Infrastructure Components:*
-            * ROSA HCP OpenShift cluster ✅
-            * AWS RDS PostgreSQL (VPC private) ✅
-            * AWS ElastiCache Redis (VPC private) ✅
-            * S3 bucket for Quay registry ✅
-            * All EIC endpoints validated ✅
-
-            *Security:*
-            * RDS PostgreSQL: Private connectivity via VPC security groups (Terraform-managed)
-            * ElastiCache Redis: Private access within VPC (Terraform-managed)
-            * S3 Storage: Encrypted with IAM user permissions (Terraform-managed)
-            * Quay: Certificate trust configured for OpenShift integration
+            *Endpoint validation*
+            * All selected tests passed in the baseline and final rounds.
+            * With auto or manual platform upgrades, the same selection passed at the target version before the EIC upgrade window.
+            * Every round includes test-http-test1 and test-http-testelster.
+            * When skipAutomatedTests is false, every round also includes test-httpbinipfilter, test-slvredis and test-ratelimit-slvredis.
 
             Ready for manual teardown approval. The complete EIC infrastructure will be destroyed once approved.
 
@@ -891,9 +1286,9 @@ spec:
             Before approving, open the runtime page in SAP Integration Suite and
             check that every Edge Integration Cell runtime of this cluster shows
             a healthy status, with no errors.
-            Then delete every Edge Integration Cell deployment of this cluster in ELM
-            (Operations > Delete) and remove its Edge Node(s) (Remove, confirm with the
-            node name): the teardown deletes only the cluster, not its ELM entries.
+            In auto mode the browser removes the EIC deployment and Edge Node it
+            created after approval. If working manually or the browser handed over,
+            remove the EIC deployment and Edge Node in ELM before approving.
 
             ✅ APPROVE: Tear down ROSA cluster and AWS resources
             ❌ REJECT: Keep cluster running (will timeout after 336h and teardown anyway)
@@ -904,7 +1299,7 @@ spec:
 
     # Teardown after approval
     - name: teardown-rosa
-      runAfter: [approval-teardown]
+      runAfter: [approval-teardown, sap-browser-session]
       taskRef: { name: rosa-teardown }
       params:
         - name: clusterName
@@ -924,3 +1319,28 @@ spec:
       workspaces:
         - name: source
           workspace: source
+
+  finally:
+    - name: revoke-sap-browser-access
+      when:
+        - input: $(params.sapBrowserMode)
+          operator: in
+          values: [auto]
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+      params:
+        - name: runId
+          value: $(context.pipelineRun.uid)
+      taskSpec:
+        params:
+          - name: runId
+            type: string
+        steps:
+          - name: revoke
+            image: registry.redhat.io/openshift4/ose-cli-rhel9:v4.22
+            script: |
+              #!/usr/bin/env bash
+              set -euo pipefail
+              role="sap-browser-$(params.runId)"
+              oc delete "rolebinding/$role" "role/$role" --ignore-not-found

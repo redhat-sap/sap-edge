@@ -9,10 +9,8 @@ metadata:
   name: aro-upgrade-cluster
 spec:
   description: >-
-    Upgrades an ARO cluster to the latest version matching a target prefix
-    (e.g. "4.21"). Sets the upgrade channel, discovers available versions
-    from the OpenShift update service, triggers the upgrade, and polls
-    until completion.
+    Monitor or upgrade standard ARO using the cluster's recommended updates.
+    On a blocker, allow manual intervention until upgradeTimeout.
   params:
     - name: aroClusterName
       type: string
@@ -23,22 +21,42 @@ spec:
       default: "azure-sp-secret"
     - name: targetVersionPrefix
       type: string
-      description: "Target version prefix (e.g. '4.21'). The latest available version matching this prefix will be selected."
+      description: "Target OpenShift stream X.Y or exact version X.Y.Z"
     - name: upgradeChannel
       type: string
-      description: "Upgrade channel override (e.g. 'fast-4.22'). If empty, defaults to stable-<targetVersionPrefix>."
+      description: "Upgrade channel override (e.g. 'fast-4.22'). If empty, defaults to stable-X.Y."
       default: ""
+    - name: mode
+      type: string
+      default: "auto"
+      description: auto submits recommended updates, manual only monitors
+    - name: upgradeTimeout
+      type: string
+      default: "12h"
+      description: Maximum wait for updates and intervention, in hours or minutes
+    - name: verifyMesh
+      type: string
+      default: "false"
+      description: Require OSSM3 and ingress readiness during EIC validation
   results:
     - name: upgrade-version
-      description: "The version the cluster was upgraded to"
+      description: "Verified platform version"
   workspaces:
     - name: source
   steps:
     - name: upgrade-cluster
       image: registry.access.redhat.com/ubi9/ubi
-      timeout: "6h"
+      timeout: "335h"
       workingDir: $(workspaces.source.path)
       env:
+        - name: MODE
+          value: "$(params.mode)"
+        - name: UPGRADE_TIMEOUT
+          value: "$(params.upgradeTimeout)"
+        - name: VERIFY_MESH
+          value: "$(params.verifyMesh)"
+        - name: PLATFORM
+          value: aro
         - name: ARO_CLUSTER_NAME
           value: "$(params.aroClusterName)"
         - name: TARGET_VERSION_PREFIX
@@ -64,10 +82,10 @@ spec:
         rpm --import https://packages.microsoft.com/keys/microsoft.asc
         dnf install -y https://packages.microsoft.com/config/rhel/9.0/packages-microsoft-prod.rpm
         dnf clean all
-        dnf install -y azure-cli tar jq make libicu
+        dnf install -y azure-cli tar jq make libicu python3
 
         echo "📦 Installing OpenShift CLI..."
-        curl -L https://mirror.openshift.com/pub/openshift-v4/clients/ocp/latest/openshift-client-linux.tar.gz | tar -xz -C /usr/local/bin oc
+        curl -fsSL https://mirror.openshift.com/pub/openshift-v4/clients/ocp/latest/openshift-client-linux.tar.gz | tar -xz -C /usr/local/bin oc
 
         # Azure login and get cluster credentials
         echo "🔐 Logging into Azure..."
@@ -80,197 +98,8 @@ spec:
         PASSWORD=$(echo "$CREDENTIALS_JSON" | jq -r '.kubeadminPassword')
 
         echo "🔗 Logging into cluster..."
+        export KUBECONFIG=/tmp/aro-upgrade-kubeconfig
         oc login "$CLUSTER_URL" -u "$USERNAME" -p "$PASSWORD" --insecure-skip-tls-verify=true
 
-        # Check current version
-        CURRENT_VERSION=$(oc get clusterversion version -o jsonpath='{.status.desired.version}')
-        echo "📋 Current cluster version: ${CURRENT_VERSION}"
-
-        if [[ "${CURRENT_VERSION}" == ${TARGET_VERSION_PREFIX}* ]]; then
-          echo "✅ Cluster is already on ${TARGET_VERSION_PREFIX}.x (${CURRENT_VERSION}). Skipping upgrade."
-          echo -n "${CURRENT_VERSION}" > $(results.upgrade-version.path)
-          exit 0
-        fi
-
-        CURRENT_MINOR=$(echo "${CURRENT_VERSION}" | cut -d. -f2)
-        TARGET_MINOR=$(echo "${TARGET_VERSION_PREFIX}" | cut -d. -f2)
-
-        # Admin acks required for specific version transitions.
-        # Declared as: "from_minor:to_minor:ack_key"
-        ADMIN_ACKS=(
-          "20:21:ack-4.20-sigstore-in-4.21"
-          "21:22:ack-4.21-boot-image-opt-out-in-4.22"
-        )
-
-        apply_admin_acks() {
-          local from_minor=$1 to_minor=$2
-          for entry in "${ADMIN_ACKS[@]}"; do
-            local ack_from=${entry%%:*}
-            local rest=${entry#*:}
-            local ack_to=${rest%%:*}
-            local ack_key=${rest#*:}
-            if [[ "${from_minor}" == "${ack_from}" && "${to_minor}" == "${ack_to}" ]]; then
-              echo "🔏 Applying admin ack: ${ack_key} (4.${from_minor} → 4.${to_minor})..."
-              oc -n openshift-config patch configmap admin-acks \
-                --patch "{\"data\":{\"${ack_key}\":\"true\"}}" --type=merge
-              echo "✅ Admin ack applied"
-            fi
-          done
-        }
-
-        wait_for_version() {
-          local version_prefix=$1
-          echo "⏳ Waiting for ${version_prefix}.x updates to populate..." >&2
-          local start_time elapsed elapsed_min elapsed_sec found_version
-          start_time=$(date +%s)
-          local max_wait=1800
-
-          while true; do
-            elapsed=$(( $(date +%s) - start_time ))
-            elapsed_min=$(( elapsed / 60 ))
-            elapsed_sec=$(( elapsed % 60 ))
-
-            if [[ ${elapsed} -ge ${max_wait} ]]; then
-              echo "" >&2
-              echo "❌ Timeout waiting for ${version_prefix}.x updates to appear after ${elapsed_min}m" >&2
-              echo "Available updates:" >&2
-              oc get clusterversion version -o jsonpath='{.status.availableUpdates[*].version}' | tr ' ' '\n' | sort -V >&2
-              echo "" >&2
-              echo "Conditional updates:" >&2
-              oc get clusterversion version -o json | jq -r '.status.conditionalUpdates[]? | "\(.release.version) — \(.conditions[0].message // "no message")"' >&2
-              exit 1
-            fi
-
-            found_version=$(oc get clusterversion version -o json | \
-              jq -r --arg prefix "${version_prefix}" \
-              '[.status.availableUpdates[]? | select(.version | startswith($prefix))] | sort_by(.version | split(".") | map(tonumber)) | last | .version // empty')
-
-            if [[ -n "${found_version}" ]]; then
-              echo "" >&2
-              echo "✅ Found target version: ${found_version}" >&2
-              echo "${found_version}"
-              return
-            fi
-
-            printf "\r  [%dm%ds] Waiting for ${version_prefix}.x updates..." "${elapsed_min}" "${elapsed_sec}" >&2
-            sleep 30
-          done
-        }
-
-        do_upgrade() {
-          local from_version=$1 to_version=$2
-          echo ""
-          echo "🚀 Triggering upgrade: ${from_version} → ${to_version}"
-          oc adm upgrade --to="${to_version}"
-          echo "✅ Upgrade initiated"
-
-          echo ""
-          echo "⏳ Waiting for upgrade to complete..."
-          local start_time elapsed elapsed_min elapsed_sec
-          start_time=$(date +%s)
-          local max_wait=14400
-
-          while true; do
-            elapsed=$(( $(date +%s) - start_time ))
-            elapsed_min=$(( elapsed / 60 ))
-            elapsed_sec=$(( elapsed % 60 ))
-
-            if [[ ${elapsed} -ge ${max_wait} ]]; then
-              echo ""
-              echo "❌ Timeout waiting for upgrade after ${elapsed_min}m"
-              oc get clusterversion version
-              exit 1
-            fi
-
-            if ! CV_JSON=$(oc get clusterversion version -o json 2>&1); then
-              printf "\r  [%dm%ds] API unavailable (expected during kube-apiserver rollout), retrying...  " "${elapsed_min}" "${elapsed_sec}"
-              sleep 60
-              continue
-            fi
-
-            HISTORY_VERSION=$(echo "$CV_JSON" | jq -r '.status.history[0].version // empty')
-            HISTORY_STATE=$(echo "$CV_JSON" | jq -r '.status.history[0].state // empty')
-            PROGRESSING=$(echo "$CV_JSON" | jq -r '.status.conditions[] | select(.type=="Progressing") | .message // empty')
-
-            if [[ "${HISTORY_VERSION}" == "${to_version}" && "${HISTORY_STATE}" == "Completed" ]]; then
-              echo ""
-              echo "✅ Upgrade to ${to_version} completed successfully! [${elapsed_min}m${elapsed_sec}s]"
-              return
-            fi
-
-            printf "\r  [%dm%ds] %s → %s (state: %s)  " "${elapsed_min}" "${elapsed_sec}" "${from_version}" "${HISTORY_VERSION}" "${HISTORY_STATE}"
-
-            if [[ $(( elapsed % 300 )) -lt 60 && ${elapsed} -gt 0 ]]; then
-              echo ""
-              echo "  Progress: ${PROGRESSING}"
-            fi
-
-            sleep 60
-          done
-        }
-
-        # Build the list of minor version hops required
-        HOPS=()
-        for (( m = CURRENT_MINOR + 1; m <= TARGET_MINOR; m++ )); do
-          HOPS+=("$m")
-        done
-
-        if [[ ${#HOPS[@]} -eq 0 ]]; then
-          echo "❌ Current minor ${CURRENT_MINOR} is already at or beyond target minor ${TARGET_MINOR}"
-          exit 1
-        fi
-
-        echo "📋 Upgrade path: 4.${CURRENT_MINOR} → $(printf '4.%s → ' "${HOPS[@]}" | sed 's/ → $//')"
-
-        ORIGINAL_VERSION="${CURRENT_VERSION}"
-        for HOP_MINOR in "${HOPS[@]}"; do
-          HOP_PREFIX="4.${HOP_MINOR}"
-          PREV_MINOR=$(( HOP_MINOR - 1 ))
-
-          echo ""
-          echo "=========================================="
-          echo "  Hop: 4.${PREV_MINOR} → ${HOP_PREFIX}"
-          echo "=========================================="
-
-          # Use the caller-provided channel only for the final hop
-          if [[ "${HOP_MINOR}" -eq "${TARGET_MINOR}" ]]; then
-            CHANNEL="${UPGRADE_CHANNEL:-stable-${HOP_PREFIX}}"
-          else
-            CHANNEL="fast-${HOP_PREFIX}"
-          fi
-
-          echo "📡 Setting upgrade channel to ${CHANNEL}..."
-          oc adm upgrade channel "${CHANNEL}"
-          echo "✅ Channel set to ${CHANNEL}"
-
-          apply_admin_acks "${PREV_MINOR}" "${HOP_MINOR}"
-
-          TARGET_VERSION=$(wait_for_version "${HOP_PREFIX}")
-
-          do_upgrade "${CURRENT_VERSION}" "${TARGET_VERSION}"
-
-          CURRENT_VERSION="${TARGET_VERSION}"
-        done
-
-        # Verify all nodes are ready and updated
-        echo ""
-        echo "🔍 Verifying node status..."
-        oc get nodes -o wide
-        echo ""
-
-        NOT_READY=$(oc get nodes --no-headers | grep -v " Ready " | wc -l | tr -d ' ' || true)
-        if [[ "${NOT_READY}" -gt 0 ]]; then
-          echo "⚠️  ${NOT_READY} node(s) are not Ready. Waiting for nodes to stabilize..."
-          oc wait --for=condition=Ready nodes --all --timeout=600s || true
-        fi
-
-        echo ""
-        echo "=========================================="
-        echo "✅ ARO Cluster Upgrade Complete"
-        echo "=========================================="
-        echo "  From: ${ORIGINAL_VERSION}"
-        echo "  To:   ${CURRENT_VERSION}"
-        echo "  Hops: ${#HOPS[@]}"
-        echo "=========================================="
-
-        echo -n "${CURRENT_VERSION}" > $(results.upgrade-version.path)
+        [[ "$UPGRADE_TIMEOUT" =~ ^[1-9][0-9]*[hm]$ ]] || { echo "Invalid upgrade timeout" >&2; exit 1; }
+        timeout --kill-after=30s "$UPGRADE_TIMEOUT" python3 -I -u hack/platform_upgrade.py "$(results.upgrade-version.path)"

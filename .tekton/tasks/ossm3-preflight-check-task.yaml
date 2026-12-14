@@ -9,7 +9,7 @@ metadata:
   name: ossm3-preflight-check
 spec:
   description: >-
-    Pre-flight validation for the HCP OSSM3 pipeline. Checks that
+    Pre-flight validation for OSSM3 pipelines. Checks that
     required Secrets, ConfigMaps (OBC), and other prerequisites exist before
     starting expensive cluster provisioning operations.
   params:
@@ -25,19 +25,75 @@ spec:
       type: string
       description: "Name of the Secret containing kubeconfig for hub cluster (optional)"
       default: ""
+    - name: sapBrowserMode
+      type: string
+      default: "disabled"
+      description: Check internal service settings for ARO and ROSA auto mode
+    - name: skipEicValidation
+      type: string
+      default: "false"
+    - name: deployPostgres
+      type: string
+      default: "false"
+    - name: deployRedis
+      type: string
+      default: "false"
+    - name: deployQuay
+      type: string
+      default: "false"
+    - name: platformUpgradeMode
+      type: string
+      default: "disabled"
+      description: "disabled, auto (recommended updates only), or manual (observe an operator-led upgrade)"
+    - name: platformUpgradeVersion
+      type: string
+      default: ""
+      description: "Required for auto and manual. Use X.Y for a stream or X.Y.Z for an exact release."
+    - name: platformUpgradeTimeout
+      type: string
+      default: "12h"
+      description: "Time allowed for platform upgrade and manual intervention, e.g. 12h or 90m"
   steps:
     - name: preflight-check
       image: registry.access.redhat.com/ubi9/ubi
       imagePullPolicy: IfNotPresent
+      env:
+        - name: SAP_BROWSER_MODE
+          value: $(params.sapBrowserMode)
+        - name: SKIP_EIC
+          value: $(params.skipEicValidation)
+        - name: EXTERNAL
+          value: "$(params.deployPostgres)/$(params.deployRedis)/$(params.deployQuay)"
+        - name: UPGRADE_MODE
+          value: "$(params.platformUpgradeMode)"
+        - name: UPGRADE_TARGET
+          value: "$(params.platformUpgradeVersion)"
+        - name: UPGRADE_TIMEOUT
+          value: "$(params.platformUpgradeTimeout)"
       script: |
         #!/usr/bin/env bash
         set -euo pipefail
+
+        if [[ "$SAP_BROWSER_MODE" == auto && "$SKIP_EIC" == false && "$EXTERNAL" != false/false/false ]]; then
+          echo "Auto mode requires deployPostgres, deployRedis and deployQuay set to false" >&2
+          exit 1
+        fi
 
         OBC_NAME="$(params.obcName)"
         PULL_SECRET="$(params.pullSecretName)"
         HUB_KUBECONFIG_SECRET="$(params.hubKubeconfigSecretName)"
 
         echo "=========================================="
+        case "$UPGRADE_MODE" in
+          disabled) ;;
+          auto|manual)
+            if [[ ! "$UPGRADE_TARGET" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ || ! "$UPGRADE_TIMEOUT" =~ ^[1-9][0-9]*[hm]$ ]]; then
+              echo "Specify platformUpgradeVersion X.Y or X.Y.Z and a positive timeout in hours or minutes." >&2
+              exit 1
+            fi
+            ;;
+          *) echo "Invalid platformUpgradeMode. Use disabled, auto, or manual." >&2; exit 1 ;;
+        esac
         echo "OSSM3 Pre-flight Validation"
         echo "=========================================="
         ERRORS=0

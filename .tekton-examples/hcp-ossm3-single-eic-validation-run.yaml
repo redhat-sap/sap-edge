@@ -2,6 +2,7 @@
 # SPDX-FileContributor: Manjun Jiao (@mjiao)
 #
 # SPDX-License-Identifier: Apache-2.0
+# cspell:words Kiali Perses
 
 # Prerequisites:
 # 1. Ensure the ObjectBucketClaim (OBC) 'sap-eic-restricted-cluster-config-resources'
@@ -14,7 +15,8 @@
 #    pipeline namespace: apply hack/sap-browser/hcp-runner-rbac.yaml, create the
 #    Secrets eic-quay-robot (pushes the runner image) and <hubClusterName>-quay-robot
 #    (registry for "Add Edge Node"), and make sure the public repository
-#    sap_elm_eic/sap-browser exists on eic's Quay (hack/sap-browser/PIPELINE.md)
+#    configured in sap-browser-config exists on the build registry.
+#    Set the artifacts key for auto mode (hack/sap-browser/PIPELINE.md).
 
 ---
 apiVersion: tekton.dev/v1
@@ -120,7 +122,7 @@ spec:
     # - name: sapElmUrl
     #   value: "https://YOUR-TENANT/comsapclmedgelm.comsapclmedgelm/index.html"
     # - name: sapBrowserImage
-    #   value: "quay.apps.eic.ocp.sap.local/sap_elm_eic/sap-browser:YOUR_TAG"
+    #   value: "quay.example.com/example-team/sap-browser:YOUR_TAG"
     # Empty: ELM preselected / no upgrade. "X.Y" or "auto": 2nd-highest install + highest Round 2 upgrade.
     # - name: sapEicInstallVersion
     #   value: ""

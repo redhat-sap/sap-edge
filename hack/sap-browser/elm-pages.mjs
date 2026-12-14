@@ -622,11 +622,14 @@ export const elmPages = {
     await page.getByRole('textbox', { name: 'Edge Security Artifact Secrets', exact: true }).fill(cell.eic.namespaces.secrets);
     await page.getByRole('textbox', { name: 'Edge Local Authorization', exact: true }).fill(cell.eic.namespaces.ela);
 
-    // Enable shared file system BEFORE filling Virtual Host / Key Alias: toggling the checkbox
+    // Set shared file system BEFORE filling Virtual Host / Key Alias: toggling the checkbox
     // re-renders Solution Properties in UI5 and clears previously entered text fields.
     const sharedFsCheckbox = await resolveLabeledCheckbox(page, 'Enable Shared File System');
-    await setBoxState(page, sharedFsCheckbox, 'Enable Shared File System', true);
-    await page.getByRole('textbox', { name: /Shared File System Storage/i }).first().fill(cell.eic.sharedFsStorageClass);
+    const shared = Boolean(cell.eic.sharedFsStorageClass);
+    await setBoxState(page, sharedFsCheckbox, 'Enable Shared File System', shared);
+    if (shared) {
+      await page.getByRole('textbox', { name: /Shared File System Storage/i }).first().fill(cell.eic.sharedFsStorageClass);
+    }
 
     await page.getByRole('textbox', { name: 'Default Virtual Host', exact: true }).fill(cell.eic.virtualHost);
     await page.getByRole('textbox', { name: 'Default Virtual Host Key Alias', exact: true }).fill(cell.eic.keyAlias);
@@ -644,32 +647,40 @@ export const elmPages = {
     await servicesNsBox.fill(cell.eic.namespaces.services);
 
     const datastoreType = cell.services.datastore.type;
-    const isRedis = datastoreType === 'redis';
-    const prefix = isRedis ? 'Redis' : 'Valkey';
+    if (datastoreType === 'internal') {
+      // Keep both optional storage classes at the cluster default.
+      for (const label of ['Database Type', 'Datastore Type']) {
+        await page.getByRole('combobox', { name: label }).first().waitFor({ state: 'visible' });
+        await selectComboIfNeeded(page, label, 'Internal');
+      }
+    } else {
+      const isRedis = datastoreType === 'redis';
+      const prefix = isRedis ? 'Redis' : 'Valkey';
 
-    // Select Database Type and Datastore Type first so PostgreSQL and Valkey/Redis fields render.
-    await selectComboIfNeeded(page, 'Database Type', 'PostgreSQL');
-    await selectComboIfNeeded(page, 'Datastore Type', prefix);
+      // Select Database Type and Datastore Type first so PostgreSQL and Valkey/Redis fields render.
+      await selectComboIfNeeded(page, 'Database Type', 'PostgreSQL');
+      await selectComboIfNeeded(page, 'Datastore Type', prefix);
 
-    // PostgreSQL fields
-    await page.getByRole('textbox', { name: 'PostgreSQL Hostname', exact: true }).fill(cell.services.postgres.host);
-    await page.getByRole('textbox', { name: 'PostgreSQL Port', exact: true }).fill(cell.services.postgres.port);
-    await page.getByRole('textbox', { name: 'PostgreSQL DB Name', exact: true }).fill(cell.services.postgres.database);
-    await page.getByRole('textbox', { name: 'PostgreSQL Username', exact: true }).fill(cell.services.postgres.username);
-    await page.getByRole('textbox', { name: 'PostgreSQL Password', exact: true }).fill(cell.services.postgres.password);
-    await setLabeledFileInput(page, /PostgreSQL TLS Root Certificate/i, cell.files.postgresCA, 'first');
+      // PostgreSQL fields
+      await page.getByRole('textbox', { name: 'PostgreSQL Hostname', exact: true }).fill(cell.services.postgres.host);
+      await page.getByRole('textbox', { name: 'PostgreSQL Port', exact: true }).fill(cell.services.postgres.port);
+      await page.getByRole('textbox', { name: 'PostgreSQL DB Name', exact: true }).fill(cell.services.postgres.database);
+      await page.getByRole('textbox', { name: 'PostgreSQL Username', exact: true }).fill(cell.services.postgres.username);
+      await page.getByRole('textbox', { name: 'PostgreSQL Password', exact: true }).fill(cell.services.postgres.password);
+      await setLabeledFileInput(page, /PostgreSQL TLS Root Certificate/i, cell.files.postgresCA, 'first');
 
-    // Redis/Valkey fields
-    await page.getByRole('textbox', { name: new RegExp(`^${prefix} Address(?:es)?$`) }).first().fill(cell.services.datastore.address);
-    if (cell.services.datastore.mode) {
-      await selectComboIfNeeded(page, `${prefix} Mode`, cell.services.datastore.mode);
+      // Redis/Valkey fields
+      await page.getByRole('textbox', { name: new RegExp(`^${prefix} Address(?:es)?$`) }).first().fill(cell.services.datastore.address);
+      if (cell.services.datastore.mode) {
+        await selectComboIfNeeded(page, `${prefix} Mode`, cell.services.datastore.mode);
+      }
+      if (cell.services.datastore.username) {
+        await page.getByRole('textbox', { name: `${prefix} Username`, exact: true }).fill(cell.services.datastore.username);
+      }
+      await page.getByRole('textbox', { name: `${prefix} Password`, exact: true }).fill(cell.services.datastore.password);
+      await setLabeledFileInput(page, new RegExp(`${prefix} TLS Certificate`, 'i'), cell.files.redisCA, 'last');
+      await page.getByRole('textbox', { name: `${prefix} Server Name`, exact: true }).fill(cell.services.datastore.serverName);
     }
-    if (cell.services.datastore.username) {
-      await page.getByRole('textbox', { name: `${prefix} Username`, exact: true }).fill(cell.services.datastore.username);
-    }
-    await page.getByRole('textbox', { name: `${prefix} Password`, exact: true }).fill(cell.services.datastore.password);
-    await setLabeledFileInput(page, new RegExp(`${prefix} TLS Certificate`, 'i'), cell.files.redisCA, 'last');
-    await page.getByRole('textbox', { name: `${prefix} Server Name`, exact: true }).fill(cell.services.datastore.serverName);
 
     // Step 4: Gateways
     await page.getByRole('button', { name: 'Next Step', exact: true }).click();

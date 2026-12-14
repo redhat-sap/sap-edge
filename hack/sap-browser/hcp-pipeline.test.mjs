@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { runBrowserTask } from './browser-session.mjs';
-import { hcpPipelineOptions, hcpProfile, main } from './hcp-pipeline.mjs';
+import { hcpPipelineOptions, hcpProfile, main, profileForPlatform } from './hcp-pipeline.mjs';
 import { SetupError } from './inputs.mjs';
 
 const ELM = 'https://elm.example.com/';
@@ -528,3 +528,44 @@ test('options_validation', async () => folderTest(async (directory) => {
     assert.equal(hcpPipelineOptions(environment(directory, { CLUSTER_EDGE_NODE_ID: id })).clusterEdgeNodeId, id);
   }
 }));
+
+for (const [platform, param, provider] of [['aro', 'aroClusterName', 'Azure'], ['aro-hcp', 'aroClusterName', 'Azure'], ['rosa', 'clusterName', 'AWS']]) {
+  test(`${platform} session uses only the restricted Secret and internal services`, () => folderTest(async (dir) => {
+    const profile = profileForPlatform(platform);
+    const env = environment(dir, {
+      SAP_BROWSER_PLATFORM: platform, CELL_COUNT: '', REGISTRY_SECRET: '', DATASTORE_TYPE: 'internal',
+      INGRESS_DOMAIN: 'apps.cluster.example.com', SHARED_FS_STORAGE_CLASS: 'azurefile-csi',
+    });
+    const options = profile.options(env);
+    const { read, reads, resources } = cluster();
+    const restricted = 'edgelm-kubeconfig-generated-' + (platform === 'aro-hcp' ? options.pipelineRunUID : options.clusterName);
+    if (platform === 'aro-hcp') {
+      resources.delete('secret/edgelm-kubeconfig-generated-hcp-c1');
+      resources.set('secret/' + restricted, secret({ kubeconfig: 'restricted-kubeconfig' }));
+    }
+    const run = resources.get('pipelinerun/hcp-run-1');
+    run.spec.params[0].name = param;
+    run.spec.pipelineRef.name = `${platform}-ossm3-single-eic-validation-pipeline`;
+    const inputs = await profile.loadInputs(read, options, { dir });
+    assert.equal(inputs.registry, null);
+    assert.equal(profile.approvalGates.route, undefined);
+    assert.equal(profile.approvalGates.teardown, 'approval-teardown');
+    assert.equal(await profile.loadKubeconfig(read, options), 'restricted-kubeconfig');
+    delete run.spec.pipelineRef;
+    const tasks = platform === 'aro-hcp'
+      ? ['deploy-aro-hcp', 'request-elm-access', 'request-eic-access', 'configure-mesh-eic', 'generate-sa-based-kubeconfig']
+      : [`deploy-${platform}`, 'validate-and-get-access', 'configure-mesh-eic', 'generate-sa-based-kubeconfig'];
+    run.spec.pipelineSpec = { tasks: tasks.map((name) => ({ name })) };
+    const [cell] = await profile.loadCells(read, options, { dir, waitForTask: assert.fail });
+    assert.equal(cell.eic.virtualHost, 'eic.apps.cluster.example.com');
+    assert.equal(cell.eic.sharedFsStorageClass, platform === 'rosa' ? '' : 'azurefile-csi');
+    assert.equal(cell.eic.loadBalancerProvider, provider);
+    assert.deepEqual(cell.services, { datastore: { type: 'internal' } });
+    assert.deepEqual(cell.files, {});
+    assert.deepEqual(reads.filter((name) => name.startsWith('secret/')), ['secret/' + restricted]);
+    run.spec.pipelineSpec.tasks.shift();
+    await assert.rejects(profile.loadInputs(read, options, { dir }), /no task deploy-/);
+    assert.throws(() => profile.options({ ...env, REGISTRY_SECRET: 'robot' }), /internal services/);
+    assert.throws(() => profile.options({ ...env, INGRESS_DOMAIN: '' }), /INGRESS_DOMAIN/);
+  }));
+}

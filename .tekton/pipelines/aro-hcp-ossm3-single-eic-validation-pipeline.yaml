@@ -61,6 +61,82 @@ spec:
       type: string
       description: Optional Jira issue for a success comment after both checks.
       default: ""
+    - name: pullRequestNumber
+      type: string
+      default: ""
+      description: Numeric run suffix for SAP browser deployment names
+    - name: platformUpgradeMode
+      type: string
+      default: "disabled"
+      description: "disabled, auto (Azure stable releases), or manual (observe an operator-led upgrade)"
+    - name: platformUpgradeVersion
+      type: string
+      default: ""
+      description: "Required for auto and manual. Use X.Y for a stream or X.Y.Z for an exact release."
+    - name: platformUpgradeTimeout
+      type: string
+      default: "12h"
+      description: "Time allowed for platform upgrade and manual intervention, e.g. 12h or 90m"
+
+    # --- SAP browser automation (optional) ---
+    - name: sapBrowserMode
+      type: string
+      description: "Optional Playwright browser for the ELM and Integration Suite steps: disabled (default; everything by hand), inspect (log in, then record the screens with Playwright Inspector) or auto (Playwright adds the Edge Node, puts the zips into the S3 folders, deploys EIC and the test iFlows, and deletes the Edge Node at teardown; on any problem it hands over to you). Needs the taskRunSpecs of the run file; the approvals stay"
+      default: "disabled"
+    - name: sapBrowserImage
+      type: string
+      description: "SAP browser runner image to use as is; empty (default): sap-browser-image builds it from hack/sap-browser/Containerfile into eic's Quay when its content-hash tag is missing"
+      default: ""
+    - name: sapElmUrl
+      type: string
+      description: "Direct SAP Edge Lifecycle Management HTTPS URL; defaults to the url key of Secret sap-elm-url"
+      default: ""
+    - name: sapBrowserHA
+      type: string
+      description: "Register the Edge Node as highly available in ELM (independent of PostgreSQL HA)"
+      default: "false"
+    - name: sapBrowserSessionMinutes
+      type: string
+      description: "Optional upper bound in minutes for the browser session (1-20160); empty (default): no extra bound, runs until the teardown part ends or the run stops"
+      default: ""
+    - name: sapBrowserLoginMinutes
+      type: string
+      description: "Optional limit in minutes for the interactive OpenShift and SAP login; empty (default): no extra bound, waits until login finishes or the run stops"
+      default: ""
+    - name: sapBrowserKeepAliveMinutes
+      type: string
+      description: "Minutes between ELM keep-alive checks in a separate tab while idle in the single browser session (1-1440)"
+      default: "10"
+    - name: oauthProxyImage
+      type: string
+      description: "OpenShift OAuth proxy image that protects the browser Route (registry.redhat.io: the pipeline cluster may have no internal image registry)"
+      default: "registry.redhat.io/openshift4/ose-oauth-proxy-rhel9:v4.20"
+    - name: sapEicSolution
+      type: string
+      description: "Solution the browser selects in ELM for the EIC deployment"
+      default: "Edge Integration Cell (dev)"
+    - name: sapEicKeyAlias
+      type: string
+      description: "Default virtual host key alias of the EIC deployment"
+      default: "slv-ic"
+    - name: sapEicInstallVersion
+      type: string
+      description: "EIC version the browser deploys: exact X.Y.Z, X.Y or auto (2nd-highest release install + highest Round 2 upgrade), or empty (ELM preselected). Hands over if unresolvable"
+      default: ""
+    - name: sapEicUpgradeVersion
+      type: string
+      description: "EIC version for Round 2 upgrade: exact X.Y.Z, X.Y or auto (highest matching release), or empty (none unless sapEicInstallVersion is X.Y or auto)"
+      default: ""
+    - name: sapBrowserAutoApprove
+      type: string
+      description: "When sapBrowserMode is auto, automatically approve approval-elm-eic-iflow-deployed and approval-second-test-round once ready (approval-teardown remains manual)"
+      default: "true"
+
+    - name: sapSharedFsStorageClass
+      type: string
+      description: "Shared file system class for EIC on ARO HCP. Empty disables shared storage."
+      default: "azurefile-csi"
+
   workspaces:
     - name: source
   results:
@@ -82,14 +158,36 @@ spec:
         - name: output
           workspace: source
 
+    - name: sap-browser-image
+      runAfter: [fetch-repository]
+      taskRef: { name: sap-browser-image }
+      params:
+        - name: mode
+          value: $(params.sapBrowserMode)
+        - name: image
+          value: $(params.sapBrowserImage)
+      workspaces:
+        - name: source
+          workspace: source
+
     - name: preflight-check
       params:
         - { name: obcName, value: "$(params.obcName)" }
         - { name: eicAuthSecretName, value: "$(params.eicAuthSecretName)" }
         - { name: s3Prefix, value: "$(params.s3Prefix)" }
         - { name: aroClusterName, value: "$(params.aroClusterName)" }
+        - { name: platformUpgradeMode, value: "$(params.platformUpgradeMode)" }
+        - { name: platformUpgradeVersion, value: "$(params.platformUpgradeVersion)" }
+        - { name: platformUpgradeTimeout, value: "$(params.platformUpgradeTimeout)" }
+        - { name: sapBrowserMode, value: "$(params.sapBrowserMode)" }
+        - { name: pullRequestNumber, value: "$(params.pullRequestNumber)" }
       taskSpec:
         params:
+          - { name: platformUpgradeMode, type: string }
+          - { name: platformUpgradeVersion, type: string }
+          - { name: platformUpgradeTimeout, type: string }
+          - { name: sapBrowserMode, type: string }
+          - { name: pullRequestNumber, type: string }
           - { name: obcName, type: string }
           - { name: eicAuthSecretName, type: string }
           - { name: s3Prefix, type: string }
@@ -98,6 +196,16 @@ spec:
           - name: check-inputs
             image: registry.redhat.io/openshift4/ose-cli-rhel9:v4.22
             env:
+              - name: UPGRADE_MODE
+                value: $(params.platformUpgradeMode)
+              - name: UPGRADE_TARGET
+                value: $(params.platformUpgradeVersion)
+              - name: UPGRADE_TIMEOUT
+                value: $(params.platformUpgradeTimeout)
+              - name: BROWSER_MODE
+                value: $(params.sapBrowserMode)
+              - name: RUN_NUMBER
+                value: $(params.pullRequestNumber)
               - name: OBC
                 value: $(params.obcName)
               - name: AUTH_SECRET
@@ -110,6 +218,21 @@ spec:
               #!/usr/bin/env bash
               set -euo pipefail
               [[ $PREFIX == "restricted-resources/$CLUSTER/" ]] || { echo "Use a dedicated cluster prefix" >&2; exit 1; }
+              case "${BROWSER_MODE:-disabled}" in
+                disabled) ;;
+                auto|inspect) [[ $RUN_NUMBER =~ ^[0-9]+$ ]] || { echo "Set numeric pullRequestNumber for browser mode" >&2; exit 1; } ;;
+                *) echo "Invalid sapBrowserMode" >&2; exit 1 ;;
+              esac
+              case "${UPGRADE_MODE:-disabled}" in
+                disabled) ;;
+                auto|manual)
+                  if [[ ! "$UPGRADE_TARGET" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ || ! "$UPGRADE_TIMEOUT" =~ ^[1-9][0-9]*[hm]$ ]]; then
+                    echo "Set platformUpgradeVersion X.Y or X.Y.Z and timeout in hours or minutes." >&2
+                    exit 1
+                  fi
+                  ;;
+                *) echo "Invalid platformUpgradeMode" >&2; exit 1 ;;
+              esac
               require_keys() {
                 local resource=$1 key
                 shift
@@ -141,10 +264,16 @@ spec:
           value: $(params.aroVersion)
         - name: nodePoolVersion
           value: $(params.nodePoolVersion)
+        - name: platformUpgradeMode
+          value: $(params.platformUpgradeMode)
+        - name: platformUpgradeVersion
+          value: $(params.platformUpgradeVersion)
         - name: workerVmSize
           value: $(params.workerVmSize)
         - name: workerCount
           value: $(params.workerCount)
+        - name: sapBrowserMode
+          value: $(params.sapBrowserMode)
       workspaces:
         - name: source
           workspace: source
@@ -159,6 +288,123 @@ spec:
         - { name: components, value: "$(params.elmZipFolders) $(params.eicZipFolders)" }
         - { name: archiveExisting, value: "true" }
 
+    - name: sap-browser-access
+      runAfter: [deploy-aro-hcp, prepare-restricted-resources-prefix]
+      taskRef: { name: sap-browser-cluster-access }
+      params:
+        - name: azureHosted
+          value: "true"
+        - name: mode
+          value: $(params.sapBrowserMode)
+        - name: runnerImage
+          value: $(tasks.sap-browser-image.results.image)
+        - name: clusterName
+          value: $(params.aroClusterName)
+        - name: pipelineRun
+          value: $(context.pipelineRun.name)
+        - name: pipelineRunUID
+          value: $(context.pipelineRun.uid)
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: sap-browser-session
+      runAfter: [sap-browser-access]
+      when:
+        - input: $(params.sapBrowserMode)
+          operator: notin
+          values: [disabled]
+        - input: $(tasks.sap-browser-image.results.image)
+          operator: notin
+          values: [""]
+      taskRef: { name: hcp-sap-browser }
+      params:
+        - name: mode
+          value: $(params.sapBrowserMode)
+        - name: phase
+          value: run
+        - name: runnerImage
+          value: $(tasks.sap-browser-image.results.image)
+        - name: oauthProxyImage
+          value: $(params.oauthProxyImage)
+        - name: elmUrl
+          value: $(params.sapElmUrl)
+        - name: pipelineRun
+          value: $(context.pipelineRun.name)
+        - name: pipelineRunUID
+          value: $(context.pipelineRun.uid)
+        - name: platform
+          value: aro-hcp
+        - name: ingressDomain
+          value: $(tasks.deploy-aro-hcp.results.ingressDomain)
+        - name: sharedFsStorageClass
+          value: $(params.sapSharedFsStorageClass)
+        - name: hostedClusterName
+          value: $(params.aroClusterName)
+        - name: s3Prefix
+          value: $(params.s3Prefix)
+        - name: cellCount
+          value: ""
+        - name: datastoreType
+          value: internal
+        - name: highAvailability
+          value: $(params.sapBrowserHA)
+        - name: deploymentNamePrefix
+          value: pr-$(params.pullRequestNumber)
+        - name: eicSolution
+          value: $(params.sapEicSolution)
+        - name: eicKeyAlias
+          value: $(params.sapEicKeyAlias)
+        - name: eicInstallVersion
+          value: $(params.sapEicInstallVersion)
+        - name: eicUpgradeVersion
+          value: $(params.sapEicUpgradeVersion)
+        - name: registrySecretName
+          value: ""
+        - name: obcName
+          value: $(params.obcName)
+        - name: clusterEdgeNodeId
+          value: $(tasks.deploy-aro-hcp.results.clusterEdgeNodeId)
+        - name: sessionMinutes
+          value: $(params.sapBrowserSessionMinutes)
+        - name: loginMinutes
+          value: $(params.sapBrowserLoginMinutes)
+        - name: keepAliveMinutes
+          value: $(params.sapBrowserKeepAliveMinutes)
+        - name: autoApprove
+          value: $(params.sapBrowserAutoApprove)
+      # Only the helper code: the rest of the workspace (e.g. kubeconfigs)
+      # stays out of the pod with the shared browser
+      workspaces:
+        - name: source
+          workspace: source
+          subPath: hack/sap-browser
+
+    # Waits for the deploy part of sap-browser-session to write its S3 marker
+    # (or for the TaskRun to finish) so approval-elm-eic-iflow-deployed opens
+    # only once the deploy browser part has completed.
+    - name: wait-sap-browser-deploy
+      runAfter: [sap-browser-access]
+      when:
+        - input: $(params.sapBrowserMode)
+          operator: notin
+          values: [disabled]
+        - input: $(tasks.sap-browser-image.results.image)
+          operator: notin
+          values: [""]
+      taskRef: { name: hcp-wait-sap-browser-deploy }
+      params:
+        - name: obcName
+          value: $(params.obcName)
+        - name: s3Prefix
+          value: $(params.s3Prefix)
+        - name: pipelineRun
+          value: $(context.pipelineRun.name)
+        - name: pipelineRunUID
+          value: $(context.pipelineRun.uid)
+        - name: browserTaskName
+          value: sap-browser-session
+
     - name: wait-elm-zip
       runAfter: [prepare-restricted-resources-prefix]
       taskRef: { name: ossm3-wait-for-restricted-resources }
@@ -169,7 +415,8 @@ spec:
         - { name: components, value: "$(params.elmZipFolders)" }
         - name: instructions
           value: |
-            Add $(params.aroClusterName) as a restricted-access Edge Node in ELM.
+            In browser mode open the Route from sap-browser-session and log in. For manual setup,
+            add $(params.aroClusterName) as a restricted-access Edge Node in ELM.
             Upload the original ELM restricted-resources zip to elm/. Wait for the next pass before registration.
             $(tasks.prepare-restricted-resources-prefix.results.uploadPlan)
 
@@ -254,7 +501,8 @@ spec:
           value: |
             Register $(params.aroClusterName) in ELM using restricted access and the kubeconfig in Secret
             edgelm-kubeconfig-generated-$(context.pipelineRun.uid) in $(context.pipelineRun.namespace).
-            Deploy one EIC with your registry and upload its original restricted-resources zip to edge-icell/.
+            In auto mode the browser uses internal services and leaves image replication off.
+            If working manually, deploy one EIC and upload its restricted-resources zip to edge-icell/.
             Confirm the resources in ELM only when approval-elm-eic-iflow-deployed is waiting.
             $(tasks.prepare-restricted-resources-prefix.results.uploadPlan)
 
@@ -309,18 +557,18 @@ spec:
         - { name: source, workspace: source }
 
     - name: approval-elm-eic-iflow-deployed
-      runAfter: [release-eic-access]
+      runAfter: [release-eic-access, wait-sap-browser-deploy]
       taskRef:
         apiVersion: openshift-pipelines.org/v1alpha1
         kind: ApprovalTask
       params:
         - name: approvers
-          value: [mjiao, rbhandar, ksatarin, "kube:admin"]
+          value: [mjiao, rbhandar, ksatarin, "kube:admin", "system:serviceaccount:$(context.pipelineRun.namespace):hcp-sap-browser-runner"]
         - { name: numberOfApprovalsRequired, value: "1" }
         - { name: timeout, value: "72h" }
         - name: description
           value: |
-            Confirm the EIC resources in ELM for $(params.aroClusterName). Deploy EIC and the test iFlows.
+            If working manually, confirm the EIC resources in ELM for $(params.aroClusterName). Deploy EIC and the test iFlows.
             Approve when the Istio gateway and all four endpoints are ready.
 
     - name: validate-and-create-configmap
@@ -396,15 +644,133 @@ spec:
       workspaces:
         - { name: source, workspace: source }
 
+    - name: upgrade-platform
+      runAfter: [test-httpbinipfilter, test-http-test1, test-http-testelster, test-slvredis, test-ratelimit-slvredis]
+      when:
+        - input: $(params.platformUpgradeMode)
+          operator: in
+          values: [auto, manual]
+      timeout: 335h
+      taskRef: { name: aro-hcp-upgrade-cluster }
+      params:
+        - { name: runId, value: "$(context.pipelineRun.uid)" }
+        - { name: aroClusterName, value: "$(params.aroClusterName)" }
+        - { name: azureSecretName, value: "$(params.azureSecretName)" }
+        - { name: aroLocation, value: "$(params.aroLocation)" }
+        - { name: mode, value: "$(params.platformUpgradeMode)" }
+        - { name: targetVersionPrefix, value: "$(params.platformUpgradeVersion)" }
+        - { name: upgradeTimeout, value: "$(params.platformUpgradeTimeout)" }
+      workspaces:
+        - { name: source, workspace: source }
+
+    # Refresh the run-scoped admin credential for the EIC watcher after the platform rollout.
+    - name: refresh-platform-configmap
+      runAfter: [upgrade-platform]
+      when:
+        - input: $(params.platformUpgradeMode)
+          operator: in
+          values: [auto, manual]
+      taskRef: { name: aro-hcp-ossm3-access }
+      timeout: 75m
+      params:
+        - { name: runId, value: "$(context.pipelineRun.uid)" }
+        - { name: aroClusterName, value: "$(params.aroClusterName)" }
+        - { name: azureSecretName, value: "$(params.azureSecretName)" }
+        - { name: discoverIngress, value: "true" }
+        - { name: verifyWorkers, value: "$(params.workerCount)" }
+        - { name: publicDNS, value: "$(params.publicDNS)" }
+      workspaces:
+        - { name: source, workspace: source }
+
+    - name: test-httpbinipfilter-platform
+      runAfter: [refresh-platform-configmap]
+      when:
+        - input: $(params.platformUpgradeMode)
+          operator: in
+          values: [auto, manual]
+      taskRef: { name: endpoint-tests }
+      timeout: 15m
+      params:
+        - { name: endpointPath, value: "/httpbinipfilter" }
+        - { name: clusterConfigMapName, value: "cluster-info-$(context.pipelineRun.uid)" }
+        - { name: eicAuthSecretName, value: "$(params.eicAuthSecretName)" }
+        - { name: publicDNS, value: "$(params.publicDNS)" }
+      workspaces:
+        - { name: source, workspace: source }
+
+    - name: test-http-test1-platform
+      runAfter: [refresh-platform-configmap]
+      when:
+        - input: $(params.platformUpgradeMode)
+          operator: in
+          values: [auto, manual]
+      taskRef: { name: endpoint-tests }
+      timeout: 15m
+      params:
+        - { name: endpointPath, value: "/http/test1" }
+        - { name: clusterConfigMapName, value: "cluster-info-$(context.pipelineRun.uid)" }
+        - { name: eicAuthSecretName, value: "$(params.eicAuthSecretName)" }
+        - { name: publicDNS, value: "$(params.publicDNS)" }
+      workspaces:
+        - { name: source, workspace: source }
+
+    - name: test-http-testelster-platform
+      runAfter: [refresh-platform-configmap]
+      when:
+        - input: $(params.platformUpgradeMode)
+          operator: in
+          values: [auto, manual]
+      taskRef: { name: endpoint-tests }
+      timeout: 15m
+      params:
+        - { name: endpointPath, value: "/http/testelster" }
+        - { name: clusterConfigMapName, value: "cluster-info-$(context.pipelineRun.uid)" }
+        - { name: eicAuthSecretName, value: "$(params.eicAuthSecretName)" }
+        - { name: publicDNS, value: "$(params.publicDNS)" }
+      workspaces:
+        - { name: source, workspace: source }
+
+    - name: test-slvredis-platform
+      runAfter: [refresh-platform-configmap]
+      when:
+        - input: $(params.platformUpgradeMode)
+          operator: in
+          values: [auto, manual]
+      taskRef: { name: endpoint-tests }
+      timeout: 15m
+      params:
+        - { name: endpointPath, value: "/slvredis" }
+        - { name: clusterConfigMapName, value: "cluster-info-$(context.pipelineRun.uid)" }
+        - { name: eicAuthSecretName, value: "$(params.eicAuthSecretName)" }
+        - { name: publicDNS, value: "$(params.publicDNS)" }
+      workspaces:
+        - { name: source, workspace: source }
+
+    - name: test-ratelimit-slvredis-platform
+      runAfter: [test-slvredis-platform]
+      when:
+        - input: $(params.platformUpgradeMode)
+          operator: in
+          values: [auto, manual]
+      taskRef: { name: rate-limit-test }
+      timeout: 15m
+      params:
+        - { name: endpointPath, value: "/slvredis" }
+        - { name: clusterConfigMapName, value: "cluster-info-$(context.pipelineRun.uid)" }
+        - { name: eicAuthSecretName, value: "$(params.eicAuthSecretName)" }
+        - { name: publicDNS, value: "$(params.publicDNS)" }
+      workspaces:
+        - { name: source, workspace: source }
+
     # Bound the parallel upgrade window to the lifetime of the fresh HCP credential.
     - name: approval-second-test-round
-      runAfter: [test-httpbinipfilter, test-http-test1, test-http-testelster, test-slvredis, test-ratelimit-slvredis]
+      runAfter: [test-httpbinipfilter, test-http-test1, test-http-testelster, test-slvredis, test-ratelimit-slvredis, test-httpbinipfilter-platform, test-http-test1-platform, test-http-testelster-platform, test-slvredis-platform, test-ratelimit-slvredis-platform]
       taskRef:
         apiVersion: openshift-pipelines.org/v1alpha1
         kind: ApprovalTask
       params:
         - name: approvers
-          value: [mjiao, rbhandar, ksatarin, "kube:admin"]
+          value: [mjiao, rbhandar, ksatarin, "kube:admin", "system:serviceaccount:$(context.pipelineRun.namespace):hcp-sap-browser-runner"]
         - { name: numberOfApprovalsRequired, value: "1" }
         - { name: timeout, value: "20h" }
         - name: description
@@ -414,7 +780,7 @@ spec:
             Approve when the iFlows are ready for a second round, including when skipping the upgrade.
 
     - name: watch-eic-upgrade-resources
-      runAfter: [test-httpbinipfilter, test-http-test1, test-http-testelster, test-slvredis, test-ratelimit-slvredis]
+      runAfter: [test-httpbinipfilter, test-http-test1, test-http-testelster, test-slvredis, test-ratelimit-slvredis, test-httpbinipfilter-platform, test-http-test1-platform, test-http-testelster-platform, test-slvredis-platform, test-ratelimit-slvredis-platform]
       taskRef: { name: ossm3-watch-eic-upgrade-resources }
       timeout: 21h
       params:
@@ -508,8 +874,10 @@ spec:
         - { name: jiraIssueKey, value: "$(params.jiraIssueKey)" }
         - name: comment
           value: |
-            Both rounds of OSSM3 single-EIC endpoint and rate-limit tests passed on ARO HCP
+            Baseline and final OSSM3 endpoint and rate-limit tests passed on ARO HCP
             $(params.aroClusterName) in $(context.pipelineRun.name).
+            Platform upgrade mode $(params.platformUpgradeMode), target $(params.platformUpgradeVersion).
+            Auto and manual runs also passed the full endpoint suite after platform verification.
 
     - name: approval-teardown
       runAfter: [update-jira-ticket]
@@ -523,12 +891,13 @@ spec:
         - { name: timeout, value: "72h" }
         - name: description
           value: |
-            Remove the EIC and deregister the Edge Node in ELM.
+            When working manually, remove EIC and deregister the Edge Node before approving.
+            In auto mode the browser cleans up its own ELM resources after approval.
             Approve deleting $(params.aroClusterName) and its original Azure resources,
             including a reused cluster. Only approve the latest run.
 
     - name: teardown-aro-hcp
-      runAfter: [approval-teardown]
+      runAfter: [approval-teardown, sap-browser-session]
       taskRef: { name: aro-hcp-teardown }
       timeout: 2h
       params:
@@ -546,3 +915,24 @@ spec:
         - { name: cleanupAll, value: "true" }
       workspaces:
         - { name: source, workspace: source }
+
+    - name: revoke-sap-browser-access
+      when:
+        - input: $(params.sapBrowserMode)
+          operator: in
+          values: [auto]
+      params:
+        - name: runId
+          value: $(context.pipelineRun.uid)
+      taskSpec:
+        params:
+          - name: runId
+            type: string
+        steps:
+          - name: revoke
+            image: registry.redhat.io/openshift4/ose-cli-rhel9:v4.22
+            script: |
+              #!/usr/bin/env bash
+              set -euo pipefail
+              role="sap-browser-$(params.runId)"
+              oc delete "rolebinding/$role" "role/$role" --ignore-not-found

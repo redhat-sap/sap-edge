@@ -172,6 +172,7 @@ spec:
     #   value: "YOUR_REGISTRY/YOUR_PROJECT/sap-browser:dev-1"
     # - name: sapElmUrl
     #   value: "https://YOUR-TENANT/comsapclmedgelm.comsapclmedgelm/index.html"
+    # Auto mode reads the iFlow list from ConfigMap sap-browser-config (key artifacts).
     - name: sapBrowserMode
       value: "disabled"
   workspaces:

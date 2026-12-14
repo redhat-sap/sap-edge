@@ -43,15 +43,21 @@ acquire_lock() {
   lock_uid=$(jq -er '.metadata.uid | select(length > 0)' "$HOME/lock.json")
 }
 
-cleanup() {
-  local rc=$? code body
+release_lock() {
+  local code body
   if [[ -n $lock_uid ]]; then
     body=$(jq -nc --arg uid "$lock_uid" '{kind:"DeleteOptions",apiVersion:"v1",preconditions:{uid:$uid}}')
     if ! code=$(lock_request DELETE "$body" "/$lock_name") || [[ $code != 200 && $code != 202 ]]; then
       echo "Check HCP lock $lock_name before retrying. Failed to release it." >&2
-      rc=1
+      return 1
     fi
+    lock_uid=""
   fi
+}
+
+cleanup() {
+  local rc=$?
+  release_lock || rc=1
   rm -rf "$HOME"
   exit "$rc"
 }
@@ -89,7 +95,7 @@ create_cluster() {
 
 # Match the live cluster to the VNet from the original Bicep deployment.
 read_cluster() {
-  cluster_info=$(az aro hcp cluster show "${cluster[@]}" -o json)
+  cluster_info=$(az aro hcp cluster show "${cluster[@]}" -o json) || return 1
   owner=$(jq -r '.tags.sapEdgeRun // empty' <<< "$cluster_info")
   [[ $owner =~ $uid_pattern && $(jq -r '.tags.sapEdgeCluster' <<< "$cluster_info") == "$ARO_CLUSTER_NAME" ]] ||
     fail "Refusing unmanaged HCP cluster $ARO_CLUSTER_NAME (missing or mismatched ownership tags)"
@@ -123,11 +129,28 @@ verify_inventory() {
   done <<< "$ids"
 }
 
+# Azure accepts the request before the rollout finishes. A missing or mixed
+# activeVersions list must never unlock the next operation.
+settled_version() {
+  jq -er '
+    .properties | select(.provisioningState == "Succeeded")
+    | select((.status.activeVersions | length) == 1)
+    | .version.id as $desired
+    | select(.status.activeVersions[0].version == $desired) | $desired'
+}
+
 deploy() {
   local location names state api console workers patch existing=false
   [[ $ARO_VERSION =~ ^[0-9]+\.[0-9]+$ ]] || fail "Use major.minor for aroVersion"
   [[ $WORKER_COUNT =~ ^[1-9][0-9]*$ && $WORKER_COUNT -ge 2 ]] || fail "At least two workers required"
   [[ $WORKER_VM_SIZE =~ ^Standard_[a-zA-Z0-9_-]+$ ]] || fail "Invalid worker VM size"
+  if [[ ${UPGRADE_MODE:-disabled} == auto || ${UPGRADE_MODE:-disabled} == manual ]]; then
+    [[ $UPGRADE_TARGET =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || fail "Invalid upgrade target"
+    jq -en --arg base "${NODE_POOL_VERSION:-$ARO_VERSION}" --arg target "$UPGRADE_TARGET" '
+      def parts: split(".") | map(tonumber);
+      ($target | parts) as $t | ($base | parts)[:($t | length)] <= $t' >/dev/null ||
+      fail "Platform upgrade target is below the requested baseline"
+  fi
   location=$(az group show --name "$ARO_RESOURCE_GROUP" --query location -o tsv)
   [[ $location == "$ARO_LOCATION" ]] || fail "Resource group location is $location, expected $ARO_LOCATION"
 
@@ -146,10 +169,16 @@ deploy() {
   state=$(jq -r '.properties.provisioningState' <<< "$workers")
   [[ $state == Succeeded ]] || fail "HCP worker pool state: $state"
   patch=$(jq -r '.properties.version.id' <<< "$workers")
-  [[ $patch =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && ${patch%.*} == "$ARO_VERSION" &&
-     ( -z $NODE_POOL_VERSION || $patch == "$NODE_POOL_VERSION" ) &&
-     $(jq -r '.properties.version.id' <<< "$cluster_info") == "$ARO_VERSION" ]] ||
-    fail "Incompatible HCP version (requested ${NODE_POOL_VERSION:-$ARO_VERSION}, running $patch)"
+  [[ $patch =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $(jq -r '.properties.version.id' <<< "$cluster_info") == "${patch%.*}" ]] ||
+    fail "Incompatible HCP version between control plane and workers"
+  if [[ ${patch%.*} != "$ARO_VERSION" || ( -n $NODE_POOL_VERSION && $patch != "$NODE_POOL_VERSION" ) ]]; then
+    # A repeat of an upgrade run can start on its already completed target.
+    [[ $existing == true && ( ${UPGRADE_MODE:-disabled} == auto || ${UPGRADE_MODE:-disabled} == manual ) &&
+       ( $UPGRADE_TARGET == "$patch" || $UPGRADE_TARGET == "${patch%.*}" ) &&
+       $(settled_version <<< "$cluster_info") == "${patch%.*}" && $(settled_version <<< "$workers") == "$patch" ]] ||
+      fail "Incompatible HCP version (requested ${NODE_POOL_VERSION:-$ARO_VERSION}, running $patch)"
+    echo "Upgrade target already active. Baseline tests will use $patch."
+  fi
   jq -e --arg subnet "$worker_subnet" --arg size "$WORKER_VM_SIZE" --arg count "$WORKER_COUNT" '
     .properties | .platform.subnetId == $subnet and .platform.vmSize == $size and (.replicas | tostring) == $count
   ' <<< "$workers" >/dev/null || fail "HCP worker subnet, VM size or replica count differs from the requested configuration"
@@ -211,10 +240,17 @@ az login --service-principal --username "$CLIENT_ID" --password="$CLIENT_SECRET"
 unset CLIENT_SECRET
 az account set --subscription "$SUBSCRIPTION_ID"
 
+if [[ ${1:-} == upgrade ]]; then
+  # Acquire and release the lock on each observation, never while waiting.
+  # shellcheck source=hack/aro/hcp-upgrade.sh
+  source hack/aro/hcp-upgrade.sh
+  upgrade_hcp
+  exit 0
+fi
 acquire_lock
 case "${1:-}" in
   deploy) deploy ;;
   access) request_access ;;
   teardown) teardown ;;
-  *) fail "Expected deploy, access or teardown" ;;
+  *) fail "Expected deploy, access, upgrade or teardown" ;;
 esac

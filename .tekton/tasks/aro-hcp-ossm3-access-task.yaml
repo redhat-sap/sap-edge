@@ -21,6 +21,10 @@ spec:
     - name: publicDNS
       type: string
       default: "false"
+    - name: verifyWorkers
+      type: string
+      default: ""
+      description: Expected worker count for post-platform readiness checks
   workspaces:
     - name: source
   volumes:
@@ -66,6 +70,8 @@ spec:
           value: $(params.discoverIngress)
         - name: PUBLIC_DNS
           value: $(params.publicDNS)
+        - name: VERIFY_WORKERS
+          value: $(params.verifyWorkers)
         - name: TARGET_CONFIG
           value: /hcp-access/config
       volumeMounts:
@@ -80,6 +86,19 @@ spec:
         # Only reads with --kubeconfig target Azure. Keep the Secret and test
         # ConfigMap in the PipelineRun namespace on the management cluster.
         unset KUBECONFIG
+        if [[ -n ${VERIFY_WORKERS:-} ]]; then
+          target=(oc --kubeconfig="$TARGET_CONFIG")
+          for attempt in {1..60}; do
+            nodes=$("${target[@]}" get nodes -l node-role.kubernetes.io/worker -o name --request-timeout=15s) || nodes=""
+            if [[ $(grep -c '^node/' <<< "$nodes") -ge $VERIFY_WORKERS ]]; then break; fi
+            sleep 10
+          done
+          [[ $(grep -c '^node/' <<< "$nodes") -ge $VERIFY_WORKERS ]] || { echo "Missing workers" >&2; exit 1; }
+          "${target[@]}" wait nodes -l node-role.kubernetes.io/worker --for=condition=Ready --timeout=15m
+          "${target[@]}" wait istio/default -n istio-system --for=condition=Ready --timeout=10m
+          "${target[@]}" wait --for=condition=Available clusterversion/version --timeout=10m
+          "${target[@]}" wait --for=condition=Progressing=false clusterversion/version --timeout=10m
+        fi
         if [[ $DISCOVER_INGRESS == true ]]; then
           domain=$(oc --kubeconfig="$TARGET_CONFIG" get ingress.config.openshift.io cluster -o jsonpath='{.spec.domain}')
           [[ -n $domain ]] || { echo "Missing HCP ingress domain" >&2; exit 1; }

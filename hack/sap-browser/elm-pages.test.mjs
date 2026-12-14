@@ -2400,7 +2400,12 @@ test('upgrade_skips_when_auto_spec_has_no_matching_or_higher_version', async () 
   } finally { await page.close(); }
 });
 
-test('deploy_ui5_combobox_and_inline_step1_properties', async () => {
+test('deploy_ui5_combobox_and_inline_step1_properties', () => deployUi5('Other', 'nfs-rwx'));
+test('deploy_rosa_internal_without_shared_storage', () => deployUi5('AWS', ''));
+test('deploy_aro_internal_with_shared_storage', () => deployUi5('Azure', 'azurefile-csi'));
+
+async function deployUi5(provider, storageClass) {
+  const internal = provider !== 'Other';
   const page = await browser.newPage();
   page.setDefaultTimeout(3000);
   const dir = await mkdtemp(join(tmpdir(), 'deploy-ui5-inline-test-'));
@@ -2453,6 +2458,8 @@ test('deploy_ui5_combobox_and_inline_step1_properties', async () => {
           <input id="db-type-inner" role="combobox" aria-label="Database Type" value="Internal">
           <span id="db-type-arrow" class="sapMInputBaseIcon"></span>
         </div>
+        <label>PostgreSQL Storage Class<input id="pg-class"></label>
+        <label>Redis Storage Class<input id="redis-class"></label>
         <div id="postgres-fields" style="display: none">
           <label>PostgreSQL Hostname<input id="pg-host"></label>
           <label>PostgreSQL Port<input id="pg-port"></label>
@@ -2653,6 +2660,14 @@ test('deploy_ui5_combobox_and_inline_step1_properties', async () => {
       </script>
     `);
 
+    if (internal) {
+      // Exercise the switch back from external settings and an already checked box.
+      await page.evaluate(() => {
+        document.querySelector('#db-type-inner').value = 'PostgreSQL';
+        document.querySelector('#ds-type-inner').value = 'Valkey';
+        document.querySelector('#shared-fs').click();
+      });
+    }
     const cell = {
       deployment: 'pr-176-eic',
       eic: {
@@ -2661,15 +2676,16 @@ test('deploy_ui5_combobox_and_inline_step1_properties', async () => {
         namespaces: { main: 'edge-icell', secrets: 'edge-icell-secrets', ela: 'edge-icell-ela', services: 'edge-icell-services', gateways: 'istio-gateways' },
         virtualHost: 'eic.apps.x',
         keyAlias: 'slv-ic',
-        sharedFsStorageClass: 'nfs-rwx',
+        sharedFsStorageClass: storageClass,
+        loadBalancerProvider: provider,
         servicesDeployment: 'pr-176-eic-services',
         gatewaysDeployment: 'pr-176-eic-gateways',
       },
-      services: {
+      services: internal ? { datastore: { type: 'internal' } } : {
         postgres: { host: 'pg.svc', port: '5432', database: 'edgedb', username: 'u', password: 'pw' },
         datastore: { type: 'valkey-cluster', address: 'valkey.svc:6379', mode: 'cluster', password: 'pw', serverName: 'rec.svc', username: '' },
       },
-      files: { postgresCA, redisCA },
+      files: internal ? {} : { postgresCA, redisCA },
     };
 
     const resolved = await elmPages.deployEic(page, { clusterName: 'hcp-x', cell });
@@ -2679,23 +2695,32 @@ test('deploy_ui5_combobox_and_inline_step1_properties', async () => {
     assert.equal(await page.locator('#main-ns').inputValue(), 'edge-icell');
     assert.equal(await page.locator('#vhost').inputValue(), 'eic.apps.x');
     assert.equal(await page.locator('#key-alias').inputValue(), 'slv-ic');
-    assert.equal(await page.locator('#shared-fs').getAttribute('aria-checked'), 'true');
+    assert.equal(await page.locator('#shared-fs').getAttribute('aria-checked'), String(Boolean(storageClass)));
     assert.equal(await page.locator('#http-enable').getAttribute('aria-checked'), 'false');
-    assert.equal(await page.locator('#storage-class').inputValue(), 'nfs-rwx');
+    assert.equal(await page.locator('#storage-class').inputValue(), storageClass);
     assert.equal(await page.locator('#services-deployment').inputValue(), 'pr-176-eic-services');
-    assert.equal(await page.locator('#pg-host').inputValue(), 'pg.svc');
-    assert.equal(await page.locator('#valkey-addr').inputValue(), 'valkey.svc:6379');
-    assert.equal(await page.locator('#valkey-mode-inner').inputValue(), 'cluster');
-    assert.equal(await page.locator('#pg-ca').evaluate((el) => el.files?.[0]?.name), 'postgres-ca.crt');
-    assert.equal(await page.locator('#valkey-ca').evaluate((el) => el.files?.[0]?.name), 'redis-ca.pem');
+    if (internal) {
+      for (const id of ['db-type-inner', 'ds-type-inner']) {
+        assert.equal(await page.locator(`#${id}`).inputValue(), 'Internal');
+      }
+      for (const id of ['pg-class', 'redis-class', 'pg-host', 'valkey-addr', 'pg-ca', 'valkey-ca']) {
+        assert.equal(await page.locator(`#${id}`).inputValue(), '');
+      }
+    } else {
+      assert.equal(await page.locator('#pg-host').inputValue(), 'pg.svc');
+      assert.equal(await page.locator('#valkey-addr').inputValue(), 'valkey.svc:6379');
+      assert.equal(await page.locator('#valkey-mode-inner').inputValue(), 'cluster');
+      assert.equal(await page.locator('#pg-ca').evaluate((el) => el.files?.[0]?.name), 'postgres-ca.crt');
+      assert.equal(await page.locator('#valkey-ca').evaluate((el) => el.files?.[0]?.name), 'redis-ca.pem');
+    }
     assert.equal(await page.locator('#client-ip-cb').getAttribute('aria-checked'), 'true');
-    assert.equal(await page.locator('#lb-provider-inner').inputValue(), 'Other');
+    assert.equal(await page.locator('#lb-provider-inner').inputValue(), provider);
     assert.equal(await page.locator('#deployed').innerText(), 'true');
   } finally {
     await page.close();
     await rm(dir, { recursive: true, force: true });
   }
-});
+}
 
 function buildUi5AllDeploymentsHtml() {
   return `

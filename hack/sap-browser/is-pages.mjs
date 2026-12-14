@@ -4,13 +4,6 @@
 import { openDropdown, resolveComboTrigger, selectDropdownOption } from './elm-pages.mjs';
 import { setBoxState } from './registration.mjs';
 
-export const ARTIFACTS = [
-  { pkg: 'APIMUsecases', artifact: 'ipfilterAPI' },
-  { pkg: 'APIMUsecases', artifact: 'testAPI' },
-  { pkg: 'ArpithTest', artifact: 'Arp_https' },
-  { pkg: 'SLVTESTFLOWELSTER', artifact: 'SLV_FLOW_ELSTER' },
-];
-
 export function runtimeName(deployment) {
   return `Edge Integration Cell - ${deployment}`;
 }
@@ -630,7 +623,7 @@ export const isPages = {
   async deployArtifact(page, { pkg, artifact, deployment }) {
     await withNewsDialogHandler(page, async () => {
       // Navigate to the package page
-      const packagePath = `/shell/design/contentpackage/${pkg}?section=ARTIFACTS`;
+      const packagePath = `/shell/design/contentpackage/${encodeURIComponent(pkg)}?section=ARTIFACTS`;
       const packageUrl = new URL(packagePath, page.url());
       await page.goto(packageUrl.toString());
       await dismissShellDialogs(page);
@@ -720,7 +713,7 @@ export const isPages = {
     });
   },
 
-  async artifactStates(page, { deployment }) {
+  async artifactStates(page, { deployment, artifacts }) {
     return await withNewsDialogHandler(page, async () => {
       // Navigate to the monitoring overview page
       const runtimeLocId = runtimeLocationId(deployment);
@@ -780,8 +773,8 @@ export const isPages = {
         const match = row.trim().match(/^(\S+)\s+(\w+)(?:\s|$)/);
         if (match) {
           const [, artifactName, state] = match;
-          // Only include artifacts from our ARTIFACTS list
-          if (ARTIFACTS.some(a => a.artifact === artifactName)) {
+          // Ignore unrelated artifacts in the tenant.
+          if (artifacts.some(a => a.artifact === artifactName)) {
             states[artifactName] = state;
           }
         }

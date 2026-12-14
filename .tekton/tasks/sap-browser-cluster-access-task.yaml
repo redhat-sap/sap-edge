@@ -1,0 +1,109 @@
+# SPDX-FileCopyrightText: 2026 SAP edge team
+# SPDX-License-Identifier: Apache-2.0
+
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: sap-browser-cluster-access
+spec:
+  description: >-
+    Read ARO/ROSA ingress and existing Edge Node ID using the workspace kubeconfig.
+    Only the generated restricted kubeconfig is made available to the browser.
+  params:
+    - name: azureHosted
+      type: string
+      default: "false"
+      description: ARO HCP supplies metadata from deploy and names the restricted Secret by run UID
+    - name: mode
+      type: string
+    - name: runnerImage
+      type: string
+    - name: clusterName
+      type: string
+    - name: pipelineRun
+      type: string
+    - name: pipelineRunUID
+      type: string
+  workspaces:
+    - name: source
+  results:
+    - name: ingressDomain
+      description: OpenShift ingress domain
+    - name: clusterEdgeNodeId
+      description: Existing Edge Node ID, empty if absent, unknown on read failure
+  steps:
+    - name: grant-access
+      image: registry.redhat.io/openshift4/ose-cli-rhel9:v4.22
+      workingDir: $(workspaces.source.path)
+      env:
+        - name: AZURE_HOSTED
+          value: $(params.azureHosted)
+        - name: MODE
+          value: $(params.mode)
+        - name: IMAGE
+          value: $(params.runnerImage)
+        - name: CLUSTER
+          value: $(params.clusterName)
+        - name: RUN_NAME
+          value: $(params.pipelineRun)
+        - name: RUN_UID
+          value: $(params.pipelineRunUID)
+        - name: NAMESPACE
+          value: $(context.taskRun.namespace)
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+
+        # Always produce both results, including the manual and skipped paths.
+        : > "$(results.ingressDomain.path)"
+        : > "$(results.clusterEdgeNodeId.path)"
+        if [[ "$MODE" == disabled || -z "$IMAGE" ]]; then exit 0; fi
+
+        unset KUBECONFIG
+        if [[ "${AZURE_HOSTED:-false}" == true ]]; then
+          # Never open a workspace admin kubeconfig for ARO HCP.
+          suffix=$RUN_UID
+        else
+          suffix=$CLUSTER
+          domain=$(oc --kubeconfig="$PWD/kubeconfig" get ingress.config.openshift.io cluster -o jsonpath='{.spec.domain}')
+          [[ -n "$domain" ]] || { echo "Missing OpenShift ingress domain" >&2; exit 1; }
+          node=$(oc --kubeconfig="$PWD/kubeconfig" get namespace edgelm --ignore-not-found \
+            -o jsonpath='{.metadata.labels.edgelm\.sap\.com/edge-node-id}') || node=unknown
+          printf '%s' "$domain" > "$(results.ingressDomain.path)"
+          printf '%s' "$node" > "$(results.clusterEdgeNodeId.path)"
+        fi
+        if [[ "$MODE" != auto ]]; then exit 0; fi
+
+        # Scope the grant to one PipelineRun and one generated Secret. Owner
+        # references cover cancellation before the pipeline's finally task.
+        [[ "$CLUSTER" =~ ^[a-z][a-z0-9-]*$ && "$RUN_NAME" =~ ^[a-z0-9][a-z0-9.-]*$ ]]
+        [[ "$RUN_UID" =~ ^[a-f0-9-]+$ && "$NAMESPACE" =~ ^[a-z0-9-]+$ ]]
+        role="sap-browser-$RUN_UID"
+        oc create -n "$NAMESPACE" -f - <<EOF
+        apiVersion: rbac.authorization.k8s.io/v1
+        kind: Role
+        metadata:
+          name: $role
+          ownerReferences:
+            - {apiVersion: tekton.dev/v1, kind: PipelineRun, name: "$RUN_NAME", uid: "$RUN_UID"}
+        rules:
+          - apiGroups: [""]
+            resources: [secrets]
+            resourceNames: ["edgelm-kubeconfig-generated-$suffix"]
+            verbs: [get]
+        ---
+        apiVersion: rbac.authorization.k8s.io/v1
+        kind: RoleBinding
+        metadata:
+          name: $role
+          ownerReferences:
+            - {apiVersion: tekton.dev/v1, kind: PipelineRun, name: "$RUN_NAME", uid: "$RUN_UID"}
+        subjects:
+          - kind: ServiceAccount
+            name: hcp-sap-browser-runner
+            namespace: "$NAMESPACE"
+        roleRef:
+          apiGroup: rbac.authorization.k8s.io
+          kind: Role
+          name: $role
+        EOF

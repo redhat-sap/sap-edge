@@ -50,6 +50,7 @@ spec:
             name: $(params.azureSecretName)
         - secretRef:
             name: $(params.postgresAdminPasswordSecretName)
+            optional: true
       script: |
         #!/usr/bin/env bash
         set -euo pipefail

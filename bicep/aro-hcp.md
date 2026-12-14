@@ -63,6 +63,8 @@ cluster name to repeat testing. A missing cluster is created using Bicep. An exi
 cluster must have a successful original deployment, matching resource tags, worker
 subnet, minor version, worker size and replica count. Both the cluster and the
 `workers` pool must be in `Succeeded` state. An explicit patch must match too.
+An OSSM3 run with platform upgrades enabled can also reuse its completed target
+when both active versions match. The baseline then runs on that upgraded cluster.
 On mismatch the run stops without applying Bicep or changing ownership.
 
 On reuse the script records the original deployment UID in `sapEdgeDeployment`
@@ -78,7 +80,7 @@ credentials or stop tasks already running. Stop superseded validation runs, and
 never approve an older teardown during handoff, especially one using the old script.
 If the new run fails after handoff, rerun it with the same cluster name.
 
-The script serializes deployment, credential requests and teardown through a temporary
+The script serializes deployment, upgrade checks, credential requests and teardown through a temporary
 `sap-edge-hcp-<cluster name>` ConfigMap in the pipeline namespace. A conflicting
 operation fails and can be retried after the current operation finishes. No lock is
 held during manual approvals. After a forced cancellation, inspect the ConfigMap's
@@ -131,7 +133,14 @@ rights. The runner needs to manage Secrets and ConfigMaps and read PipelineRuns 
 approval status. Install the additional tasks and pipeline from a reviewed revision.
 
 ```bash
-oc apply -f .tekton/tasks/aro-hcp-ossm3-access-task.yaml \
+oc apply -f hack/sap-browser/hcp-runner-rbac.yaml \
+  -f .tekton/tasks/aro-hcp-deploy-task.yaml \
+  -f .tekton/tasks/aro-hcp-upgrade-cluster-task.yaml \
+  -f .tekton/tasks/sap-browser-image-task.yaml \
+  -f .tekton/tasks/sap-browser-cluster-access-task.yaml \
+  -f .tekton/tasks/hcp-sap-browser-task.yaml \
+  -f .tekton/tasks/hcp-wait-sap-browser-deploy-task.yaml \
+  -f .tekton/tasks/aro-hcp-ossm3-access-task.yaml \
   -f .tekton/tasks/aro-hcp-ossm3-cleanup-task.yaml \
   -f .tekton/tasks/ossm3-prepare-restricted-resources-prefix-task.yaml \
   -f .tekton/tasks/ossm3-wait-for-restricted-resources-task.yaml \
@@ -145,12 +154,61 @@ oc apply -f .tekton/tasks/aro-hcp-ossm3-access-task.yaml \
   -f .tekton/pipelines/aro-hcp-ossm3-single-eic-validation-pipeline.yaml
 ```
 
+### SAP browser and platform upgrades
+
+The example enables `sapBrowserMode: "auto"`. Set the iFlow list and runner
+repository in the [browser ConfigMap](../hack/sap-browser/PIPELINE.md#browser-configuration).
+Configure Secret `sap-elm-url`
+(key `url`) or pass `sapElmUrl`. Keep the browser service account override in
+`taskRunSpecs`. Use the [CI image build](../hack/sap-browser/PIPELINE.md#one-time-setup)
+or supply a prebuilt `sapBrowserImage`. Sign in to OpenShift and SAP through the
+Route in the `sap-browser-session` log. The browser handles registration, bundles,
+EIC and test iFlows. It selects internal PostgreSQL and Redis, leaves image
+replication off and uses `azurefile-csi` for shared storage. Set
+`sapSharedFsStorageClass` to `""` to disable shared storage. The browser reads the
+restricted kubeconfig by PipelineRun UID. Admin access stays with the OSSM3 tasks.
+
+1. Run five baseline endpoint checks.
+2. To repeat the five checks after a platform upgrade, change these example
+   parameters. Confirm that Azure supports the path in your region first.
+
+   ```yaml
+   - name: platformUpgradeMode
+     value: "auto"
+   - name: platformUpgradeVersion
+     value: "5.0"
+   - name: platformUpgradeTimeout
+     value: "12h"
+   ```
+
+   `disabled` skips this round. In `manual` mode start the upgrade yourself when
+   `upgrade-platform` starts. In `auto` mode the task uses the regional stable
+   catalog and requests [Azure upgrades](https://learn.microsoft.com/azure/openshift/howto-upgrade-cluster)
+   one step at a time, control plane first, then the Bicep-managed `workers` pool.
+   `X.Y` matches a stream, and `X.Y.Z` pins only the worker patch. Azure manages
+   control plane patches. A region listing `5.0` does not guarantee a direct
+   upgrade from `4.22`. If blocked, check Azure and complete the step manually
+   within the timeout. The task waits for both resources to report a single
+   active target version, refreshes admin access and checks workers, mesh and
+   ingress before testing. A timeout fails the run and leaves the cluster in place.
+3. The 20-hour EIC upgrade window opens after those tests. Set `sapEicInstallVersion`
+   to `"auto"` for a previous-release install followed by the newest EIC release,
+   or leave both EIC versions empty for another round without an EIC upgrade.
+   `sapBrowserAutoApprove` covers deployment and this upgrade window. Teardown
+   always needs human approval. The pipeline waits for browser cleanup before
+   deleting Azure resources.
+
+### Manual ELM steps
+
+Use these steps with `sapBrowserMode: "disabled"` or resume at the step indicated
+by the browser handover log.
+
 1. At `wait-elm-zip`, add a restricted-access Edge Node in ELM. Follow the log's
    upload plan for `restricted-resources/aro-hcp-eic-pr<N>/elm/`. Wait for the prompt
    before uploading because prefix preparation archives earlier bundles.
 2. At `wait-eic-zip`, register with the restricted kubeconfig from the pipeline
    namespace Secret `edgelm-kubeconfig-generated-<PipelineRun UID>`, key `kubeconfig`.
-   Supply your registry and configure storage and data services in ELM. Deploy one EIC
+   Select internal data services and leave image replication off. Deploy one EIC
    and upload its original bundle to `edge-icell/` under the same prefix.
 3. Wait for `approval-elm-eic-iflow-deployed` before confirming resource application in
    ELM so the mesh labels are in place. Configure `eic.<cluster ingress domain>` and

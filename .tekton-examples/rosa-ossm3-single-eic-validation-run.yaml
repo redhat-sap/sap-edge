@@ -11,12 +11,16 @@ metadata:
   annotations:
     pipelinesascode.tekton.dev/on-event: "[pull_request]"   # only PRs
     pipelinesascode.tekton.dev/on-target-branch: "[main]"
-    pipelinesascode.tekton.dev/task: "[./.tekton/tasks/git-clone.yaml, ./.tekton/tasks/ossm3-preflight-check-task.yaml, ./.tekton/tasks/ossm3-verify-operators-task.yaml, ./.tekton/tasks/ossm3-download-and-apply-rbac-task.yaml, ./.tekton/tasks/ossm3-prepare-namespaces-task.yaml, ./.tekton/tasks/ossm3-configure-mesh-task.yaml, ./.tekton/tasks/ossm3-generate-sa-based-kubeconfig-task.yaml, ./.tekton/tasks/ossm3-watch-eic-upgrade-resources-task.yaml]"
+    pipelinesascode.tekton.dev/task: "[./.tekton/tasks/git-clone.yaml, ./.tekton/tasks/ossm3-preflight-check-task.yaml, ./.tekton/tasks/ossm3-verify-operators-task.yaml, ./.tekton/tasks/ossm3-download-and-apply-rbac-task.yaml, ./.tekton/tasks/ossm3-prepare-namespaces-task.yaml, ./.tekton/tasks/ossm3-configure-mesh-task.yaml, ./.tekton/tasks/ossm3-generate-sa-based-kubeconfig-task.yaml, ./.tekton/tasks/ossm3-watch-eic-upgrade-resources-task.yaml, ./.tekton/tasks/sap-browser-image-task.yaml, ./.tekton/tasks/sap-browser-cluster-access-task.yaml, ./.tekton/tasks/hcp-sap-browser-task.yaml, ./.tekton/tasks/hcp-wait-sap-browser-deploy-task.yaml, ./.tekton/tasks/rosa-upgrade-cluster-task.yaml]"
     pipelinesascode.tekton.dev/max-keep-runs: "1"
     pipelinesascode.tekton.dev/cancel-in-progress: "true"
 spec:
   pipelineRef:
     name: rosa-ossm3-single-eic-validation-pipeline
+  # Apply hack/sap-browser/hcp-runner-rbac.yaml in the pipeline namespace first.
+  taskRunSpecs:
+    - pipelineTaskName: sap-browser-session
+      serviceAccountName: hcp-sap-browser-runner
   timeouts:
     pipeline: "336h"      # Total pipeline timeout (14 days)
     tasks: "335h"         # Individual task timeout (tasks + finally must be <= pipeline)
@@ -33,7 +37,7 @@ spec:
     - name: awsRegion
       value: "eu-north-1"
     - name: rosaVersion
-      value: "4.22.3"
+      value: "4.22.25"
     # Hub cluster that stores the ELM access Secret
     # eic-credentials-rosa-<cluster> (in the namespace of the kubeconfig's
     # context), where ELM reads it from
@@ -45,10 +49,19 @@ spec:
       value: "mj-rh-token"
     - name: eicAuthSecretName
       value: "eic-auth-secret"
-    - name: postgresAdminPasswordSecretName
-      value: "rosa-postgres-admin-password"
-    - name: quayAdminPasswordSecretName
-      value: "quay-admin-secret"
+    # Log in via the Route in sap-browser-session. Set Secret sap-elm-url (key url).
+    # Use internal PostgreSQL and Redis. Leave image replication off.
+    # ROSA leaves Enable Shared File System unchecked.
+    # Auto mode reads the iFlow list from ConfigMap sap-browser-config (key artifacts).
+    # Set its repository key for image builds or provide sapBrowserImage.
+    - name: sapBrowserMode
+      value: "auto"
+    - name: sapBrowserAutoApprove
+      value: "true"  # Deployment and Round 2 only. Teardown remains manual.
+    # - name: sapBrowserImage
+    #   value: "<prebuilt-runner-image>"
+    # - name: sapEicInstallVersion
+    #   value: "auto"  # Install the previous release and upgrade in Round 2.
     - name: deployPostgres
       value: "false"
     - name: deployRedis
@@ -57,6 +70,14 @@ spec:
       value: "false"
     - name: publicDNS
       value: "false"
+    # Optional extra endpoint round before any EIC upgrade.
+    # auto requests recommended updates. manual waits for an external upgrade.
+    - name: platformUpgradeMode
+      value: "disabled"
+    - name: platformUpgradeVersion
+      value: ""  # Set a supported X.Y or X.Y.Z when enabling upgrades.
+    - name: platformUpgradeTimeout
+      value: "12h"
     - name: skipEicValidation
       value: "false"
     - name: skipAutomatedTests
