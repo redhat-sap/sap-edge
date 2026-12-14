@@ -31,12 +31,19 @@ spec:
     - name: workerCount
       type: string
       default: "3"
+    - { name: platformUpgradeMode, type: string, default: disabled }
+    - { name: platformUpgradeVersion, type: string, default: "" }
+    - name: sapBrowserMode
+      type: string
+      default: disabled
   workspaces:
     - name: source
   results:
     - name: api-url
     - name: console-url
     - name: node-pool-version
+    - name: ingressDomain
+    - name: clusterEdgeNodeId
   volumes:
     - name: access
       emptyDir:
@@ -69,6 +76,10 @@ spec:
           value: $(params.aroLocation)
         - name: ARO_VERSION
           value: $(params.aroVersion)
+        - name: UPGRADE_MODE
+          value: $(params.platformUpgradeMode)
+        - name: UPGRADE_TARGET
+          value: $(params.platformUpgradeVersion)
         - name: NODE_POOL_VERSION
           value: $(params.nodePoolVersion)
         - name: WORKER_VM_SIZE
@@ -90,6 +101,12 @@ spec:
     - name: check-workers
       image: registry.redhat.io/openshift4/ose-cli-rhel9:v4.22
       env:
+        - name: BROWSER_MODE
+          value: $(params.sapBrowserMode)
+        - name: DOMAIN_RESULT
+          value: $(results.ingressDomain.path)
+        - name: NODE_RESULT
+          value: $(results.clusterEdgeNodeId.path)
         - name: KUBECONFIG
           value: /hcp-access/config
         - name: WORKER_COUNT
@@ -107,6 +124,16 @@ spec:
              [[ $(grep -c '^node/' <<< "$nodes") -ge $WORKER_COUNT ]]; then
             oc wait node -l node-role.kubernetes.io/worker --for=condition=Ready --timeout=15m
             oc get nodes
+            domain=""
+            node=""
+            if [[ "$BROWSER_MODE" != disabled ]]; then
+              domain=$(oc get ingress.config.openshift.io cluster -o jsonpath='{.spec.domain}')
+              [[ -n "$domain" ]] || { echo "Missing HCP ingress domain" >&2; exit 1; }
+              node=$(oc get namespace edgelm --ignore-not-found \
+                -o jsonpath='{.metadata.labels.edgelm\.sap\.com/edge-node-id}') || node=unknown
+            fi
+            printf '%s' "$domain" > "$DOMAIN_RESULT"
+            printf '%s' "$node" > "$NODE_RESULT"
             exit 0
           fi
           sleep 10

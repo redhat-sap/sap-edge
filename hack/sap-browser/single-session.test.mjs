@@ -561,6 +561,7 @@ test('unbounded_initial_login_stops_when_pipelinerun_stops', async () => folderT
 }));
 
 test('unbounded_login_redirects_from_uaa_home_back_to_elm', async () => folderTest(async (directory) => {
+  const uaaHome = 'https://example.authentication.region.hana.ondemand.com/home';
   const cluster = createFakeCluster({ 'approval-teardown': 'True' });
   const gotoUrls = [];
   const h = harness({
@@ -572,12 +573,12 @@ test('unbounded_login_redirects_from_uaa_home_back_to_elm', async () => folderTe
         },
         url() {
           return gotoUrls.length <= 1
-            ? 'https://solval.authentication.eu21.hana.ondemand.com/home'
+            ? uaaHome
             : ELM;
         },
         async waitForURL(predicate) {
           const current = gotoUrls.length <= 1
-            ? 'https://solval.authentication.eu21.hana.ondemand.com/home'
+            ? uaaHome
             : ELM;
           if (!predicate(new URL(current))) throw new Error('unexpected origin');
         },

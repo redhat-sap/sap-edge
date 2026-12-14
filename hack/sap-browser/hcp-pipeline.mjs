@@ -15,6 +15,12 @@ const HCP_FLOW_TIMEOUT_MINUTES = 360;
 const HCP_PHASES = ['deploy', 'upgrade', 'teardown', 'run'];
 const SINGLE_PIPELINE = 'hcp-ossm3-single-eic-validation-pipeline';
 const DEDICATED_PIPELINE = 'hcp-ossm3-multi-eic-validation-pipeline';
+const clusters = {
+  hcp: { param: 'hostedClusterName', pipeline: SINGLE_PIPELINE },
+  'aro-hcp': { param: 'aroClusterName', pipeline: 'aro-hcp-ossm3-single-eic-validation-pipeline', provider: 'Azure' },
+  aro: { param: 'aroClusterName', pipeline: 'aro-ossm3-single-eic-validation-pipeline', provider: 'Azure' },
+  rosa: { param: 'clusterName', pipeline: 'rosa-ossm3-single-eic-validation-pipeline', provider: 'AWS' },
+};
 const DATASTORE_TYPES = ['redis', 'valkey-standalone', 'valkey-cluster'];
 const kubernetesName = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/;
 const versionPattern = /^(?:[0-9A-Za-z][0-9A-Za-z.+-]*)?$/;
@@ -42,15 +48,25 @@ export function hcpPipelineOptions(env) {
   }
   // '' is the single-EIC pipeline; 1-9 cells the multi-EIC one.
   if (!/^[1-9]?$/.test(env.CELL_COUNT ?? 'unset')) throw new SetupError('CELL_COUNT must be empty (single EIC) or 1-9.');
-  if (!DATASTORE_TYPES.includes(env.DATASTORE_TYPE)) throw new SetupError(`DATASTORE_TYPE must be ${DATASTORE_TYPES.join(', ')}.`);
+  const platform = env.SAP_BROWSER_PLATFORM || 'hcp';
+  if (!Object.hasOwn(clusters, platform)) throw new SetupError('Invalid SAP_BROWSER_PLATFORM.');
+  const internal = platform !== 'hcp';
+  if (internal) {
+    if (env.CELL_COUNT || env.DATASTORE_TYPE !== 'internal' || env.REGISTRY_SECRET) {
+      throw new SetupError('ARO and ROSA require a single EIC with internal services and no registry replication.');
+    }
+    if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/.test(env.INGRESS_DOMAIN ?? '')) {
+      throw new SetupError('Missing or invalid INGRESS_DOMAIN.');
+    }
+  } else if (!DATASTORE_TYPES.includes(env.DATASTORE_TYPE)) throw new SetupError(`DATASTORE_TYPE must be ${DATASTORE_TYPES.join(', ')}.`);
   if (!/^pr-[0-9]+$/.test(env.DEPLOYMENT_NAME_PREFIX ?? '')) throw new SetupError('DEPLOYMENT_NAME_PREFIX must be pr-<number>.');
   const solution = env.SAP_EIC_SOLUTION ?? '';
   if (solution.length > 100 || /[\p{Cc}]/u.test(solution)) throw new SetupError('Invalid SAP_EIC_SOLUTION.');
   for (const key of ['SAP_EIC_INSTALL_VERSION', 'SAP_EIC_UPGRADE_VERSION']) {
     if (!versionPattern.test(env[key] ?? '') || (env[key] ?? '').length > 40) throw new SetupError(`Invalid ${key}.`);
   }
-  const sharedFsStorageClass = env.SHARED_FS_STORAGE_CLASS || 'nfs-rwx';
-  if (!kubernetesName.test(sharedFsStorageClass)) throw new SetupError('Invalid SHARED_FS_STORAGE_CLASS.');
+  const sharedFsStorageClass = platform === 'rosa' ? '' : env.SHARED_FS_STORAGE_CLASS || (internal ? '' : 'nfs-rwx');
+  if (sharedFsStorageClass && !kubernetesName.test(sharedFsStorageClass)) throw new SetupError('Invalid SHARED_FS_STORAGE_CLASS.');
   const { sessionMinutes, loginMinutes } = sessionLimits(env, {
     limitMinutes: HCP_MAX_SESSION_MINUTES,
     defaultMinutes: null,
@@ -62,6 +78,7 @@ export function hcpPipelineOptions(env) {
     throw new SetupError('SAP_BROWSER_KEEP_ALIVE_MINUTES must be 1-1440 minutes.');
   }
   const options = {
+    platform, ingressDomain: internal ? env.INGRESS_DOMAIN : '',
     ...pod, phase, clusterName: env.HOSTED_CLUSTER_NAME, s3Prefix: env.S3_PREFIX,
     cellCount: env.CELL_COUNT ? Number(env.CELL_COUNT) : 0,
     datastoreType: env.DATASTORE_TYPE,
@@ -78,7 +95,7 @@ export function hcpPipelineOptions(env) {
   // Every automated phase reads the cells and the bucket (teardown: the ownership record).
   if (pod.mode === 'auto') {
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(options.keyAlias)) throw new SetupError('Missing or invalid SAP_EIC_KEY_ALIAS.');
-    if ((phase === 'deploy' || phase === 'run') && !kubernetesName.test(options.registrySecret)) {
+    if (!internal && (phase === 'deploy' || phase === 'run') && !kubernetesName.test(options.registrySecret)) {
       throw new SetupError('Missing or invalid REGISTRY_SECRET.');
     }
     options.bucket = bucketOptions(env, { purpose: 'the auto mode' });
@@ -100,7 +117,13 @@ function cellNames(options) {
 }
 
 function waitedTasks(options) {
-  return ['generate-sa-based-kubeconfig', ...cellNames(options).map((cell) => cell.task), 'configure-mesh-eic'];
+  if (options.platform === 'aro-hcp') {
+    return ['deploy-aro-hcp', 'request-elm-access', 'generate-sa-based-kubeconfig', 'request-eic-access', 'configure-mesh-eic'];
+  }
+  const access = options.platform === 'hcp'
+    ? cellNames(options).map((cell) => cell.task)
+    : [`deploy-${options.platform}`, 'validate-and-get-access'];
+  return ['generate-sa-based-kubeconfig', ...access, 'configure-mesh-eic'];
 }
 
 // This run, its cluster and the pipeline the cell count belongs to. Pipelines as Code
@@ -109,9 +132,10 @@ function waitedTasks(options) {
 async function checkRun(read, options) {
   const run = await read('pipelinerun', options.pipelineRun);
   if (run.metadata?.uid !== options.pipelineRunUID) throw new SetupError('PipelineRun UID does not match this browser task.');
-  const hostedClusterName = run.spec?.params?.find((entry) => entry.name === 'hostedClusterName')?.value;
+  const cluster = clusters[options.platform];
+  const hostedClusterName = run.spec?.params?.find((entry) => entry.name === cluster.param)?.value;
   if (hostedClusterName !== options.clusterName) throw new SetupError('Cluster name does not match this browser task.');
-  const expected = options.cellCount ? DEDICATED_PIPELINE : SINGLE_PIPELINE;
+  const expected = options.cellCount ? DEDICATED_PIPELINE : cluster.pipeline;
   const cellCount = options.cellCount ? `cellCount ${options.cellCount}` : 'An empty cellCount';
   const pipeline = run.spec?.pipelineRef?.name;
   if (pipeline !== undefined) {
@@ -153,13 +177,18 @@ async function writePrivate(file, content) {
 
 async function loadHcpInputs(read, options, { dir }) {
   await checkRun(read, options);
-  const name = options.registrySecret;
-  const data = await readKeys(read, name, REGISTRY_KEYS);
-  return {
+  const inputs = {
     clusterName: options.clusterName,
     pipelineRun: options.pipelineRun,
     highAvailability: options.highAvailability,
     proxy: options.proxy,
+    registry: null,
+  };
+  if (options.platform !== 'hcp') return inputs;
+  const name = options.registrySecret;
+  const data = await readKeys(read, name, REGISTRY_KEYS);
+  return {
+    ...inputs,
     registry: {
       url: required(data, 'registry', name),
       username: required(data, 'username', name),
@@ -174,9 +203,10 @@ async function loadHcpCells(read, options, { waitForTask, dir }) {
   const { datastoreType, deploymentPrefix } = options;
   const cells = [];
   for (const { suffix, task, secret, host } of cellNames(options)) {
-    await waitForTask(task);
-    const data = await readKeys(read, secret, CREDENTIAL_KEYS);
-    const domain = data['ingress-domain'];
+    const internal = datastoreType === 'internal';
+    if (!internal) await waitForTask(task);
+    const data = internal ? null : await readKeys(read, secret, CREDENTIAL_KEYS);
+    const domain = internal ? options.ingressDomain : data['ingress-domain'];
     if (!domain?.trim()) throw new SetupError(`Secret ${secret} has no ingress-domain; rerun get-all-accesses so it stores the ingress domain.`);
     if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/.test(domain)) {
       throw new SetupError(`Secret ${secret} has an invalid ingress-domain.`);
@@ -199,12 +229,13 @@ async function loadHcpCells(read, options, { waitForTask, dir }) {
         },
         virtualHost: `${host}.${domain}`,
         keyAlias: options.keyAlias,
+        ...(internal && { loadBalancerProvider: clusters[options.platform].provider }),
         sharedFsStorageClass: options.sharedFsStorageClass,
         servicesDeployment: `${deployment}-services`,
         gatewaysDeployment: `${deployment}-gateways`,
       },
-      services: serviceInputs(data, datastoreType),
-      files: {
+      services: internal ? { datastore: { type: 'internal' } } : serviceInputs(data, datastoreType),
+      files: internal ? {} : {
         postgresCA: await writePrivate(join(dir, `${component}-postgres-ca.crt`), required(data, 'postgres-tls-root-cert', secret)),
         redisCA: await writePrivate(join(dir, `${component}-datastore-ca.pem`), required(data, datastoreCA, secret)),
       },
@@ -237,16 +268,24 @@ export const hcpProfile = {
   pipelines: [SINGLE_PIPELINE, DEDICATED_PIPELINE],
   loadInputs: loadHcpInputs,
   loadCells: loadHcpCells,
-  loadKubeconfig: (read, options) => loadRestrictedKubeconfig(read, options.clusterName),
+  loadKubeconfig: (read, options) => loadRestrictedKubeconfig(read,
+    options.platform === 'aro-hcp' ? options.pipelineRunUID : options.clusterName),
   leftoverPolicy: 'hand-over',
   meshTask: 'configure-mesh-eic',
   handOverFolders: (options) => ['elm/', ...cellNames(options).map(({ suffix }) => `edge-icell${suffix}/`)],
 };
 
+export function profileForPlatform(platform) {
+  if (!['aro', 'aro-hcp', 'rosa'].includes(platform)) return hcpProfile;
+  const approvalGates = { ...hcpProfile.approvalGates };
+  delete approvalGates.route;
+  return { ...hcpProfile, name: platform, pipelines: [clusters[platform].pipeline], approvalGates };
+}
+
 // Never rejects: the HCP browser task always exits 0 and reports its outcome in the
 // result file, so the pipeline continues on the manual path after any failure.
 export async function main(env = process.env, deps = {}) {
-  return runBrowserTask(env, deps, hcpProfile);
+  return runBrowserTask(env, deps, profileForPlatform(env.SAP_BROWSER_PLATFORM));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

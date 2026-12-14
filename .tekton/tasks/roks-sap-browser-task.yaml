@@ -177,6 +177,12 @@ spec:
           value: $(workspaces.source.bound)
         - name: SAP_BROWSER_SOURCE
           value: $(workspaces.source.path)
+        - name: SAP_BROWSER_ARTIFACTS
+          valueFrom:
+            configMapKeyRef:
+              name: sap-browser-config
+              key: artifacts
+              optional: true
         - name: SAP_BROWSER_MODE
           value: $(params.mode)
         - name: SAP_BROWSER_PHASE

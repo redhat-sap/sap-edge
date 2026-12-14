@@ -9,6 +9,7 @@ source lib.sh
 
 work=$(tmp_dir)
 export PATH="$work:$PATH" LOG="$work/calls"
+export BROWSER_MODE=disabled DOMAIN_RESULT="$work/domain" NODE_RESULT="$work/node"
 export CLIENT_ID=test CLIENT_SECRET=private-value TENANT_ID=tenant SUBSCRIPTION_ID=sub
 export ARO_RESOURCE_GROUP=test-group ARO_CLUSTER_NAME=test-hcp ARO_LOCATION=westeurope
 export RUN_ID=12345678-9abc-4def-8123-456789abcdef
@@ -64,6 +65,12 @@ prefix=hcp-123456789abc4def
 subnet="$root/Microsoft.Network/virtualNetworks/$prefix-vnet/subnets/workers"
 owner=${OWNER-$ORIGINAL_UID}
 if [[ -f $STATE_DIR/owner ]]; then owner=$(cat "$STATE_DIR/owner"); fi
+stream=4.22
+patch=${PATCH_VERSION:-4.22.10}
+mixed=""
+if [[ -f $STATE_DIR/stream ]]; then stream=$(cat "$STATE_DIR/stream"); fi
+if [[ -f $STATE_DIR/patch ]]; then patch=$(cat "$STATE_DIR/patch"); fi
+if [[ -f $STATE_DIR/rolling ]]; then mixed=$(cat "$STATE_DIR/rolling"); fi
 inventory() {
   echo "$root/Microsoft.Network/virtualNetworks/$prefix-vnet"
   echo "$root/Microsoft.Network/networkSecurityGroups/$prefix-nsg"
@@ -74,18 +81,30 @@ case "$*" in
   'account set --subscription sub'|'bicep install '*|'deployment group create '*) ;;
   'group show '*) echo westeurope ;;
   'aro hcp cluster list '*) echo "${EXISTING:-another}"; exit "${LIST_RC:-0}" ;;
+  'aro hcp get-versions '*"--control-plane --query [?ChannelGroup=='stable'].Name"*)
+    printf '%s\n' 4.21 4.22 5.0 ;;
+  'aro hcp cluster update '*|'aro hcp cluster nodepool update '*)
+    [[ -z $mixed && $* == *' --version '*' --no-wait -o none' ]] || exit 99
+    if [[ -n ${REJECT:-} ]]; then exit 1; fi
+    if [[ $4 == update ]]; then component=stream; else component=patch; fi
+    while [[ $1 != --version ]]; do shift; done
+    echo "$2" > "$STATE_DIR/$component"
+    echo "$component" > "$STATE_DIR/rolling" ;;
   'aro hcp get-versions '*"--node-pools --query [?ChannelGroup=='stable'].Name"*)
-    printf '%s\n' 4.22.10 4.23.1 4.22.9 4.21.15 ;;
+    printf '%s\n' 4.22.10 4.23.1 4.22.9 4.21.15 5.0.12 5.0.2 ;;
   'aro hcp cluster show '*tags.sapEdgeRun*) echo "${LIVE_OWNER:-$owner}" ;;
   'aro hcp cluster show '*'-o json')
     jq -nc --arg owner "$owner" --arg deployment "${DEPLOYMENT_UID:-}" --arg name "${TAG_NAME:-test-hcp}" \
       --arg subnet "${SUBNET:-$subnet}" --arg state "${CLUSTER_STATE:-Succeeded}" \
-      '{tags:({sapEdgeRun:$owner,sapEdgeCluster:$name} + (if $deployment=="" then {} else {sapEdgeDeployment:$deployment} end)),
-        properties:{platform:{subnetId:$subnet},provisioningState:$state,version:{id:"4.22"},
+      --arg version "$stream" --arg mixed "$mixed" \
+      '{location:"westeurope",tags:({sapEdgeRun:$owner,sapEdgeCluster:$name} + (if $deployment=="" then {} else {sapEdgeDeployment:$deployment} end)),
+        properties:{platform:{subnetId:$subnet},provisioningState:$state,version:{id:$version},
+                    status:{activeVersions:([{version:$version}] + (if $mixed=="stream" then [{version:"old"}] else [] end))},
                     api:{url:"https://api.example"},console:{url:"https://console.example"}}}' ;;
   'aro hcp cluster nodepool show '*'--name workers -o json')
-    jq -nc --arg state "${POOL_STATE:-Succeeded}" --arg subnet "$subnet" --arg version "${PATCH_VERSION:-4.22.10}" \
+    jq -nc --arg state "${POOL_STATE:-Succeeded}" --arg subnet "$subnet" --arg version "$patch" --arg mixed "$mixed" \
       '{properties:{provisioningState:$state,version:{id:$version},replicas:3,
+                    status:{activeVersions:([{version:$version}] + (if $mixed=="patch" then [{version:"old"}] else [] end))},
                     platform:{subnetId:$subnet,vmSize:"Standard_D4s_v6"}}}' ;;
   "tag update --resource-id $root/Microsoft.RedHatOpenShift/hcpOpenShiftClusters/test-hcp --operation Merge --tags sapEdgeDeployment=$ORIGINAL_UID sapEdgeRun=$RUN_ID -o none")
     [[ -z ${TAG_FAILURE:-} ]] || exit 1
@@ -114,6 +133,7 @@ echo "$*" >> "$LOG"
 case "$*" in
   'get nodes'*) printf 'node/%s\n' a b c ;;
   'wait node '*) exit "${WAIT_RC:-0}" ;;
+  'get ingress.config.openshift.io cluster '*) echo apps.hcp.example ;;
   'get namespace edgelm '*) exit "${NAMESPACE_RC:-0}" ;;
   'get pods -n edgelm '*'jsonpath='*) printf '%s\n' "$PODS" ;;
   *) exit 99 ;;
@@ -140,6 +160,12 @@ bash "$work/check"
 assert_file_contains "$LOG" 'wait node .*--for=condition=Ready'
 [[ ! -e $KUBECONFIG ]] || fail "temporary access retained"
 
+[[ ! -s $DOMAIN_RESULT && ! -s $NODE_RESULT ]] || fail "unexpected browser data"
+echo private-config > "$KUBECONFIG"
+BROWSER_MODE=auto NAMESPACE_RC=1 bash "$work/check"
+[[ $(cat "$DOMAIN_RESULT") == apps.hcp.example && $(cat "$NODE_RESULT") == unknown ]] || fail "missing browser metadata"
+[[ ! -e $KUBECONFIG ]] || fail "browser metadata retained admin access"
+
 PATCH_VERSION=4.22.9 NODE_POOL_VERSION=4.22.9 run_hcp deploy
 assert_rc 0
 [[ $(cat "$VERSION_RESULT") == 4.22.9 ]] || fail "patch pin ignored"
@@ -158,6 +184,77 @@ done
 POOL_STATE=Failed run_hcp deploy
 assert_rc 1
 if grep -q request-credential "$LOG"; then fail "issued access despite failed pool"; fi
+
+# Simulate Azure accepting a request before the old version drains.
+(
+  export UPGRADE_MODE=auto UPGRADE_TARGET=5.0 UPGRADE_TIMEOUT=1m
+  cat > "$work/sleep" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+[[ ! -e $STATE_DIR/lock && $1 == 60 ]] || exit 98
+if [[ -n ${STOP_AFTER_POLL:-} ]]; then exit 96; fi
+echo poll >> "$LOG"
+if [[ $(grep -c '^poll' "$LOG") -gt 12 ]]; then exit 97; fi
+if [[ -f $STATE_DIR/rolling ]]; then
+  echo "drained $(cat "$STATE_DIR/rolling")" >> "$LOG"
+  rm "$STATE_DIR/rolling"
+elif [[ $UPGRADE_MODE == manual || -n ${REJECT:-} ]] && [[ $(grep -c '^poll' "$LOG") -ge 2 ]]; then
+  echo 5.0 > "$STATE_DIR/stream"
+  echo 5.0.12 > "$STATE_DIR/patch"
+fi
+STUB
+  chmod +x "$work/sleep"
+  LIVE_OWNER=another run_hcp upgrade
+  assert_rc 1
+  if grep -q ' update ' "$LOG"; then fail "updated after ownership change"; fi
+  UPGRADE_TARGET=4.21 run_hcp upgrade
+  assert_rc 1
+  UPGRADE_TARGET=4.21 run_hcp deploy
+  assert_rc 1
+  if grep -q 'deployment group create' "$LOG"; then fail "deployed for downgrade"; fi
+  UPGRADE_TARGET=4.22.10 PATCH_VERSION=4.22.9 run_hcp upgrade
+  assert_rc 0
+  assert_file_contains "$LOG" 'nodepool update .*--version 4.22.10 --no-wait'
+  if grep -q 'cluster update ' "$LOG"; then fail "patched control plane"; fi
+  echo 4.21 > "$STATE_DIR/stream"
+  echo 4.21.15 > "$STATE_DIR/patch"
+  STOP_AFTER_POLL=yes UPGRADE_TARGET=5.0.99 run_hcp upgrade
+  assert_rc 96
+  if grep -q ' update ' "$LOG"; then fail "started upgrade to unavailable worker patch"; fi
+  run_hcp upgrade
+  if [[ $TASK_RC != 0 ]]; then cat "$work/output"; fail "multi-hop upgrade"; fi
+  [[ $(cat "$VERSION_RESULT") == 5.0.12 ]] || fail "wrong final worker patch"
+  [[ $(grep -E ' update |^drained ' "$LOG" | sed -E 's/.*--version ([^ ]+).*/\1/') == \
+     $'4.22\ndrained stream\n4.22.10\ndrained patch\n5.0\ndrained stream\n5.0.12\ndrained patch' ]] ||
+    fail "did not wait for each update to drain"
+  EXISTING=test-hcp run_hcp deploy
+  assert_rc 0
+  if grep -q 'deployment group create' "$LOG"; then fail "redeployed upgraded cluster"; fi
+  echo patch > "$STATE_DIR/rolling"
+  EXISTING=test-hcp run_hcp deploy
+  assert_rc 1
+  rm "$STATE_DIR/rolling"
+  EXISTING=test-hcp UPGRADE_MODE=disabled run_hcp deploy
+  assert_rc 1
+  run_hcp upgrade
+  assert_rc 0
+  if grep -q ' update ' "$LOG"; then fail "upgraded twice"; fi
+  for setting in UPGRADE_MODE=manual REJECT=yes; do
+    (
+      export "${setting?}"
+      echo 4.22 > "$STATE_DIR/stream"
+      echo 4.22.10 > "$STATE_DIR/patch"
+      run_hcp upgrade
+      assert_rc 0
+      if [[ $UPGRADE_MODE == manual ]]; then
+        if grep -q ' update ' "$LOG"; then fail "requested update in manual mode"; fi
+      else
+        [[ $(grep -c ' update ' "$LOG") == 1 ]] || fail "retried rejected update"
+      fi
+    )
+  done
+  rm "$work/sleep" "$STATE_DIR/stream" "$STATE_DIR/patch"
+)
 
 # Each Edge LM round runs after an approval, possibly days after provisioning.
 python3 -I extract_task_script.py ../../.tekton/tasks/aro-hcp-edgelm-validate-task.yaml \

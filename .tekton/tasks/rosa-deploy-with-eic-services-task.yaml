@@ -76,6 +76,7 @@ spec:
             secretKeyRef:
               name: $(params.postgresAdminPasswordSecretName)
               key: POSTGRES_ADMIN_PASSWORD
+              optional: true
         - name: DEPLOY_POSTGRES
           value: "$(params.deployPostgres)"
         - name: DEPLOY_REDIS
@@ -310,6 +311,11 @@ spec:
         DEPLOY_REDIS_TF=$(echo "${DEPLOY_REDIS}" | tr '[:upper:]' '[:lower:]')
         DEPLOY_QUAY_TF=$(echo "${DEPLOY_QUAY}" | tr '[:upper:]' '[:lower:]')
         
+        if [[ "$DEPLOY_POSTGRES_TF" == true ]]; then
+          : "${POSTGRES_ADMIN_PASSWORD:?External PostgreSQL requires its admin password Secret}"
+          export TF_VAR_postgres_admin_password="$POSTGRES_ADMIN_PASSWORD"
+        fi
+
         # Use m5.2xlarge as baseline; Quay needs m5.4xlarge
         if [[ "${DEPLOY_QUAY_TF}" == "true" ]]; then
           COMPUTE_MACHINE_TYPE="m5.4xlarge"
@@ -355,7 +361,6 @@ spec:
           echo "deploy_postgres         = ${DEPLOY_POSTGRES_TF}"
           echo "deploy_redis            = ${DEPLOY_REDIS_TF}"
           echo "deploy_quay             = ${DEPLOY_QUAY_TF}"
-          echo "postgres_admin_password = \"${POSTGRES_ADMIN_PASSWORD}\""
           echo ""
           echo "# Tags"
           echo "tags = {"

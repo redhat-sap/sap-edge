@@ -9,6 +9,13 @@ Visible-browser automation for the manual SAP steps of the EIC pipelines. You
 complete SAP SSO/MFA in the browser; Playwright continues in that same session.
 The Tekton approval gates remain in place.
 
+**Before running automation**, configure the [browser ConfigMap](PIPELINE.md#browser-configuration)
+in your pipeline namespace. Keep downloads, private configuration, recordings
+and screenshots in the ignored `.sap-browser/` directory. After staging changes,
+run `python3 -I hack/check_sap_browser_files.py` from the repository root before
+committing. CI checks the submitted tree for known local filenames and selected
+internal host patterns. It cannot prevent a push or find every credential.
+
 **In the pipelines** (`sapBrowserMode` `inspect` or `auto`), Chromium runs in a
 task pod and you reach it through a per-run Route behind the OpenShift OAuth
 proxy. In `hcp-ossm3-single-eic-validation-pipeline` a deploy session (after

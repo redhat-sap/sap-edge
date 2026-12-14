@@ -538,7 +538,7 @@ aro-deploy-minimal:  ## Deploy ARO cluster with minimal network (no postgres/red
 
 .PHONY: aro-deploy-test
 aro-deploy-test:  ## Deploy ARO with cost-optimized test settings
-	$(call required-environment-variables,ARO_RESOURCE_GROUP CLIENT_ID CLIENT_SECRET TENANT_ID PULL_SECRET POSTGRES_ADMIN_PASSWORD)
+	$(call required-environment-variables,ARO_RESOURCE_GROUP CLIENT_ID CLIENT_SECRET TENANT_ID PULL_SECRET $(if $(filter true,$(DEPLOY_POSTGRES)),POSTGRES_ADMIN_PASSWORD))
 	@echo "🧪 Deploying ARO cluster with test-optimized settings..."
 	@echo "🔍 Checking if cluster already exists..."
 	@if $$(make aro-cluster-exists | tail -1 | grep -q "true"); then \

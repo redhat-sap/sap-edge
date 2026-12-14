@@ -4,7 +4,6 @@
 import { rm, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { SetupError } from './inputs.mjs';
-import { ARTIFACTS } from './is-pages.mjs';
 import { uploadBundle } from './s3.mjs';
 
 const VALID_STATES = ['absent', 'added', 'initialized', 'eic-deployed'];
@@ -73,7 +72,27 @@ async function pollCellStatuses({ page, steps, cells, clusterName, statusReader,
   }
 }
 
+// The package path and artifact status table both use single identifiers.
+export function parseArtifacts(raw) {
+  const hint = 'Set sap-browser-config.artifacts to a nonempty JSON array of {pkg, artifact} identifiers with unique artifact names.';
+  let items;
+  try {
+    items = JSON.parse(raw);
+  } catch {
+    throw new SetupError(hint);
+  }
+  const valid = value => typeof value === 'string' && /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(value)
+    && !Object.hasOwn(Object.prototype, value);
+  if (!Array.isArray(items) || !items.length ||
+      items.some(item => !valid(item?.pkg) || !valid(item?.artifact)) ||
+      new Set(items.map(item => item.artifact)).size !== items.length) {
+    throw new SetupError(hint);
+  }
+  return items;
+}
+
 export async function runIntegrationFlow({
+  artifacts,
   page,
   steps,
   isSteps,
@@ -118,9 +137,9 @@ export async function runIntegrationFlow({
     const attemptBudgetMs = Math.min(artifactAttemptTimeoutMs, timeoutMs);
     const errorGraceMs = Math.min(30000, Math.max(pollMs * 2, 0));
 
-    let states = await withLogin(page, steps, () => isSteps.artifactStates(page, { deployment: cell.deployment }), { waitForLogin, reopen: reopenIS });
+    let states = await withLogin(page, steps, () => isSteps.artifactStates(page, { deployment: cell.deployment, artifacts }), { waitForLogin, reopen: reopenIS });
 
-    for (const { pkg, artifact } of ARTIFACTS) {
+    for (const { pkg, artifact } of artifacts) {
       if (states?.[artifact] === 'Started') {
         log?.(`Artifact ${artifact} is already Started on ${cell.deployment}; skipping deploy.`);
         continue;
@@ -141,7 +160,7 @@ export async function runIntegrationFlow({
         await withLogin(page, steps, () => isSteps.deployArtifact(page, { pkg, artifact, deployment: cell.deployment }), { waitForLogin, reopen: reopenIS });
 
         while (true) {
-          states = await withLogin(page, steps, () => isSteps.artifactStates(page, { deployment: cell.deployment }), { waitForLogin, reopen: reopenIS });
+          states = await withLogin(page, steps, () => isSteps.artifactStates(page, { deployment: cell.deployment, artifacts }), { waitForLogin, reopen: reopenIS });
           const currentState = states?.[artifact] ?? null;
 
           if (currentState !== lastLoggedState) {
@@ -254,6 +273,8 @@ async function ensureEicBundleForDeployedCell(s3, { s3Prefix, dir, cell, cellCou
 }
 
 export async function runDeployFlow(ctx) {
+  // Validate before creating an Edge Node or making any other changes in SAP.
+  const artifacts = parseArtifacts(ctx.artifactConfig);
   const { page, steps, isSteps, inputs, clusterEdgeNodeId, leftoverPolicy, loadCells, s3, s3Prefix, dir, waitForTask, meshTask, loadKubeconfig, fetchElm, elmInit, password, recordNode, readNodeRecord, onResolvedUpgradeVersion, waitForLogin, log, pollMs, timeoutMs } = ctx;
   const { clusterName } = inputs;
 
@@ -450,7 +471,7 @@ export async function runDeployFlow(ctx) {
   });
 
   // Step 15: Run integration flow
-  await runIntegrationFlow({ page, steps, isSteps, cells, waitForLogin, log, pollMs, timeoutMs });
+  await runIntegrationFlow({ page, steps, isSteps, artifacts, cells, waitForLogin, log, pollMs, timeoutMs });
 
   return 'deployed';
 }

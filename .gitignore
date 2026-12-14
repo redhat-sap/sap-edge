@@ -11,6 +11,17 @@ venv
 .env
 node_modules
 .sap-browser/
+# Local SAP downloads and runtime configuration, even outside the session directory
+[Ee][Ll][Mm][Bb]*.[Zz][Ii][Pp]
+restricted-resources*.[Zz][Ii][Pp]
+context.cfg
+elm-init-transcript.log
+elm-screens.md
+elm-add-edge-nodes.mjs
+elm-cloud-connector.mjs
+sap-browser-config.json
+sap-browser-config.yaml
+sap-browser-config.yml
 kubeconfig
 .vscode/
 rosa/terraform/.terraform

@@ -17,6 +17,11 @@ python3 -I extract_task_script.py "$tasks/aro-hcp-ossm3-access-task.yaml" \
 python3 -I extract_task_script.py "$tasks/aro-hcp-ossm3-cleanup-task.yaml" \
   --workspace-dir source="$work" --param runId="$RUN_ID" > "$work/cleanup"
 
+export BASELINE_CONFIG="$work/baseline"
+python3 -I extract_task_script.py "$tasks/aro-hcp-upgrade-cluster-task.yaml" \
+  --step check-workers --param runId="$RUN_ID" --param aroClusterName=test-hcp \
+  --param azureSecretName=test --param aroLocation=westeurope --param mode=auto \
+  --param targetVersionPrefix=5.0 --param upgradeTimeout=12h > "$work/check-workers"
 cat > "$work/oc" <<'STUB'
 #!/usr/bin/env bash
 set -eu
@@ -27,6 +32,12 @@ case "$*" in
     if [[ $* != *".${MISSING_KEY:-none}}" ]]; then echo private-value; fi ;;
   "--kubeconfig=$TARGET_CONFIG get ingress.config.openshift.io cluster "*) echo "$DOMAIN" ;;
   "--kubeconfig=$TARGET_CONFIG get services -A --field-selector metadata.name=istio-ingressgateway "*) echo "$GATEWAYS" ;;
+  "get secret aro-$RUN_ID-admin-kubeconfig -o jsonpath="*) printf private-config | base64 ;;
+  "--kubeconfig=$BASELINE_CONFIG get nodes "*)
+    [[ $(cat "$BASELINE_CONFIG") == private-config ]]
+    echo "$NODES" ;;
+  "--kubeconfig=$TARGET_CONFIG get nodes "*) printf 'node/%s\n' a b c ;;
+  "--kubeconfig=$TARGET_CONFIG wait "*) exit "${WAIT_RC:-0}" ;;
   "create secret generic aro-$RUN_ID-admin-kubeconfig --from-file=kubeconfig=$TARGET_CONFIG") [[ -s $TARGET_CONFIG ]] ;;
   "create configmap cluster-info-$RUN_ID "*) ;;
   "delete secret aro-$RUN_ID-admin-kubeconfig --ignore-not-found" | \
@@ -53,6 +64,21 @@ for key in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY BUCKET_HOST BUCKET_PORT BUCKE
 done
 if PREFIX=restricted-resources/ bash "$work/preflight" > "$work/output" 2>&1; then fail "shared prefix accepted"; fi
 
+BROWSER_MODE=auto RUN_NUMBER=177 UPGRADE_MODE=auto UPGRADE_TARGET=5.0 UPGRADE_TIMEOUT=12h bash "$work/preflight"
+if UPGRADE_MODE=manual UPGRADE_TIMEOUT=12h UPGRADE_TARGET="" bash "$work/preflight" 2>/dev/null; then fail "missing target accepted"; fi
+if BROWSER_MODE=auto RUN_NUMBER="" bash "$work/preflight" 2>/dev/null; then fail "missing PR number accepted"; fi
+
+: > "$LOG"
+if NODES=$'a False\nb True true\nc True  NoSchedule' bash "$work/check-workers" 2>/dev/null; then
+  fail "upgraded without a schedulable worker"
+fi
+[[ ! -e $BASELINE_CONFIG ]] || fail "credential retained on worker failure"
+if grep -q '^delete ' "$LOG"; then fail "deleted baseline before checking workers"; fi
+NODES=$'a True  \nb False' bash "$work/check-workers"
+[[ ! -e $BASELINE_CONFIG ]] || fail "baseline retained"
+assert_file_contains "$LOG" "delete secret aro-$RUN_ID-admin-kubeconfig"
+assert_file_contains "$LOG" "delete configmap cluster-info-$RUN_ID"
+
 publish() {
   : > "$LOG"
   echo private-credential > "$TARGET_CONFIG"
@@ -69,6 +95,16 @@ assert_file_contains "$LOG" "create secret generic aro-$RUN_ID-admin-kubeconfig"
 publish true
 assert_rc 0
 assert_file_contains "$LOG" "create configmap cluster-info-$RUN_ID --from-literal=host=eic.apps.example.test --from-literal=ingressIP=192.0.2.1"
+VERIFY_WORKERS=3 publish true
+assert_rc 0
+assert_file_contains "$LOG" 'wait nodes .*Ready'
+assert_file_contains "$LOG" 'wait istio/default'
+assert_file_contains "$LOG" 'wait --for=condition=Progressing=false clusterversion/version'
+assert_file_contains "$LOG" "create configmap cluster-info-$RUN_ID"
+VERIFY_WORKERS=3 WAIT_RC=1 publish true
+assert_rc 1
+if grep -q '^create ' "$LOG"; then fail "published config before platform ready"; fi
+
 GATEWAYS=" lb.example.test" publish true
 assert_rc 0
 assert_file_contains "$LOG" 'ingressIP=lb.example.test'
@@ -108,14 +144,33 @@ def params(task):
 
 for task in tasks.values():
     values = params(task)
-    if "hostedClusterName" in values:
+    if task["name"] == "sap-browser-session":
+        assert values["hostedClusterName"] == "$(params.aroClusterName)"
+        assert values["platform"] == "aro-hcp" and values["phase"] == "run"
+        assert values["registrySecretName"] == "" and values["datastoreType"] == "internal"
+        assert values["ingressDomain"] == "$(tasks.deploy-aro-hcp.results.ingressDomain)"
+        assert values["clusterEdgeNodeId"] == "$(tasks.deploy-aro-hcp.results.clusterEdgeNodeId)"
+        assert task["workspaces"] == [{"name": "source", "workspace": "source", "subPath": "hack/sap-browser"}]
+    elif "hostedClusterName" in values:
         assert values["hostedClusterName"] == "aro-" + uid
         assert values["hostedClusterNamespace"] == "$(context.pipelineRun.namespace)"
         assert values.get("useWorkspaceKubeconfig", "false") == "false"
 assert params(tasks["generate-sa-based-kubeconfig"])["generatedSecretName"] == "edgelm-kubeconfig-generated-" + uid
 assert params(tasks["validate-and-create-configmap"])["discoverIngress"] == "true"
-for suffix, gate in [("", "approval-second-test-round"), ("-round2", "update-jira-ticket")]:
-    tests = [t for n, t in tasks.items() if n.startswith("test-") and n.endswith("-round2") == bool(suffix)]
+assert params(tasks["sap-browser-access"])["azureHosted"] == "true"
+assert set(tasks["sap-browser-access"]["runAfter"]) == {"deploy-aro-hcp", "prepare-restricted-resources-prefix"}
+assert tasks["sap-browser-session"]["runAfter"] == tasks["wait-sap-browser-deploy"]["runAfter"] == ["sap-browser-access"]
+assert tasks["upgrade-platform"]["taskRef"]["name"] == "aro-hcp-upgrade-cluster"
+assert params(tasks["upgrade-platform"])["runId"] == uid
+assert tasks["refresh-platform-configmap"]["runAfter"] == ["upgrade-platform"]
+assert params(tasks["refresh-platform-configmap"])["verifyWorkers"] == "$(params.workerCount)"
+for suffix, gate, deps in [
+    ("", "upgrade-platform", {"validate-and-create-configmap"}),
+    ("-platform", "approval-second-test-round", {"refresh-platform-configmap"}),
+    ("-round2", "update-jira-ticket", {"approval-second-test-round", "watch-eic-upgrade-resources"}),
+]:
+    tests = [tasks["test-" + name + suffix] for name in
+             ["httpbinipfilter", "http-test1", "http-testelster", "slvredis", "ratelimit-slvredis"]]
     assert {params(t)["endpointPath"] for t in tests if t["taskRef"]["name"] == "endpoint-tests"} == {
         "/httpbinipfilter", "/http/test1", "/http/testelster", "/slvredis"
     }
@@ -126,9 +181,22 @@ for suffix, gate in [("", "approval-second-test-round"), ("-round2", "update-jir
         assert test["name"] in tasks[gate]["runAfter"]
         assert params(test)["clusterConfigMapName"] == "cluster-info-" + uid
         if test != limit:
-            assert set(test["runAfter"]) == ({"approval-second-test-round", "watch-eic-upgrade-resources"}
-                                              if suffix else {"validate-and-create-configmap"})
-cleanup, = spec["finally"]
+            assert set(test["runAfter"]) == deps
+        if suffix != "-round2":
+            assert test["name"] in tasks["watch-eic-upgrade-resources"]["runAfter"]
+            assert test["name"] in tasks["approval-second-test-round"]["runAfter"]
+        if suffix == "-platform":
+            assert test["when"] == tasks["refresh-platform-configmap"]["when"] == tasks["upgrade-platform"]["when"]
+assert tasks["upgrade-platform"]["when"] == [{"input": "$(params.platformUpgradeMode)", "operator": "in", "values": ["auto", "manual"]}]
+for gate in ("approval-elm-eic-iflow-deployed", "approval-second-test-round", "approval-teardown"):
+    runner = "system:serviceaccount:$(context.pipelineRun.namespace):hcp-sap-browser-runner"
+    assert (runner in params(tasks[gate])["approvers"]) == (gate != "approval-teardown")
+with open("../../.tekton-examples/aro-hcp-ossm3-single-eic-validation-run.yaml", encoding="utf-8") as f:
+    run = yaml.safe_load(f)["spec"]
+assert params(run)["sapBrowserMode"] == "auto" and params(run)["platformUpgradeMode"] == "disabled"
+assert run["taskRunSpecs"] == [{"pipelineTaskName": "sap-browser-session", "serviceAccountName": "hcp-sap-browser-runner"}]
+cleanup, revoke = spec["finally"]
+assert revoke["name"] == "revoke-sap-browser-access"
 assert cleanup["taskRef"]["name"] == "aro-hcp-ossm3-cleanup"
 assert params(cleanup) == {"runId": uid, "cleanupAll": "true"}
 PY

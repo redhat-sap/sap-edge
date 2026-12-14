@@ -608,6 +608,7 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
       await writeStatus(directory, 'automating', metadata);
     };
     const common = {
+      artifactConfig: env.SAP_BROWSER_ARTIFACTS,
       page, steps, inputs, s3, s3Prefix, dir: workDir, waitForLogin: relogin, log,
       pollMs, timeoutMs: flowTimeoutMs(),
     };

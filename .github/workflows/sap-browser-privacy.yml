@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 SAP edge team
+# SPDX-License-Identifier: Apache-2.0
+
+---
+name: SAP browser privacy
+"on": [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check tracked SAP browser files and hostnames
+        run: python3 -I hack/check_sap_browser_files.py
+      - name: Test the file checks
+        run: bash hack/tekton-tests/test_sap_browser_privacy.sh

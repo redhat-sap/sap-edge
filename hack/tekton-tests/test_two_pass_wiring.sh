@@ -189,10 +189,10 @@ SPECS = {
             "prepare-namespaces-eic": {"apply-eic-resources"},
             "configure-mesh-eic": {"prepare-namespaces-eic"},
             "release-eic-access": {"configure-mesh-eic"},
-            "approval-elm-eic-iflow-deployed": {"release-eic-access"},
+            "approval-elm-eic-iflow-deployed": {"release-eic-access", "wait-sap-browser-deploy"},
             "validate-and-create-configmap": {"approval-elm-eic-iflow-deployed"},
             "release-upgrade-access": {"watch-eic-upgrade-resources"},
-            "teardown-aro-hcp": {"approval-teardown"},
+            "teardown-aro-hcp": {"approval-teardown", "sap-browser-session"},
         },
         "task_refs": {
             "deploy-aro-hcp": "aro-hcp-deploy",
@@ -220,12 +220,12 @@ SPECS = {
             "prepare-namespaces": {"apply-elm-resources"},
             "configure-mesh": {"prepare-namespaces"},
             "generate-sa-based-kubeconfig": {"configure-mesh"},
-            # PostgreSQL/Redis come with the cluster; ELM needs the registry
+            # Manual runs may deploy a registry before the EIC upload
             "wait-eic-zip": {"generate-sa-based-kubeconfig", "deploy-quay"},
             "apply-eic-resources": {"wait-eic-zip"},
             "prepare-namespaces-eic": {"apply-eic-resources"},
             "configure-mesh-eic": {"prepare-namespaces-eic"},
-            "approval-elm-eic-iflow-deployed": {"deploy-quay", "configure-mesh-eic"},
+            "approval-elm-eic-iflow-deployed": {"deploy-quay", "configure-mesh-eic", "wait-sap-browser-deploy"},
         },
         "task_refs": {
             "prepare-namespaces-eic": "ossm3-prepare-namespaces",
@@ -251,12 +251,12 @@ SPECS = {
             "prepare-namespaces": {"apply-elm-resources"},
             "configure-mesh": {"prepare-namespaces"},
             "generate-sa-based-kubeconfig": {"configure-mesh"},
-            # PostgreSQL/Redis come with the cluster; ELM needs the registry
+            # Manual runs may deploy a registry before the EIC upload
             "wait-eic-zip": {"generate-sa-based-kubeconfig", "deploy-quay"},
             "apply-eic-resources": {"wait-eic-zip"},
             "prepare-namespaces-eic": {"apply-eic-resources"},
             "configure-mesh-eic": {"prepare-namespaces-eic"},
-            "approval-elm-eic-iflow-deployed": {"deploy-quay", "configure-mesh-eic"},
+            "approval-elm-eic-iflow-deployed": {"deploy-quay", "configure-mesh-eic", "wait-sap-browser-deploy"},
         },
         "task_refs": {
             "prepare-namespaces-eic": "ossm3-prepare-namespaces",

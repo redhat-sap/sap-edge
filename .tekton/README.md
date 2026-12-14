@@ -35,9 +35,9 @@ zips to upload.
 
 | Pipeline | ELM access | What it does |
 |----------|------------|--------------|
-| `aro-ossm3-single-eic-validation` | restricted | ARO with Azure PostgreSQL/Redis and Quay, EIC, endpoint tests, teardown |
-| [`aro-hcp-ossm3-single-eic-validation`](../bicep/aro-hcp.md#ossm3-single-eic-validation) | restricted | Azure hosted control planes, one EIC, two endpoint and rate-limit rounds, optional upgrade, approved teardown |
-| `rosa-ossm3-single-eic-validation` | restricted | ROSA HCP with RDS PostgreSQL, ElastiCache Redis and Quay, EIC, endpoint tests, teardown |
+| `aro-ossm3-single-eic-validation` | restricted | ARO with optional SAP browser automation, internal EIC services, endpoint tests, teardown |
+| [`aro-hcp-ossm3-single-eic-validation`](../bicep/aro-hcp.md#ossm3-single-eic-validation) | restricted | Azure hosted control planes, SAP browser, internal services, optional platform and EIC upgrade rounds, approved teardown |
+| `rosa-ossm3-single-eic-validation` | restricted | ROSA HCP with optional SAP browser automation, internal EIC services, endpoint tests, teardown |
 | `roks-ossm3-single-eic-validation` | restricted | ROKS with IBM Cloud Databases and Container Registry, optional ELM browser automation, EIC, endpoint tests, teardown |
 | `hcp-ossm3-single-eic-validation` | restricted | HCP KubeVirt, one Edge Node with one EIC on the shared mesh, optional ELM browser automation |
 | `hcp-ossm3-multi-eic-validation` | restricted | HCP KubeVirt, one Edge Node with one or two EICs on a dedicated mesh (topology A) |
@@ -60,6 +60,7 @@ zips to upload.
 - `aro-validate-task`, `aro-validate-and-create-configmap-task`: Validate deployment
 - `aro-quay-deploy-task`: Deploy Quay registry
 - `aro-deployment-status-report-task`: Generate deployment reports
+- `aro-upgrade-cluster` monitors or upgrades standard ARO through OpenShift recommended updates.
 - `aro-teardown-task`: Clean up resources
 
 ### ROSA Tasks
@@ -67,6 +68,7 @@ zips to upload.
 - `rosa-validate-and-get-access-task`, `rosa-validate-and-create-configmap-task`: Validate deployment
 - `rosa-quay-deploy-task`: Deploy Quay registry
 - `rosa-deployment-status-report-task`: Generate deployment reports
+- `rosa-upgrade-cluster` monitors or upgrades a ROSA hosted control plane and its machine pools.
 - `rosa-teardown-task`: Clean up resources
 
 ### ROKS Tasks
@@ -104,6 +106,7 @@ zips to upload.
 - `jira-add-comment-custom`: Update Jira tickets
 - `git-clone`: Clone repository
 - `manual-approval-gate`: Manual approval checkpoint
+- `sap-browser-cluster-access-task` reads ARO and ROSA ingress and Edge Node metadata and grants access to the generated restricted kubeconfig for one run.
 - `sap-browser-image-task`: SAP browser runner image for the browser tasks: builds and pushes it to eic's Quay when its content-hash tag is missing (see [SAP browser runner image](#sap-browser-runner-image)); empty result when `sapBrowserMode` is disabled or the image cannot be provided (the task never fails the run)
 
 ## Usage
@@ -384,8 +387,8 @@ prepare-restricted-resources-prefix (archiveExisting: "true")
 | `hcp-ossm3-multi-eic-validation` | `restricted-resources/<hostedClusterName>/elm/`, `edge-icell-N/` | see the topology A notes above |
 | `hcp-ossm3-multi-edge-node-validation` | `restricted-resources/<hostedClusterName>/elm-N/`, `edge-icell-N/` | see the topology B notes above |
 | `hcp-ossm3-mixed-edge-node-validation` | `restricted-resources/<hostedClusterName>/elm-1/`, `elm-2/`, `edge-icell-1/` through `edge-icell-3/` | Cells 1 and 2 use Edge Node 1. Cell 3 uses Edge Node 2. |
-| `aro-ossm3-single-eic-validation`, `rosa-ossm3-single-eic-validation` | `restricted-resources/<cluster name>/elm/`, `edge-icell/` | EIC wait after the Quay registry; `skipEicValidation: "true"` skips the second pass and Round 2 watcher |
-| `aro-hcp-ossm3-single-eic-validation` | `restricted-resources/aro-hcp-eic-pr<N>/elm/`, `edge-icell/` | Supply your registry in ELM. The second round has a 20-hour upgrade window. |
+| `aro-ossm3-single-eic-validation`, `rosa-ossm3-single-eic-validation` | `restricted-resources/<cluster name>/elm/`, `edge-icell/` | [Single browser session](../hack/sap-browser/PIPELINE.md#rosa-and-standard-aro) with internal PostgreSQL and Redis and image replication off. `skipEicValidation: "true"` skips browser automation, the second pass and Round 2 watcher. |
+| `aro-hcp-ossm3-single-eic-validation` | `restricted-resources/aro-hcp-eic-pr<N>/elm/`, `edge-icell/` | [SAP browser](../bicep/aro-hcp.md#sap-browser-and-platform-upgrades) with internal services and a 20-hour EIC upgrade window. |
 
 Every OSSM3 pipeline archives earlier zips into `<s3Prefix>archive/` at pipeline
 start (`archiveExisting: "true"`) and archives applied EIC zips after Round 1
@@ -468,6 +471,71 @@ The secrets namespaces are in the mesh's discovery scope but get no sidecars
 - Temporary files cleaned up automatically
 - Azure CLI login scoped to specific operations
 
+### Optional platform upgrade and endpoint tests
+
+The [standard ARO](../.tekton-examples/aro-ossm3-single-eic-validation-run.yaml),
+[ARO HCP](../.tekton-examples/aro-hcp-ossm3-single-eic-validation-run.yaml)
+and [ROSA](../.tekton-examples/rosa-ossm3-single-eic-validation-run.yaml) OSSM3
+single-EIC examples leave platform upgrades disabled. To enable the extra
+round, choose a target your provider offers. For example, on a cluster running
+an earlier release you can request the 4.22 stream.
+
+```yaml
+- name: platformUpgradeMode
+  value: "auto"
+- name: platformUpgradeVersion
+  value: "4.22"
+- name: platformUpgradeTimeout
+  value: "12h"
+```
+
+| Mode | Behavior after baseline endpoint tests |
+|---|---|
+| `disabled` | Go directly to the existing EIC upgrade window and Round 2. |
+| `manual` | Start the upgrade yourself when `upgrade-platform` starts. Tekton observes the cluster without issuing upgrade commands. |
+| `auto` | Request recommended updates and check progress. When blocked, inspect the task log and resolve the blocker or complete the upgrade manually. |
+
+Use `X.Y.Z` to request a specific patch. A healthy cluster already on `X.Y`
+satisfies a stream target, so the task verifies it and runs the extra tests
+without installing a newer patch. Downgrades fail. A major change such as
+`4.22` to `5.0` requires a provider-recommended path for that cluster.
+The examples do not enable or force any particular path.
+
+- [ARO HCP](../bicep/aro-hcp.md#sap-browser-and-platform-upgrades) uses
+  `aro-hcp-upgrade-cluster` to update the Azure control plane and `workers`
+  pool separately. A patch pin applies to workers. The pipeline refreshes
+  temporary admin access and gateway discovery before the additional tests.
+- Standard ARO uses stable channels by default. Check `oc adm upgrade` and
+  `oc adm upgrade recommend` for blocked paths. The shared `aro-upgrade-cluster`
+  Task also serves the ARO cluster-only and EdgeLM pipelines. It no longer
+  writes administrator acknowledgements. Review and handle required changes
+  and acknowledgements yourself. The existing `upgradeChannel` override on
+  that Task applies to the target stream.
+- ROSA HCP checks the API identity against the workspace kubeconfig, reads
+  `rosa list upgrades` recommendations and reconciles each machine pool with
+  the control plane. Check `rosa list upgrades -c <cluster>` and add
+  `--machinepool <pool>` for worker updates. Address role or acknowledgement
+  prompts in the provider console. The task does not pass `--yes`.
+- The task checks progress every minute. It does not resubmit an ambiguous or
+  rejected write for the same source version. Complete that step manually.
+  Standard ARO and ROSA require two consecutive healthy checks. ARO HCP
+  checks both Azure resources for a single active target version before
+  checking OpenShift readiness. The timeout accepts positive hours or
+  minutes, within the PipelineRun time budget.
+  Timeout fails the run and leaves the cluster for investigation. It does
+  not cancel an upgrade already accepted by the provider.
+- The platform round checks node and mesh readiness, refreshes the endpoint
+  ConfigMap and runs the same endpoint and rate-limit tests as the baseline.
+  On standard ARO and ROSA, `skipAutomatedTests` applies to each round and
+  `skipEicValidation` skips the entire stage. The EIC watcher and its approval gate
+  wait for the extra tests. The browser session can stay open throughout,
+  so allow enough time if setting `sapBrowserSessionMinutes`. Teardown
+  always requires human approval.
+
+Install the updated tasks and pipelines together. The checked-out revision
+must include [the upgrade script](../hack/platform_upgrade.py). Run
+`bash hack/tekton-tests/test_platform_upgrade.sh` for local simulations.
+
 ### SAP browser runner image
 
 `sap-browser-image` (no `when`) gives the browser tasks their image in the
@@ -484,10 +552,11 @@ result `image`:
   The same revision of these files always gives the same tag; edits to flow/page
   scripts, tests, docs, or other files in the repository reuse the cached image
   because the browser task runs helper scripts from the bound `source` workspace.
-  Default `repository`:
-  `quay.apps.eic.ocp.sap.local/sap_elm_eic/sap-browser` (public).
+  Set `repository` in the [browser ConfigMap](../hack/sap-browser/PIPELINE.md#browser-configuration).
+  The Task also accepts an explicit repository override. The same ConfigMap
+  supplies the iFlow list for automatic deployment, even with a prebuilt image.
 
-**Before the first run** the repository `sap_elm_eic/sap-browser` must exist
+**Before the first run** the configured repository must exist
 and be public on eic's Quay (the runner pods pull without a pull secret), and
 the robot account of the Secret `eic-quay-robot` needs Write on it: its Creator
 role covers the repositories it creates itself, not one created by a user.
@@ -882,7 +951,7 @@ With `sapBrowserMode` other than `disabled`, the run starts a Chromium browser i
 
 **One-time setup** (pipeline namespace):
 
-1. Build and push the runner image as described in [`hack/sap-browser/PIPELINE.md`](../hack/sap-browser/PIPELINE.md#build-the-image-by-hand).
+1. Configure the [browser artifact list](../hack/sap-browser/PIPELINE.md#browser-configuration). Build and push the runner image as described in [`hack/sap-browser/PIPELINE.md`](../hack/sap-browser/PIPELINE.md#build-the-image-by-hand).
 2. `oc -n <pipeline namespace> apply -f hack/sap-browser/roks-runner-rbac.yaml`: the ServiceAccount `roks-sap-browser-runner` (reads PipelineRuns/TaskRuns, creates and deletes its Route and Service, gets no Secrets namespace-wide) and the right of the `pipeline` ServiceAccount to create the per-run Role `roks-sap-browser-<cluster>`. That Role grants `get` on this run's three Secrets only, so the `pipeline` ServiceAccount must hold `get` on them itself. If the OAuth proxy logs 403 on `subjectaccessreviews`, bind `system:auth-delegator` to the runner (command in the file).
 3. Download the Linux x86_64 `elm` CLI from the SAP Software Download Center and upload it (the binary, a `.zip` or a `.tar.gz`; not a `.SAR`) to `tools/elm/` in the OBC bucket. The browser takes the newest file there. Upload a new one when ELM needs a newer CLI.
 

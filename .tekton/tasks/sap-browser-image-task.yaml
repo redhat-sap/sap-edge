@@ -34,14 +34,18 @@ spec:
     - name: mode
       type: string
       description: "sapBrowserMode of the run: with disabled the task does nothing and the result is empty"
+    - name: skip
+      type: string
+      default: "false"
+      description: Skip the runner build when EIC validation is skipped
     - name: image
       type: string
       description: "Runner image to use as is (empty: build or reuse the content-hash tag in repository)"
       default: ""
     - name: repository
       type: string
-      description: "Repository of the built runner image (registry host and path, no tag)"
-      default: "quay.apps.eic.ocp.sap.local/sap_elm_eic/sap-browser"
+      description: "Override sap-browser-config.repository (registry host and path, no tag)"
+      default: ""
     - name: pushSecretName
       type: string
       description: "Secret with the Quay robot account allowed to push to repository (keys username, password, ca.crt)"
@@ -79,10 +83,18 @@ spec:
     - name: compute-tag
       image: registry.access.redhat.com/ubi9/ubi
       env:
+        - name: SKIP
+          value: "$(params.skip)"
         - name: RUNNER_IMAGE
           value: "$(params.image)"
         - name: IMAGE_REPOSITORY
           value: "$(params.repository)"
+        - name: CONFIG_REPOSITORY
+          valueFrom:
+            configMapKeyRef:
+              name: sap-browser-config
+              key: repository
+              optional: true
       script: |
         #!/usr/bin/env bash
         set -euo pipefail
@@ -107,7 +119,7 @@ spec:
 
         # The pipeline runs this task without a `when` (later tasks gate on
         # the result): with the browser off it does nothing.
-        if [[ "${SAP_BROWSER_MODE}" == "disabled" ]]; then
+        if [[ "${SAP_BROWSER_MODE}" == "disabled" || "$SKIP" == true ]]; then
           echo "ℹ️  SAP browser automation disabled; no runner image needed"
           printf '' > "$(results.image.path)"
           exit 0
@@ -122,6 +134,9 @@ spec:
           echo "❌ $*" >&2
           exit 1
         }
+
+        IMAGE_REPOSITORY="${IMAGE_REPOSITORY:-${CONFIG_REPOSITORY:-}}"
+        [[ -n "$IMAGE_REPOSITORY" ]] || fail "Set sap-browser-config.repository or supply sapBrowserImage"
 
         # The repository ends up in a Pod manifest: host[:port]/path, lowercase, no tag
         REPOSITORY_PATTERN='^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]+)?(/[a-z0-9]([a-z0-9._-]*[a-z0-9])?)+$'

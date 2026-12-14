@@ -1,0 +1,87 @@
+# SPDX-FileCopyrightText: 2026 SAP edge team
+# SPDX-License-Identifier: Apache-2.0
+
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: rosa-upgrade-cluster
+spec:
+  description: Monitor or upgrade a ROSA hosted control plane and its machine pools.
+  params:
+    - name: clusterName
+      type: string
+    - name: awsRegion
+      type: string
+    - name: awsSecretName
+      type: string
+    - name: redhatTokenSecretName
+      type: string
+    - name: targetVersionPrefix
+      type: string
+      description: Target OpenShift stream X.Y or exact version X.Y.Z
+    - name: mode
+      type: string
+      default: "auto"
+      description: auto submits recommended updates, manual only monitors
+    - name: upgradeTimeout
+      type: string
+      default: "12h"
+      description: Maximum wait for updates and intervention, in hours or minutes
+    - name: verifyMesh
+      type: string
+      default: "false"
+      description: Require OSSM3 and ingress readiness during EIC validation
+  results:
+    - name: upgrade-version
+      description: Verified platform version
+  workspaces:
+    - name: source
+  steps:
+    - name: upgrade-cluster
+      image: registry.access.redhat.com/ubi9/ubi
+      timeout: "335h"
+      workingDir: $(workspaces.source.path)
+      env:
+        - name: PLATFORM
+          value: rosa
+        - name: TARGET_VERSION_PREFIX
+          value: "$(params.targetVersionPrefix)"
+        - name: MODE
+          value: "$(params.mode)"
+        - name: UPGRADE_TIMEOUT
+          value: "$(params.upgradeTimeout)"
+        - name: VERIFY_MESH
+          value: "$(params.verifyMesh)"
+        - name: CLUSTER_NAME
+          value: "$(params.clusterName)"
+        - name: AWS_REGION
+          value: "$(params.awsRegion)"
+        - name: AWS_DEFAULT_REGION
+          value: "$(params.awsRegion)"
+        - name: AWS_ACCESS_KEY_ID
+          valueFrom:
+            secretKeyRef:
+              name: $(params.awsSecretName)
+              key: AWS_ACCESS_KEY_ID
+        - name: AWS_SECRET_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              name: $(params.awsSecretName)
+              key: AWS_SECRET_ACCESS_KEY
+        - name: REDHAT_OCM_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: $(params.redhatTokenSecretName)
+              key: REDHAT_OCM_TOKEN
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+        export KUBECONFIG="$PWD/kubeconfig"
+        test -s "$KUBECONFIG"
+        dnf install -y python3 tar gzip
+        curl -fsSL https://mirror.openshift.com/pub/openshift-v4/clients/rosa/latest/rosa-linux.tar.gz | tar -xz -C /usr/local/bin rosa
+        curl -fsSL https://mirror.openshift.com/pub/openshift-v4/clients/ocp/stable/openshift-client-linux.tar.gz | tar -xz -C /usr/local/bin oc
+        rosa login --token="$REDHAT_OCM_TOKEN"
+        unset REDHAT_OCM_TOKEN
+        [[ "$UPGRADE_TIMEOUT" =~ ^[1-9][0-9]*[hm]$ ]] || { echo "Invalid upgrade timeout" >&2; exit 1; }
+        timeout --kill-after=30s "$UPGRADE_TIMEOUT" python3 -I -u hack/platform_upgrade.py "$(results.upgrade-version.path)"

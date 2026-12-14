@@ -15,9 +15,9 @@ echo "Test: sap-browser-image task"
 echo "============================================"
 
 TASK=../../.tekton/tasks/sap-browser-image-task.yaml
-REPOSITORY=quay.apps.eic.ocp.sap.local/sap_elm_eic/sap-browser
-REGISTRY_HOST=quay.apps.eic.ocp.sap.local
-ROBOT_USER='sap_elm_eic+pipeline'
+REPOSITORY=quay.example.com/example-team/sap-browser
+REGISTRY_HOST=quay.example.com
+ROBOT_USER='example-team+pipeline'
 ROBOT_PASSWORD='FAKE-ROBOT-PASSWORD-0123'
 POD=pod/sap-browser-pull-check-x1y2z
 STEPS=(compute-tag check-tag build-and-push pull-check)
@@ -55,6 +55,7 @@ setup() {
   CERT_DIR=$(tmp_dir)
   printf -- '-----BEGIN CERTIFICATE-----\nFAKE\n-----END CERTIFICATE-----\n' > "${CERT_DIR}/ca.crt"
   MODE=auto
+  SKIP=false
   IMAGE=""
   FAKE_SKOPEO_RC=0
   FAKE_SKOPEO_STDERR=""
@@ -97,7 +98,7 @@ done
 # Run one step (the step env as in the Task; extract_task_script.py
 # substitutes params in the script only). Extra args go to run_task.
 export_step_env() {
-  export SAP_BROWSER_MODE="${MODE}" RUNNER_IMAGE="${IMAGE}" IMAGE_REPOSITORY="${REPOSITORY}" \
+  export SKIP SAP_BROWSER_MODE="${MODE}" RUNNER_IMAGE="${IMAGE}" IMAGE_REPOSITORY="${REPOSITORY}" \
     PUSH_SECRET_NAME=eic-quay-robot STATE_DIR REGISTRY_CERT_DIR="${CERT_DIR}" \
     REGISTRY_USERNAME REGISTRY_PASSWORD
 }
@@ -218,8 +219,9 @@ if task["metadata"]["name"] != "sap-browser-image":
 params = {p["name"]: p.get("default", MISSING) for p in spec["params"]}
 expected = {
     "mode": MISSING,
+    "skip": "false",
     "image": "",
-    "repository": "quay.apps.eic.ocp.sap.local/sap_elm_eic/sap-browser",
+    "repository": "",
     "pushSecretName": "eic-quay-robot",
 }
 if params.keys() != expected.keys():
@@ -242,6 +244,10 @@ env = {}
 for step in [spec.get("stepTemplate", {})] + spec["steps"]:
     for e in step.get("env", []):
         env[e["name"]] = e
+if env.get("CONFIG_REPOSITORY", {}).get("valueFrom", {}).get("configMapKeyRef") != {
+    "name": "sap-browser-config", "key": "repository", "optional": True
+}:
+    errors.append("CONFIG_REPOSITORY must come from sap-browser-config.repository")
 for name in ("REGISTRY_USERNAME", "REGISTRY_PASSWORD"):
     ref = env.get(name, {}).get("valueFrom", {}).get("secretKeyRef", {})
     # optional: with mode disabled or a given image the Secret is not needed
@@ -288,6 +294,14 @@ expect_success
 [[ ! -s "${FAKE_TOOL_LOG}" ]] || fail "no tool may run: $(cat "${FAKE_TOOL_LOG}")"
 grep -qF "browser automation disabled" <<< "${ALL_OUT}" || { echo "${ALL_OUT}"; fail "disabled message not printed"; }
 echo "✅ PASS: disabled_returns_empty"
+
+setup
+SKIP=true
+IMAGE=registry.example.com/team/sap-browser:dev-7
+run_all
+expect_success
+[[ -z "$(result image)" && ! -s "$FAKE_TOOL_LOG" ]] || fail "skip must bypass the image"
+echo "✅ PASS: skip_eic_returns_empty"
 
 # Test case: given_image_passes_through
 echo ""
@@ -346,6 +360,29 @@ run_step compute-tag
 expect_success
 [[ "$(candidate)" != "${THIRD}" ]] || fail "a change in package-lock.json must change the tag"
 [[ "$(candidate)" == "$(expected_image)" ]] || fail "image should be '$(expected_image)', got '$(candidate)'"
+# Namespace configuration is used only when there is no explicit repository.
+check_repository_config() {
+  local CONFIG_REPOSITORY="$REPOSITORY"
+  local REPOSITORY=""
+  export CONFIG_REPOSITORY
+  setup
+  run_step compute-tag
+  expect_success
+  [[ $(candidate) == "$CONFIG_REPOSITORY":sap-browser-* ]] || fail "ignored ConfigMap repository"
+  setup
+  CONFIG_REPOSITORY=""
+  run_step compute-tag
+  expect_no_image "missing repository"
+  grep -qF 'sap-browser-config.repository' <<< "$TASK_OUT" || fail "missing configuration hint"
+  setup
+  CONFIG_REPOSITORY=quay.example.com/other/runner
+  REPOSITORY=quay.example.com/override/runner
+  run_step compute-tag
+  expect_success
+  [[ $(candidate) == "$REPOSITORY":sap-browser-* ]] || fail "ignored repository override"
+}
+check_repository_config
+
 # The repository is validated (it ends up in a Pod manifest)
 setup
 REPOSITORY_SAVED="${REPOSITORY}"

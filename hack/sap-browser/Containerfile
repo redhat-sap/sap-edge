@@ -18,7 +18,7 @@ RUN npm ci --ignore-scripts \
     && rm -rf /tmp/awscliv2.zip /tmp/aws \
     && rm -rf /var/lib/apt/lists/* \
     && chmod -R a+rX /ms-playwright
-COPY hack/sap-browser/ ./
+COPY hack/sap-browser/entrypoint.sh hack/sap-browser/*.mjs ./
 # OpenShift supplies an arbitrary non-root UID. Runtime writes go to /tmp.
 USER 1001
 ENTRYPOINT ["/usr/bin/dumb-init", "--", "/bin/bash", "/opt/sap-browser/entrypoint.sh"]

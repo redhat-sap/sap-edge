@@ -410,6 +410,7 @@ if ("ServiceAccount", runner) not in docs:
     errors.append(f"ServiceAccount {runner} missing")
 want_rules = [
     {"apiGroups": ["tekton.dev"], "resources": ["pipelineruns", "taskruns", "customruns"], "verbs": ["get"]},
+    {"apiGroups": ["openshift-pipelines.org"], "resources": ["approvaltasks"], "verbs": ["get", "patch"]},
     {"apiGroups": [""], "resources": ["services"], "verbs": ["create", "get", "delete"]},
     {"apiGroups": ["route.openshift.io"], "resources": ["routes"], "verbs": ["create", "get", "delete"]},
     {"apiGroups": [""], "resources": ["serviceaccounts"], "verbs": ["get", "patch"], "resourceNames": [runner]},
@@ -493,6 +494,10 @@ expected_params = {
     "sessionMinutes": "",
     "loginMinutes": "",
     "keepAliveMinutes": "10",
+    "platform": "hcp",
+    "ingressDomain": "",
+    "sharedFsStorageClass": "",
+    "autoApprove": "false",
     "skipTeardown": "false",
 }
 if params.keys() != expected_params.keys():
@@ -557,6 +562,10 @@ values = {
     "SAP_BROWSER_SESSION_MINUTES": "$(params.sessionMinutes)",
     "SAP_BROWSER_LOGIN_MINUTES": "$(params.loginMinutes)",
     "SAP_BROWSER_KEEP_ALIVE_MINUTES": "$(params.keepAliveMinutes)",
+    "SAP_BROWSER_PLATFORM": "$(params.platform)",
+    "INGRESS_DOMAIN": "$(params.ingressDomain)",
+    "SHARED_FS_STORAGE_CLASS": "$(params.sharedFsStorageClass)",
+    "SAP_BROWSER_AUTO_APPROVE": "$(params.autoApprove)",
     "SKIP_TEARDOWN": "$(params.skipTeardown)",
     "SAP_BROWSER_RESULT_PATH": "$(results.outcome.path)",
     "SAP_BROWSER_DEPLOY_OUTCOME_PATH": "$(results.deployOutcome.path)",
@@ -581,20 +590,23 @@ for name in configmap_refs:
 elm_url_ref = {"name": "SAP_ELM_URL_FROM_SECRET", "valueFrom": {"secretKeyRef": {"name": "$(params.elmUrlSecretName)", "key": "url", "optional": True}}}
 if env.get("SAP_ELM_URL_FROM_SECRET") != elm_url_ref:
     errors.append(f"env SAP_ELM_URL_FROM_SECRET should come from the optional Secret elmUrlSecretName (key url), got {env.get('SAP_ELM_URL_FROM_SECRET')}")
-expected_names = set(values) | set(field_refs) | secret_refs | configmap_refs | {"SAP_ELM_URL_FROM_SECRET"}
+artifact_ref = {"name": "sap-browser-config", "key": "artifacts", "optional": True}
+if env.get("SAP_BROWSER_ARTIFACTS", {}).get("valueFrom", {}).get("configMapKeyRef") != artifact_ref:
+    errors.append("SAP_BROWSER_ARTIFACTS must come from sap-browser-config.artifacts")
+expected_names = {"SAP_BROWSER_ARTIFACTS"} | set(values) | set(field_refs) | secret_refs | configmap_refs | {"SAP_ELM_URL_FROM_SECRET"}
 if set(env) != expected_names:
     errors.append(f"unexpected/missing env: extra {sorted(set(env) - expected_names)}, missing {sorted(expected_names - set(env))}")
 
 # Every variable the HCP session reads must be set by the task, except the
-# session dir (entrypoint.sh), the debug switches it refuses, the storage
-# class (default nfs-rwx) and the hub Secret (the HCP profile ignores the hub).
+# session dir (entrypoint.sh), the debug switches it refuses, and the hub
+# Secret (the HCP profile ignores the hub).
 read = set(re.findall(r"\benv\.([A-Z][A-Z0-9_]*)", sources))
 read |= set(re.findall(r"\benv\[\s*'([A-Z][A-Z0-9_]*)'\s*\]", sources))
 read |= set(re.findall(r"flag\(env,\s*'([A-Z][A-Z0-9_]*)'\)", sources))
 for line in sources.splitlines():
     if re.search(r"for \(const key of \[", line):
         read.update(re.findall(r"'([A-Z][A-Z0-9_]*)'", line))
-not_from_task = {"SAP_BROWSER_SESSION_DIR", "PWDEBUG", "DEBUG", "SHARED_FS_STORAGE_CLASS", "HUB_KUBECONFIG_SECRET_NAME"}
+not_from_task = {"SAP_BROWSER_SESSION_DIR", "PWDEBUG", "DEBUG", "HUB_KUBECONFIG_SECRET_NAME"}
 missing = sorted(read - not_from_task - set(env))
 if missing:
     errors.append(f"the HCP session reads env the task does not set: {missing}")

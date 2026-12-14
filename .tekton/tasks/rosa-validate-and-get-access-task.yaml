@@ -78,6 +78,7 @@ spec:
             secretKeyRef:
               name: $(params.postgresAdminPasswordSecretName)
               key: POSTGRES_ADMIN_PASSWORD
+              optional: true
         - name: TERRAFORM_STATE_S3_BUCKET
           value: "$(params.terraformStateS3Bucket)"
         - name: TERRAFORM_STATE_S3_KEY
@@ -539,21 +540,8 @@ spec:
           echo "  Port: ${POSTGRES_PORT}"
           echo "  Database: ${POSTGRES_DB}"
           echo "  Username: ${POSTGRES_USER}"
-          echo "  Password: ${POSTGRES_ADMIN_PASSWORD}"
           echo "  SSL Mode: require"
-          echo ""
-          
-          # URL-encode password for connection string
-          POSTGRES_PASSWORD_ENCODED=$(echo -n "${POSTGRES_ADMIN_PASSWORD}" | jq -sRr @uri)
-          
-          echo "Connection String (with SSL):"
-          echo "  postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD_ENCODED}@${POSTGRES_ENDPOINT}:${POSTGRES_PORT}/${POSTGRES_DB}?sslmode=require"
-          echo ""
-          
-          echo "Test Connection from Pod:"
-          echo "  oc run -it --rm pg-test --image=postgres:15 --restart=Never -- \\"
-          echo "    psql \"postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD_ENCODED}@${POSTGRES_ENDPOINT}:${POSTGRES_PORT}/${POSTGRES_DB}?sslmode=require\" \\"
-          echo "    -c \"SELECT version();\""
+          echo "  Password available in the configured PostgreSQL Secret."
           echo ""
           echo "Download RDS CA Certificate:"
           echo "  curl -sL https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem -o rds-ca-bundle.pem"

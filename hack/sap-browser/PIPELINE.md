@@ -1,7 +1,7 @@
 <!--
 SPDX-FileCopyrightText: 2026 SAP edge team
 SPDX-License-Identifier: Apache-2.0
-cspell:words Containerfile ocpxu portforward
+cspell:words Containerfile portforward
 -->
 
 # SAP browser automation in the pipelines
@@ -14,6 +14,100 @@ then to SAP in the browser shown, and Playwright continues in that session. When
 `sapBrowserAutoApprove` is `"true"` (default in the single-EIC HCP pipeline),
 the session also auto-approves the first three ApprovalTasks once their
 automated part finishes; `approval-teardown` always stays manual.
+
+## Browser configuration
+
+For HCP KubeVirt, ARO, ARO HCP, ROSA and ROKS, create a `sap-browser-config`
+ConfigMap in each pipeline namespace **before updating the browser Tasks**.
+The examples below are fictional. Store your version outside Git, for example
+in `.sap-browser/sap-browser-config.yaml`.
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sap-browser-config
+data:
+  repository: quay.example.com/example-team/sap-browser
+  artifacts: |
+    [
+      {"pkg":"ExampleApis","artifact":"filterApi"},
+      {"pkg":"ExampleApis","artifact":"sampleApi"},
+      {"pkg":"ExampleFlows","artifact":"sampleFlow"},
+      {"pkg":"ExampleData","artifact":"dataFlow"}
+    ]
+```
+
+```bash
+oc -n "$PIPELINE_NAMESPACE" apply -f .sap-browser/sap-browser-config.yaml
+```
+
+- Set `artifacts` to the ordered JSON list of the package IDs and artifact
+  names that serve the endpoint tests. Use unique artifact names. Each identifier
+  starts with a letter, digit or underscore and can also contain dots and hyphens.
+  During automatic deployment the browser reads `SAP_BROWSER_ARTIFACTS` from this
+  key and uses the same list for deployment and status checks. Missing or invalid
+  configuration triggers manual handover before the browser changes SAP resources.
+  Inspect mode and standalone teardown do not need this key.
+- Set `repository` to the runner image repository without a tag for automatic
+  builds. The image Task's explicit `repository` parameter takes precedence.
+  A supplied `sapBrowserImage` bypasses the build entirely. Without a repository
+  or a prebuilt image, the build Task leaves the browser on the manual path.
+- Keep credentials in the existing Secrets. The ConfigMap is readable by
+  namespace users with access to ConfigMaps. Image and artifact names can
+  appear in task logs. Keep logs and browser captures private.
+
+For migration, copy the existing runner repository and the ordered `pkg` and
+`artifact` pairs from your previous deployment into these keys. Update
+`sap-browser-image` and the applicable `hcp-sap-browser` or `roks-sap-browser`
+Task together with the checkout. Rebuild any pinned images containing old
+tenant-specific files. Start a new PipelineRun to read the updated configuration.
+
+## ROSA and standard ARO
+
+The [ROSA example](../../.tekton-examples/rosa-ossm3-single-eic-validation-run.yaml)
+and [standard ARO example](../../.tekton-examples/aro-ossm3-single-eic-validation-run.yaml)
+enable `sapBrowserMode: "auto"`. Both pipeline definitions default to
+`disabled` for existing manual runs. The [ARO HCP example](../../.tekton-examples/aro-hcp-ossm3-single-eic-validation-run.yaml)
+also enables SAP browser automation, internal services and the Azure load
+balancer. It uses a run-specific restricted Secret and temporary admin credentials.
+See [ARO HCP setup and upgrades](../../bicep/aro-hcp.md#sap-browser-and-platform-upgrades).
+
+1. Install the updated pipeline and task definitions in the pipeline namespace.
+   Apply `hack/sap-browser/hcp-runner-rbac.yaml` and configure `sap-elm-url`
+   (key `url`) or pass `sapElmUrl`. Keep the example's `taskRunSpecs` so only
+   the browser session runs as `hcp-sap-browser-runner`.
+2. Keep `deployPostgres`, `deployRedis` and `deployQuay` set to `"false"`.
+   ELM uses **Internal** for both database and datastore and leaves their
+   storage classes blank. **Replicate Container Images** stays off. No target
+   Quay robot, database credentials or TLS files are needed by the browser.
+   The browser pod itself needs a runner image. Provide `sapBrowserImage` to
+   use a prebuilt image or use the existing CI build on eic's Quay described
+   in [One-time setup](#one-time-setup).
+3. ROSA uses the AWS load balancer provider and turns off **Enable Shared File
+   System**. ARO uses Azure and defaults to `sapSharedFsStorageClass: "azurefile-csi"`.
+   Set that parameter to your shared storage class or `""` to disable it.
+   The Tekton workspace PVC is independent of these EIC settings.
+4. Open the Route in the `sap-browser-session` log and sign in to OpenShift and
+   SAP. The browser registers the Edge Node, exchanges the ELM and EIC bundles
+   through the existing bucket, deploys EIC and the test iFlows, and handles
+   any [configured upgrade](#eic-version-selection). With `sapBrowserAutoApprove`
+   enabled it can approve deployment and Round 2. Teardown always needs human
+   approval. After approval, the cluster teardown waits for the browser to
+   finish its ELM cleanup. Check the log for manual steps if it hands over.
+
+The optional [platform upgrade round](../../.tekton/README.md#optional-platform-upgrade-and-endpoint-tests)
+runs after baseline tests and before the browser can start an EIC upgrade.
+It leaves the existing approval names unchanged.
+
+`sap-browser-cluster-access` reads the ingress domain and Edge Node ID from
+the target cluster. The per-run Role grants `get` only on the generated
+`edgelm-kubeconfig-generated-<cluster>` Secret in the pipeline namespace.
+The browser workspace exposes only `hack/sap-browser`. A final task removes the
+Role and binding. Both have a PipelineRun owner reference for garbage collection.
+With `skipEicValidation: "true"` the ELM bundle step remains manual.
+
+## HCP workflow
 
 **ROKS:** `roks-ossm3-single-eic-validation-pipeline` has its own browser tasks with the same
 image; see
@@ -102,11 +196,11 @@ proxy run hands over at "Add Edge Node": add it by hand with the proxy settings.
 In the pipeline namespace (`sap-elm-eic-validation` on `eic`):
 
 1. **Runner image.** `sap-browser-image` builds `hack/sap-browser/Containerfile`
-   and pushes it to `quay.apps.eic.ocp.sap.local/sap_elm_eic/sap-browser`
+   and pushes it to the [configured repository](#browser-configuration)
    (tag `sap-browser-<content hash>`) when that tag is missing, then checks that
    the cluster nodes can pull it (see
    [SAP browser runner image](../../.tekton/README.md#sap-browser-runner-image)).
-   Before the first run, the repository `sap_elm_eic/sap-browser` must exist and
+   Before the first run, the configured runner repository must exist and
    be public on eic's Quay (pulls need no pull secret), and the robot account of
    the Secret `eic-quay-robot` needs Write on it (its Creator role does not cover
    a repository someone else created). The nodes must trust the Quay CA. If
@@ -118,7 +212,7 @@ In the pipeline namespace (`sap-elm-eic-validation` on `eic`):
 2. **The two Quay Secrets `<hub>-quay-robot`**, one per hub: `eli-quay-robot`
    and `eic-quay-robot`, with the keys `registry` (the "Local Container Registry
    URL" for "Add Edge Node", for example
-   `quay.apps.eli.ocpxu01.sap/sap_elm_eic/eic_validation`), `username`,
+   `quay.hub.example.com/example-team/examples`), `username`,
    `password` (a robot account with write access to that repository) and
    `ca.crt` (the CA of that Quay's certificate). The deploy session uses the
    Secret of the run's `hubClusterName`, so the hosted cluster pulls the EIC
@@ -161,15 +255,15 @@ In the pipeline namespace (`sap-elm-eic-validation` on `eic`):
 Each hub (`eli`, `eic`) has its own Quay. Do steps 1, 3 and 4 for each hub; the
 Secrets always go into the pipeline namespace on `eic`, where the pipeline runs.
 
-1. **Robot account.** In the hub's Quay organization (`sap_elm_eic`): Robot
-   accounts → Create robot account, for example `elm_eic_validation`, and add it
+1. **Robot account.** In the hub's Quay organization (`example-team`): Robot
+   accounts → Create robot account, for example `example-robot`, and add it
    to a team with the **Creator** role (or to `owners`). ELM's image replication
    pushes into a new repository per Edge Node below the registry path
-   (`eic_validation/<edge node ID>/…`), so Write on existing repositories is not
+   (`examples/<edge node ID>/…`), so Write on existing repositories is not
    enough: the robot must be able to create repositories. Copy its username
-   (`sap_elm_eic+elm_eic_validation`) and token (gear menu → View credentials).
+   (`example-team+example-robot`) and token (gear menu → View credentials).
 2. **Runner repository** (`eic` only). Create the repository
-   `sap_elm_eic/sap-browser`, set it to Public, and give the `eic` robot Write
+   `example-team/sap-browser`, set it to Public, and give the `eic` robot Write
    on it (repository Settings → User and robot permissions): the Creator role
    only covers repositories the robot created itself.
 3. **CA of the hub's Quay**, with `oc` logged in to that hub:
@@ -191,7 +285,7 @@ Secrets always go into the pipeline namespace on `eic`, where the pipeline runs.
 
    ```zsh
    HUB=eli
-   REGISTRY=quay.apps.eli.ocpxu01.sap/sap_elm_eic/eic_validation   # "Local Container Registry URL"
+   REGISTRY=quay.hub.example.com/example-team/examples   # "Local Container Registry URL"
    read "QUAY_USER?Robot username ($HUB): "
    read -s "QUAY_TOKEN?Robot token ($HUB): "; echo
    oc -n sap-elm-eic-validation create secret generic $HUB-quay-robot \
@@ -205,7 +299,7 @@ Secrets always go into the pipeline namespace on `eic`, where the pipeline runs.
    ```
 
    Repeat with `HUB=eic` and `eic`'s registry path
-   (`quay.apps.eic.ocp.sap.local/sap_elm_eic/eic_validation`).
+   (`quay.example.com/example-team/examples`).
 5. **Node trust** (`eic`). The runner pods pull the image from `eic`'s Quay. If
    `eic`'s nodes do not trust that CA yet, add it to the cluster's image
    configuration once (`image.config.openshift.io/cluster`,
