@@ -121,6 +121,10 @@ spec:
       type: string
       default: 'false'
       description: true skips the ELM teardown part in phase run (the cluster stays, and so do its ELM entries)
+    - name: autoApprove
+      type: string
+      default: 'false'
+      description: true auto-approves the deploy, upgrade, and route ApprovalTasks in phase run when the browser step succeeds (approval-teardown stays manual)
   results:
     - name: outcome
       description: >-
@@ -332,6 +336,8 @@ spec:
           value: $(params.keepAliveMinutes)
         - name: SKIP_TEARDOWN
           value: $(params.skipTeardown)
+        - name: SAP_BROWSER_AUTO_APPROVE
+          value: $(params.autoApprove)
         - name: SAP_BROWSER_RESULT_PATH
           value: $(results.outcome.path)
         - name: SAP_BROWSER_DEPLOY_OUTCOME_PATH

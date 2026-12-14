@@ -45,6 +45,7 @@ expected = {
     "sapEicKeyAlias": "slv-ic",
     "sapEicInstallVersion": "",
     "sapEicUpgradeVersion": "",
+    "sapBrowserAutoApprove": "true",
 }
 for name, default in expected.items():
     got = params.get(name, {}).get("default", MISSING)
@@ -158,6 +159,7 @@ expected = {
         "params": {**browser_params, "phase": "run",
                    "keepAliveMinutes": "$(params.sapBrowserKeepAliveMinutes)",
                    "skipTeardown": "$(params.skipTeardown)",
+                   "autoApprove": "$(params.sapBrowserAutoApprove)",
                    "clusterEdgeNodeId": "$(tasks.sap-browser-access.results.clusterEdgeNodeId)",
                    "proxyConfigured": "$(tasks.sap-browser-access.results.proxyConfigured)"},
         "workspaces": helper_code_only,
@@ -214,6 +216,14 @@ check(set(tasks.get("teardown-hosted-cluster", {}).get("runAfter", [])) == {"app
 for name, task in tasks.items():
     if task.get("taskRef", {}).get("kind") == "ApprovalTask":
         check("when" not in task, f"ApprovalTask {name} must not carry when")
+
+runner_approver = "system:serviceaccount:$(context.pipelineRun.namespace):hcp-sap-browser-runner"
+for gate_name in ("approval-elm-eic-iflow-deployed", "approval-second-test-round", "approval-route-test-round"):
+    gate = tasks.get(gate_name, {})
+    approvers = {p["name"]: p["value"] for p in gate.get("params", [])}.get("approvers", [])
+    check(runner_approver in approvers, f"{gate_name} approvers must include {runner_approver}")
+teardown_approvers = {p["name"]: p["value"] for p in tasks.get("approval-teardown", {}).get("params", [])}.get("approvers", [])
+check(runner_approver not in teardown_approvers, f"approval-teardown approvers must not include {runner_approver}")
 
 RESULT_REF = re.compile(r"\$\(tasks\.([^.]+)\.results\.")
 # Only sap-browser-session reads sap-browser-access results; wait-sap-browser-deploy

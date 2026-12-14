@@ -72,6 +72,20 @@ export function resolveHighestEicVersion(rawTexts, spec) {
 }
 
 /**
+ * Compare two 3-part release versions (`X.Y.Z`). Returns positive if `a > b`,
+ * negative if `a < b`, `0` if equal, or `null` when either string is not a
+ * plain 3-part release version.
+ */
+export function compareReleaseVersions(a, b) {
+  const ma = /^(\d+)\.(\d+)\.(\d+)$/.exec(String(a ?? '').trim());
+  const mb = /^(\d+)\.(\d+)\.(\d+)$/.exec(String(b ?? '').trim());
+  if (!ma || !mb) return null;
+  const pa = [Number(ma[1]), Number(ma[2]), Number(ma[3])];
+  const pb = [Number(mb[1]), Number(mb[2]), Number(mb[3])];
+  return (pa[0] - pb[0]) || (pa[1] - pb[1]) || (pa[2] - pb[2]);
+}
+
+/**
  * Locate a checkbox by accessible name, falling back to the first UI5 checkbox
  * following a separate label/bdi element with matching text.
  */
@@ -223,13 +237,14 @@ export async function selectDropdownOption(page, trigger, value, { notOfferedMes
   await clickDropdownOption(page, dropdown, value, { notOfferedMessage });
 }
 
-async function clickDeploymentOperation(page, deployment, menuItemText) {
+async function clickDeploymentOperation(page, deployment, menuItemText, { optional = false } = {}) {
   const table = page.getByRole('grid', { name: 'All Deployments', exact: true });
   const deploymentCell = table.getByText(deployment, { exact: true }).first();
   await deploymentCell.waitFor({ state: 'visible' });
 
   // Ignore stale hidden #sap-ui-static popovers left over from earlier Operations opens.
   const menuItem = page.getByText(menuItemText, { exact: true }).filter({ visible: true }).first();
+  const anyMenuItem = page.locator('[role="menuitem"], .sapUiMnuItm').filter({ visible: true }).first();
 
   for (let attempt = 0; attempt < 3; attempt++) {
     const row = table.locator('tr, [role="row"]').filter({ has: page.getByText(deployment, { exact: true }) }).first();
@@ -246,14 +261,42 @@ async function clickDeploymentOperation(page, deployment, menuItemText) {
       await page.getByLabel('Operations', { exact: true }).first().click();
     }
 
-    const appeared = await menuItem.waitFor({ state: 'visible', timeout: 5000 }).then(() => true).catch(() => false);
-    if (appeared) {
-      await menuItem.click();
-      return;
+    if (!optional) {
+      const appeared = await menuItem.waitFor({ state: 'visible', timeout: 5000 }).then(() => true).catch(() => false);
+      if (appeared) {
+        await menuItem.click();
+        return true;
+      }
+      continue;
     }
+
+    const menuOpened = await menuItem.or(anyMenuItem)
+      .waitFor({ state: 'visible', timeout: 5000 })
+      .then(() => true)
+      .catch(() => false);
+    if (!menuOpened) continue;
+
+    const visibleCount = await menuItem.count();
+    const enabled = visibleCount > 0 && await menuItem.evaluate((el) => {
+      const item = el.closest('[role="menuitem"], .sapUiMnuItm') || el;
+      return item.getAttribute('aria-disabled') !== 'true'
+        && !item.hasAttribute('disabled')
+        && !item.classList.contains('sapUiMnuItmDsbl')
+        && !el.classList.contains('sapUiMnuItmDsbl');
+    }).catch(() => false);
+    if (enabled) {
+      await menuItem.click();
+      return true;
+    }
+    await page.keyboard.press('Escape').catch(() => {});
+    return false;
   }
 
+  if (optional) {
+    return false;
+  }
   await menuItem.click();
+  return true;
 }
 
 async function waitForEdgeNodesTableLoaded(
@@ -744,7 +787,20 @@ export const elmPages = {
   },
 
   async upgradeEic(page, { clusterName, deployment, version, log }) {
-    await clickDeploymentOperation(page, deployment, 'Upgrade');
+    const currentStatus = await elmPages.eicDeploymentStatus(page, { clusterName, deployment }).catch(() => null);
+    if (!isAutoVersionSpec(version) && currentStatus?.operation === 'Successful' && currentStatus?.version) {
+      const cmp = compareReleaseVersions(currentStatus.version, version);
+      if (cmp !== null && cmp >= 0) {
+        log?.(`EIC deployment ${deployment} is already at version ${currentStatus.version} (>= target ${version}); skipping upgrade.`);
+        return null;
+      }
+    }
+
+    const opened = await clickDeploymentOperation(page, deployment, 'Upgrade', { optional: true });
+    if (!opened) {
+      log?.(`ELM offers no enabled Upgrade action for EIC deployment ${deployment}; skipping upgrade.`);
+      return null;
+    }
 
     const isMockPage = page.url().startsWith('about:');
     const waitTimeout = isMockPage ? 3000 : 30000;
@@ -752,12 +808,36 @@ export const elmPages = {
     const versionCombo = page.getByRole('combobox', { name: 'Version', exact: true }).first();
     await legacyVersionList.or(versionCombo).waitFor({ state: 'visible', timeout: waitTimeout }).catch(() => {});
 
+    const closeUpgradeDialog = async (dropdownOpen) => {
+      if (dropdownOpen) {
+        await page.keyboard.press('Escape').catch(() => {});
+      }
+      const cancelBtn = page.getByRole('button', { name: 'Cancel', exact: true }).first();
+      if (await cancelBtn.isVisible().catch(() => false)) {
+        await cancelBtn.click().catch(() => {});
+      }
+    };
+
     let targetVersion = version;
     const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     if (await legacyVersionList.isVisible().catch(() => false)) {
       if (isAutoVersionSpec(version)) {
         const offered = await readListOptionTexts(legacyVersionList);
-        targetVersion = resolveHighestEicVersion(offered, version);
+        const sorted = sortReleaseVersionsDesc(offered, version);
+        if (sorted.length === 0) {
+          await closeUpgradeDialog(false);
+          log?.(`No release EIC versions matching "${version}" are offered by ELM for ${deployment}; skipping upgrade.`);
+          return null;
+        }
+        targetVersion = sorted[0];
+        if (currentStatus?.version) {
+          const cmp = compareReleaseVersions(currentStatus.version, targetVersion);
+          if (cmp !== null && cmp >= 0) {
+            await closeUpgradeDialog(false);
+            log?.(`EIC deployment ${deployment} is already at version ${currentStatus.version} (>= highest offered ${targetVersion} for "${version}"); skipping upgrade.`);
+            return null;
+          }
+        }
         log?.(`Resolved EIC upgrade version for "${version}": ${targetVersion}`);
       }
       const versionPattern = new RegExp(`^\\s*${escapeRegExp(targetVersion)}(?:\\s|$)`);
@@ -777,7 +857,21 @@ export const elmPages = {
       const dropdown = await openDropdown(page, versionTrigger);
       if (isAutoVersionSpec(version)) {
         const offered = await readListOptionTexts(dropdown.list);
-        targetVersion = resolveHighestEicVersion(offered, version);
+        const sorted = sortReleaseVersionsDesc(offered, version);
+        if (sorted.length === 0) {
+          await closeUpgradeDialog(true);
+          log?.(`No release EIC versions matching "${version}" are offered by ELM for ${deployment}; skipping upgrade.`);
+          return null;
+        }
+        targetVersion = sorted[0];
+        if (currentStatus?.version) {
+          const cmp = compareReleaseVersions(currentStatus.version, targetVersion);
+          if (cmp !== null && cmp >= 0) {
+            await closeUpgradeDialog(true);
+            log?.(`EIC deployment ${deployment} is already at version ${currentStatus.version} (>= highest offered ${targetVersion} for "${version}"); skipping upgrade.`);
+            return null;
+          }
+        }
         log?.(`Resolved EIC upgrade version for "${version}": ${targetVersion}`);
       }
       const versionPattern = new RegExp(`^\\s*${escapeRegExp(targetVersion)}(?:\\s|$)`);

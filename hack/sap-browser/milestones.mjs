@@ -184,3 +184,76 @@ export async function getTaskRunState(read, {
   }
   return 'pending';
 }
+
+/**
+ * Approve an active OpenShift Pipelines `ApprovalTask` on behalf of `approverName`
+ * by JSON-patching its entry in `spec.approvers` to `input: "approve"`.
+ */
+export async function approveApprovalGate(client, {
+  pipelineRun,
+  pipelineRunUID,
+  approvalTaskName,
+  approverName,
+  retryAttempts = 5,
+  retryDelayMs = 1000,
+  signal,
+} = {}) {
+  assertAborted(signal);
+  const run = await client.get('pipelinerun', pipelineRun);
+  assertAborted(signal);
+  readRunInfo(run, pipelineRunUID);
+
+  const childRef = run.status?.childReferences?.find((child) =>
+    child.pipelineTaskName === approvalTaskName && child.kind === 'CustomRun');
+  if (!childRef) {
+    throw new SetupError(`Approval gate ${approvalTaskName} is not active.`);
+  }
+
+  const customRun = await client.get('customrun', childRef.name);
+  assertAborted(signal);
+  const ownedByRun = customRun.metadata?.ownerReferences?.some((owner) => owner.uid === pipelineRunUID);
+  if (!ownedByRun) {
+    throw new SetupError('CustomRun does not belong to the expected PipelineRun.');
+  }
+
+  const condition = customRun.status?.conditions?.find((cond) => cond.type === 'Succeeded');
+  if (condition?.status === 'True') {
+    return 'already-approved';
+  }
+  if (condition?.status === 'False') {
+    return 'already-rejected';
+  }
+
+  let approvalTask;
+  const maxAttempts = Math.max(1, retryAttempts);
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    assertAborted(signal);
+    try {
+      approvalTask = await client.get('approvaltask', childRef.name);
+      break;
+    } catch (error) {
+      if (attempt === maxAttempts) {
+        throw error;
+      }
+      await sleepWithAbort(retryDelayMs, signal);
+    }
+  }
+  assertAborted(signal);
+
+  const approvers = approvalTask?.spec?.approvers ?? [];
+  const idx = approvers.findIndex((entry) => entry?.name === approverName);
+  if (idx === -1) {
+    throw new SetupError(`Approver ${approverName} is not listed on approval gate ${approvalTaskName}.`);
+  }
+  if (approvers[idx]?.input === 'approve') {
+    return 'already-approved';
+  }
+
+  await client.patch(
+    'approvaltask',
+    childRef.name,
+    [{ op: 'replace', path: `/spec/approvers/${idx}/input`, value: 'approve' }],
+    { contentType: 'application/json-patch+json' },
+  );
+  return 'approved';
+}

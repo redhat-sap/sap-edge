@@ -599,3 +599,148 @@ test('unbounded_login_redirects_from_uaa_home_back_to_elm', async () => folderTe
   assert.deepEqual(gotoUrls, [ELM, ELM]);
   assert.ok(h.logs.some((line) => line.includes('SAP login landed on the UAA home page; redirecting back to ELM.')));
 }));
+
+test('auto_approve_approves_deploy_upgrade_and_route_gates_leaving_teardown_manual', async () => folderTest(async (directory) => {
+  const cluster = createFakeCluster({
+    'approval-elm-eic-iflow-deployed': null,
+    'approval-second-test-round': null,
+    'approval-route-test-round': null,
+    'approval-teardown': 'True',
+  });
+  const approverName = 'system:serviceaccount:sap-edge-ci:hcp-sap-browser-runner';
+  for (const gate of ['approval-elm-eic-iflow-deployed', 'approval-second-test-round', 'approval-route-test-round']) {
+    cluster.resources.set(`approvaltask/cr-${gate}`, {
+      spec: { approvers: [{ name: 'mjiao', input: 'pending' }, { name: approverName, input: 'pending' }] },
+    });
+  }
+  // Teardown intentionally excludes the runner SA.
+  cluster.resources.set('approvaltask/cr-approval-teardown', {
+    spec: { approvers: [{ name: 'mjiao', input: 'pending' }] },
+  });
+
+  const approvedGates = [];
+  const h = harness({ cluster });
+  h.deps.client.patch = async (kind, name, body, opts) => {
+    assert.equal(kind, 'approvaltask');
+    assert.equal(opts?.contentType, 'application/json-patch+json');
+    const gate = name.replace(/^cr-/, '');
+    approvedGates.push(gate);
+    cluster.setGate(gate, 'True');
+    return {};
+  };
+
+  const outcome = await main(environment(directory, {
+    SAP_EIC_UPGRADE_VERSION: '8.49.1',
+    SAP_BROWSER_AUTO_APPROVE: 'true',
+  }), h.deps);
+
+  assert.equal(outcome, 'edge-node-deleted');
+  assert.deepEqual(approvedGates, [
+    'approval-elm-eic-iflow-deployed',
+    'approval-second-test-round',
+    'approval-route-test-round',
+  ]);
+  assert.ok(h.logs.some((l) => l.includes('Auto-approved approval-elm-eic-iflow-deployed')));
+  assert.ok(h.logs.some((l) => l.includes('Auto-approved approval-second-test-round')));
+  assert.ok(h.logs.some((l) => l.includes('Auto-approved approval-route-test-round')));
+}));
+
+test('auto_approve_skips_gate_on_handover_and_tolerates_rbac_error', async () => folderTest(async (directory) => {
+  // Part A: handover skips auto-approval for failed stage
+  const dirA = await mkdtemp(join(directory, 'handover-'));
+  const clusterA = createFakeCluster({
+    'approval-elm-eic-iflow-deployed': 'True',
+    'approval-second-test-round': null,
+    'approval-route-test-round': 'True',
+    'approval-teardown': 'True',
+  });
+  const approvedA = [];
+  let upgradeEntered = false;
+  const hA = harness({
+    cluster: clusterA,
+    flows: {
+      async deploy() { throw new Error('deploy hand over'); },
+      async upgrade() { upgradeEntered = true; throw new Error('upgrade hand over'); },
+    },
+    deps: {
+      async approveApprovalGate(client, { approvalTaskName }) {
+        approvedA.push(approvalTaskName);
+        return 'approved';
+      },
+    },
+  });
+  const runningA = main(environment(dirA, {
+    SAP_EIC_UPGRADE_VERSION: '8.49.1',
+    SAP_BROWSER_AUTO_APPROVE: 'true',
+  }), hA.deps);
+  await waitForState(dirA, 'failed');
+  await finishSession(dirA);
+  while (!upgradeEntered) {
+    await delay(5);
+  }
+  await waitForState(dirA, 'failed');
+  await finishSession(dirA);
+  assert.equal(await runningA, 'edge-node-deleted');
+  assert.deepEqual(approvedA, []);
+  assert.ok(hA.logs.some((l) => l.includes('Skipping auto-approval of approval-elm-eic-iflow-deployed')));
+  assert.ok(hA.logs.some((l) => l.includes('Skipping auto-approval of approval-second-test-round')));
+
+  // Part B: non-fatal fallback on RBAC 403 / SetupError from approveApprovalGate
+  const dirB = await mkdtemp(join(directory, 'rbac-'));
+  const clusterB = createFakeCluster({
+    'approval-elm-eic-iflow-deployed': null,
+    'approval-second-test-round': 'True',
+    'approval-route-test-round': 'True',
+    'approval-teardown': 'True',
+  });
+  const hB = harness({
+    cluster: clusterB,
+    deps: {
+      async approveApprovalGate(client, { approvalTaskName }) {
+        if (approvalTaskName === 'approval-elm-eic-iflow-deployed') {
+          throw new SetupError('Cannot patch approvaltask/cr-approval-elm-eic-iflow-deployed.');
+        }
+        return 'approved';
+      },
+    },
+  });
+  const outcomeB = await main(environment(dirB, {
+    SAP_EIC_UPGRADE_VERSION: '',
+    SAP_BROWSER_AUTO_APPROVE: 'true',
+  }), hB.deps);
+  assert.equal(outcomeB, 'edge-node-deleted');
+  assert.ok(hB.logs.some((l) => l.includes('Could not auto-approve approval-elm-eic-iflow-deployed')));
+}));
+
+test('auto_approve_without_upgrade_version_still_approves_round2_and_route_gates', async () => folderTest(async (directory) => {
+  const cluster = createFakeCluster({
+    'approval-elm-eic-iflow-deployed': null,
+    'approval-second-test-round': null,
+    'approval-route-test-round': null,
+    'approval-teardown': 'True',
+  });
+  const approvedGates = [];
+  const h = harness({
+    cluster,
+    deps: {
+      async approveApprovalGate(client, { approvalTaskName }) {
+        approvedGates.push(approvalTaskName);
+        cluster.setGate(approvalTaskName, 'True');
+        return 'approved';
+      },
+    },
+  });
+  const outcome = await main(environment(directory, {
+    SAP_EIC_INSTALL_VERSION: '',
+    SAP_EIC_UPGRADE_VERSION: '',
+    SAP_BROWSER_AUTO_APPROVE: 'true',
+  }), h.deps);
+  assert.equal(outcome, 'edge-node-deleted');
+  assert.deepEqual(approvedGates, [
+    'approval-elm-eic-iflow-deployed',
+    'approval-second-test-round',
+    'approval-route-test-round',
+  ]);
+  assert.ok(!h.calls.some((c) => Array.isArray(c) && c[0] === 'flow:upgrade'));
+  assert.equal(await readFile(join(directory, 'upgrade-outcome'), 'utf8'), 'not-run');
+}));

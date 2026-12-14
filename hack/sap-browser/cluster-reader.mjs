@@ -10,6 +10,7 @@ const resourcePaths = {
   pipelinerun: '/apis/tekton.dev/v1',
   taskrun: '/apis/tekton.dev/v1',
   customrun: '/apis/tekton.dev/v1beta1',
+  approvaltask: '/apis/openshift-pipelines.org/v1alpha1',
   secret: '/api/v1',
   service: '/api/v1',
   serviceaccount: '/api/v1',
@@ -156,14 +157,14 @@ export function inClusterClient(namespace, { transport = defaultTransport } = {}
     }
   }
 
-  async function patch(kind, name, mergePatch) {
+  async function patch(kind, name, mergePatch, { contentType = 'application/merge-patch+json' } = {}) {
     if (!Object.hasOwn(resourcePaths, kind) || !validName.test(name ?? '')) {
       throw new SetupError('Invalid Kubernetes resource request.');
     }
     try {
       const path = `${resourcePaths[kind]}/namespaces/${namespace}/${kind}s/${name}`;
       const response = await transport('PATCH', path, mergePatch, {
-        'Content-Type': 'application/merge-patch+json',
+        'Content-Type': contentType,
       });
       if (response.status < 200 || response.status >= 300) {
         throw new Error('Kubernetes request failed');

@@ -21,7 +21,7 @@ import { runDeployFlow, runTeardownFlow, runUpgradeFlow } from './elm-flow.mjs';
 import { contextPassword, elmPages, isAutoVersionSpec } from './elm-pages.mjs';
 import { SetupError } from './inputs.mjs';
 import { isPages } from './is-pages.mjs';
-import { getTaskRunState, waitForApprovalGate, waitForPipelineTask } from './milestones.mjs';
+import { approveApprovalGate, getTaskRunState, waitForApprovalGate, waitForPipelineTask } from './milestones.mjs';
 import { openRoute, routeName } from './route.mjs';
 import { s3Client } from './s3.mjs';
 import { waitForFinish, writeStatus } from './session.mjs';
@@ -260,6 +260,7 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
     isSteps = isPages,
     waitForPipelineTask: waitForTask = waitForPipelineTask,
     waitForApprovalGate: waitForGate = waitForApprovalGate,
+    approveApprovalGate: approveGate = approveApprovalGate,
     getTaskRunState: readTaskState = getTaskRunState,
     fetchElmCli: fetchElm = fetchElmCli,
     runElmInit: elmInit = runElmInit,
@@ -632,7 +633,49 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
     if (isChained) {
       const gates = profile.approvalGates ?? {};
       const waitIntervalMs = Math.min(pollMs, keepAliveMs);
+      const approverName = `system:serviceaccount:${options.namespace}:${options.serviceAccount}`;
       let upgradeVersion = options.upgradeVersion ?? '';
+
+      const tryAutoApprove = async (gateName, reason) => {
+        try {
+          const result = await approveGate(client, {
+            pipelineRun,
+            pipelineRunUID,
+            approvalTaskName: gateName,
+            approverName,
+            signal: abort.signal,
+          });
+          if (result === 'already-approved') {
+            log(`Approval gate ${gateName} is already approved.`);
+          } else if (result === 'already-rejected') {
+            log(`Approval gate ${gateName} was already rejected.`);
+          } else {
+            log(`Auto-approved ${gateName} (${reason}).`);
+          }
+          return result;
+        } catch (error) {
+          if (abort.signal.aborted) throw abort.signal.reason;
+          log(`Could not auto-approve ${gateName} (${error?.message || 'unknown error'}); approve it manually to continue.`);
+          return 'manual';
+        }
+      };
+
+      const waitAndAutoApprove = async (gateName, reason) => {
+        await writeStatus(directory, 'waiting-for-pipeline', { ...metadata, pipelineTask: gateName });
+        const gateState = await waitForGate(read, {
+          pipelineRun,
+          pipelineRunUID,
+          approvalTaskName: gateName,
+          signal: abort.signal,
+          intervalMs: waitIntervalMs,
+          waitForPending: true,
+          onWait: () => keepAlive.tick(gateName, 'waiting-for-pipeline'),
+        });
+        if (gateState === 'pending') {
+          return await tryAutoApprove(gateName, reason);
+        }
+        return gateState;
+      };
 
       const deployOutcome = await runPart('deploy', () => flows.deploy({
         ...common,
@@ -655,6 +698,18 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
       }));
       await writeDeployMarker(deployOutcome);
       log(`Browser deploy part finished (${deployOutcome}).`);
+
+      if (options.autoApprove && gates.deploy) {
+        if (deployOutcome === 'deployed') {
+          const deployGate = await waitAndAutoApprove(gates.deploy, 'browser deploy succeeded');
+          if (deployGate === 'run-stopping' || deployGate === 'run-finished') {
+            log(`PipelineRun ended before ${gates.deploy} (${deployGate}). Delete the EIC deployment and Edge Node ${clusterName} in ELM by hand.`);
+            return deployOutcome;
+          }
+        } else {
+          log(`Skipping auto-approval of ${gates.deploy} (deploy outcome: ${deployOutcome}); approve it manually once ready.`);
+        }
+      }
 
       // If installVersion requested an auto pair without reaching deploy resolution (e.g. already deployed),
       // keep the spec so upgradeEic resolves the highest matching release in Round 2.
@@ -701,13 +756,33 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
             }));
           }
           if (partOutcomes.upgrade === 'upgraded' || partOutcomes.upgrade === 'nothing-to-upgrade') {
-            log(`Upgrade part finished (${partOutcomes.upgrade}); ${gates.upgrade} can be approved now.`);
+            if (options.autoApprove) {
+              await tryAutoApprove(gates.upgrade, `browser upgrade ${partOutcomes.upgrade}`);
+            } else {
+              log(`Upgrade part finished (${partOutcomes.upgrade}); ${gates.upgrade} can be approved now.`);
+            }
+          } else if (options.autoApprove) {
+            log(`Skipping auto-approval of ${gates.upgrade} (upgrade outcome: ${partOutcomes.upgrade}); approve it manually once ready.`);
           }
         } else if (upgradeGateState === 'run-stopping' || upgradeGateState === 'run-finished') {
           log(`PipelineRun ended before upgrade (${upgradeGateState}). Delete the EIC deployment and Edge Node ${clusterName} in ELM by hand.`);
           return deployOutcome;
         } else {
           log(`Skipping browser upgrade: ${gates.upgrade} already ended (${upgradeGateState}).`);
+        }
+      } else if (options.autoApprove && gates.upgrade && deployOutcome === 'deployed') {
+        const upgradeGate = await waitAndAutoApprove(gates.upgrade, 'no EIC upgrade configured');
+        if (upgradeGate === 'run-stopping' || upgradeGate === 'run-finished') {
+          log(`PipelineRun ended before ${gates.upgrade} (${upgradeGate}). Delete the EIC deployment and Edge Node ${clusterName} in ELM by hand.`);
+          return deployOutcome;
+        }
+      }
+
+      if (options.autoApprove && gates.route) {
+        const routeGate = await waitAndAutoApprove(gates.route, 'Round 2 tests passed');
+        if (routeGate === 'run-stopping' || routeGate === 'run-finished') {
+          log(`PipelineRun ended before ${gates.route} (${routeGate}). Delete the EIC deployment and Edge Node ${clusterName} in ELM by hand.`);
+          return partOutcomes.upgrade !== 'not-run' ? partOutcomes.upgrade : deployOutcome;
         }
       }
 

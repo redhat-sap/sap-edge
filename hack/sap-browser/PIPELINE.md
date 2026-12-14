@@ -10,8 +10,10 @@ cspell:words Containerfile ocpxu portforward
 drive the SAP Edge Lifecycle Management (ELM) and Integration Suite steps with
 Playwright. Chromium runs on a virtual display in a task pod. You reach it
 through a per-run Route behind the OpenShift OAuth proxy, log in to OpenShift and
-then to SAP in the browser shown, and Playwright continues in that session. The
-approval gates stay: the automation never approves one.
+then to SAP in the browser shown, and Playwright continues in that session. When
+`sapBrowserAutoApprove` is `"true"` (default in the single-EIC HCP pipeline),
+the session also auto-approves the first three ApprovalTasks once their
+automated part finishes; `approval-teardown` always stays manual.
 
 **ROKS:** `roks-ossm3-single-eic-validation-pipeline` has its own browser tasks with the same
 image; see
@@ -125,11 +127,14 @@ In the pipeline namespace (`sap-elm-eic-validation` on `eic`):
    runner repository and the Secrets: [Quay setup](#quay-setup).
 3. **RBAC:** `oc -n sap-elm-eic-validation apply -f hack/sap-browser/hcp-runner-rbac.yaml`.
    It creates the ServiceAccount `hcp-sap-browser-runner` (gets PipelineRuns,
-   TaskRuns, and `customruns` in `tekton.dev` to read ApprovalTask state, creates
-   and deletes its Route and Service, gets no Secrets namespace-wide) and lets
+   TaskRuns, and `customruns` in `tekton.dev` to read ApprovalTask state,
+   gets/patches `approvaltasks` in `openshift-pipelines.org` for auto-approval of
+   the first three gates, creates and deletes its Route and Service, gets no
+   Secrets namespace-wide) and lets
    the `pipeline` ServiceAccount manage Roles and RoleBindings. **Re-apply this
-   file** in existing namespaces after upgrading to single-session mode so the
-   runner gets `customruns` `get`. `sap-browser-access` creates the per-run Role
+   file** in existing namespaces after upgrading to single-session mode or
+   enabling `sapBrowserAutoApprove` so the runner gets `customruns` `get` and
+   `approvaltasks` `get, patch`. `sap-browser-access` creates the per-run Role
    and RoleBinding `hcp-sap-browser-<hostedClusterName>`, which grant the runner
    `get` on this run's Secrets only: `edgelm-kubeconfig-generated-<cluster>`,
    `eic-credentials-hcp-<cluster>` and `<hubClusterName>-quay-robot`. Kubernetes
@@ -263,7 +268,18 @@ number (`pr-<number>-eic`), which Pipelines as Code fills in.
 | any | `"8.49"` (`X.Y`) or `"auto"` | Round 2 upgrade picks the **highest** matching `X.Y.Z` release offered in ELM's upgrade list. |
 
 If `<major>.<minor>` or `auto` matches fewer than two release versions during
-install (or zero during upgrade), `sap-browser-session` stops and hands over.
+install, `sap-browser-session` stops and hands over. During Round 2 upgrade,
+if the EIC deployment is already at or above the target version, if ELM offers no
+enabled `Upgrade` operation, or if `<major>.<minor>` / `auto` finds no newer
+matching release, `upgradeEic` skips cleanly and reports `nothing-to-upgrade`
+without handing over.
+
+With `sapBrowserAutoApprove` `"true"` (default), after `deploy` finishes as
+`deployed`, after `upgrade` finishes as `upgraded` or `nothing-to-upgrade` (or
+when no upgrade was requested), and when `approval-route-test-round` opens, the
+runner patches its entry on those three ApprovalTasks to `approve` (falling back
+to manual approval on any handover or patch error). `approval-teardown` is never
+auto-approved.
 
 ## Use it
 

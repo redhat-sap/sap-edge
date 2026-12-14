@@ -111,3 +111,21 @@ test('create_409_returns_setup_error_with_exists_code', async () => {
     }
   );
 });
+
+test('patch_supports_approvaltask_and_json_patch', async () => {
+  const requests = [];
+  const transport = async (method, path, body, headers) => {
+    requests.push({ method, path, body, headers });
+    return { status: 200, json: async () => ({ metadata: { name: 'cr-1' } }) };
+  };
+  const client = inClusterClient('test-namespace', { transport });
+
+  const patchOps = [{ op: 'replace', path: '/spec/approvers/6/input', value: 'approve' }];
+  await client.patch('approvaltask', 'cr-1', patchOps, { contentType: 'application/json-patch+json' });
+
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].method, 'PATCH');
+  assert.equal(requests[0].path, '/apis/openshift-pipelines.org/v1alpha1/namespaces/test-namespace/approvaltasks/cr-1');
+  assert.equal(requests[0].headers['Content-Type'], 'application/json-patch+json');
+  assert.deepEqual(requests[0].body, patchOps);
+});
