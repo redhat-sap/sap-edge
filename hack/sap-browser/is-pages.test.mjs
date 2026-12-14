@@ -1360,3 +1360,150 @@ test('deploy_keystore_retries_edit_click_when_first_click_swallowed_by_notificat
     assert.equal(await page.locator('#result').innerText(), 'Edge Integration Cell - pr-176-eic|deployed');
   } finally { await page.close(); }
 });
+
+test('runtime_ready_returns_false_when_default_virtual_host_unavailable', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  const requestedUrls = [];
+  try {
+    await page.route('https://tenant.test/**', (route) => {
+      const url = route.request().url();
+      requestedUrls.push(url);
+      if (url.includes('/shell/admincockpit/rhsno')) {
+        route.fulfill({
+          contentType: 'text/html',
+          body: `
+            <div role="main">
+              <h2>Operate Edge Integration Cell</h2>
+              <button id="refresh-btn">Refresh</button>
+              <button id="refresh-busy-btn" style="display: none">Refresh Busy</button>
+              <section>
+                <h3>Status Information</h3>
+                <div><span>Edge Integration Cell Version</span><span>8.49.19</span></div>
+                <div>
+                  <span>Default Virtual Host Status</span>
+                  <span class="sapUiInvisibleText">Invalid entry</span>
+                  <span>Unavailable</span>
+                </div>
+                <div><span>API Virtual Host Status</span><span>Not Configured</span></div>
+              </section>
+              <section>
+                <h3>Components</h3>
+                <div><span>Message Service</span><span>OK</span></div>
+                <div><span>Policy Engine</span><span>OK</span></div>
+                <div><span>Worker</span><span>OK</span></div>
+              </section>
+            </div>
+            <script>
+              document.getElementById('refresh-btn').onclick = () => {
+                document.getElementById('refresh-busy-btn').style.display = 'inline-block';
+                setTimeout(() => { document.getElementById('refresh-busy-btn').style.display = 'none'; }, 30);
+              };
+            </script>
+          `,
+        });
+        return;
+      }
+      route.fulfill({ contentType: 'text/html', body: '<div>Integration Suite Home</div>' });
+    });
+
+    await page.goto('https://tenant.test/shell/home');
+    const ready = await isPages.runtimeReady(page, { deployment: 'rh-sno' });
+    assert.equal(ready, false);
+    assert.ok(requestedUrls.some((u) => u.includes('/shell/admincockpit/rhsno')));
+    assert.equal(requestedUrls.some((u) => u.includes('/StatusInfo/')), false);
+  } finally { await page.close(); }
+});
+
+test('runtime_ready_returns_false_when_connectivity_host_or_ip_is_na', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  try {
+    await page.route('https://tenant.test/**', (route) => {
+      const url = route.request().url();
+      if (url.includes('/shell/admincockpit/StatusInfo/pr176eic')) {
+        route.fulfill({
+          contentType: 'text/html',
+          body: `
+            <div role="main">
+              <h3>Connectivity</h3>
+              <div><span>Default Virtual Host Status</span><span>Available</span></div>
+              <div><span>Default Virtual Host</span><span>N/A</span></div>
+              <div><span>External IP</span><span>N/A</span></div>
+            </div>
+          `,
+        });
+        return;
+      }
+      if (url.includes('/shell/admincockpit/pr176eic')) {
+        route.fulfill({
+          contentType: 'text/html',
+          body: `
+            <div role="main">
+              <button id="refresh-btn">Refresh</button>
+              <button id="refresh-busy-btn" style="display: none">Refresh Busy</button>
+              <div><span>Default Virtual Host Status</span><span>Available</span></div>
+            </div>
+          `,
+        });
+        return;
+      }
+      route.fulfill({ contentType: 'text/html', body: '<div>Integration Suite Home</div>' });
+    });
+
+    await page.goto('https://tenant.test/shell/home');
+    const ready = await isPages.runtimeReady(page, { deployment: 'pr-176-eic' });
+    assert.equal(ready, false);
+  } finally { await page.close(); }
+});
+
+test('runtime_ready_returns_true_when_connectivity_vhost_and_ip_are_available', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  const requestedUrls = [];
+  try {
+    await page.route('https://tenant.test/**', (route) => {
+      const url = route.request().url();
+      requestedUrls.push(url);
+      if (url.includes('/shell/admincockpit/StatusInfo/pr176eic')) {
+        route.fulfill({
+          contentType: 'text/html',
+          body: `
+            <div role="main">
+              <h3>Connectivity</h3>
+              <div>
+                <span>Default Virtual Host Status</span>
+                <span class="sapUiInvisibleText">Entry successfully validated</span>
+                <span>Available</span>
+              </div>
+              <div><span>Default Virtual Host</span><span>eic.apps.hcp-eli-single-pr176.apps.eli.ocpxu01.sap</span></div>
+              <div><span>External IP</span><span>10.60.0.123</span></div>
+              <div><span>Runtime Location Id</span><span>pr176eic</span></div>
+            </div>
+          `,
+        });
+        return;
+      }
+      if (url.includes('/shell/admincockpit/pr176eic')) {
+        route.fulfill({
+          contentType: 'text/html',
+          body: `
+            <div role="main">
+              <button id="refresh-btn">Refresh</button>
+              <button id="refresh-busy-btn" style="display: none">Refresh Busy</button>
+              <div><span>Default Virtual Host Status</span><span>Available</span></div>
+            </div>
+          `,
+        });
+        return;
+      }
+      route.fulfill({ contentType: 'text/html', body: '<div>Integration Suite Home</div>' });
+    });
+
+    await page.goto('https://tenant.test/shell/home');
+    const ready = await isPages.runtimeReady(page, { deployment: 'pr-176-eic' });
+    assert.equal(ready, true);
+    assert.ok(requestedUrls.some((u) => u.endsWith('/shell/admincockpit/pr176eic')));
+    assert.ok(requestedUrls.some((u) => u.endsWith('/shell/admincockpit/StatusInfo/pr176eic')));
+  } finally { await page.close(); }
+});
