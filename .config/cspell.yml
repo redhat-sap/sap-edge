@@ -14,6 +14,24 @@ dictionaries:
 dictionaryDefinitions:
   - name: sap-edge
     path: ./cspell-words.txt
+overrides:
+  - filename: "**/hack/sap-browser/*.mjs"
+    # SAP UI5 selectors, ARIA attributes, Playwright events and CLI identifiers.
+    words:
+      - domcontentloaded
+      - haspopup
+      - labelledby
+      - MLIB
+      - MOTA
+      - multicombobox
+      - multiselectable
+      - notif
+      - peterh
+      - popin
+      - rhsno
+      - roledescription
+      - stty
+      - viewports
 ignorePaths:
   - .sap-browser/**
   - .env
