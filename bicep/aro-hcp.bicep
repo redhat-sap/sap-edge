@@ -216,7 +216,12 @@ resource workers 'Microsoft.RedHatOpenShift/hcpOpenShiftClusters/nodePools@2026-
   location: location
   properties: {
     version: { id: nodePoolVersion }
-    platform: { subnetId: workerSubnetId, vmSize: workerVmSize }
+    // Resolve the subnet from the deployed cluster. A static ID makes HCP
+    // preflight validate the pool under a synthetic "preflight" parent.
+    platform: {
+      subnetId: cluster.properties.platform.subnetId
+      vmSize: workerVmSize
+    }
     replicas: workerCount
   }
 }
