@@ -68,6 +68,7 @@ export function hcpPipelineOptions(env) {
     highAvailability: flag(env, 'HIGH_AVAILABILITY'),
     proxy: flag(env, 'PROXY_CONFIGURED'),
     skipTeardown: flag(env, 'SKIP_TEARDOWN'),
+    autoApprove: flag(env, 'SAP_BROWSER_AUTO_APPROVE'),
     deploymentPrefix: env.DEPLOYMENT_NAME_PREFIX,
     solution, keyAlias: env.SAP_EIC_KEY_ALIAS ?? '', sharedFsStorageClass,
     installVersion: env.SAP_EIC_INSTALL_VERSION ?? '', upgradeVersion: env.SAP_EIC_UPGRADE_VERSION ?? '',
@@ -225,8 +226,10 @@ export const hcpProfile = {
     teardown: env.SAP_BROWSER_TEARDOWN_OUTCOME_PATH,
   }),
   approvalGates: {
+    deploy: 'approval-elm-eic-iflow-deployed',
     upgrade: 'approval-second-test-round',
     upgradeWatcher: 'watch-eic-upgrade-resources',
+    route: 'approval-route-test-round',
     teardown: 'approval-teardown',
   },
   // The hub only hosts the cluster; the session reads the pipeline namespace on eic.

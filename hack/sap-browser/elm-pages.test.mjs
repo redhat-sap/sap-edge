@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { chromium } from 'playwright';
-import { elmPages, isAutoVersionSpec, resolveEicVersionPair, resolveHighestEicVersion } from './elm-pages.mjs';
+import { compareReleaseVersions, elmPages, isAutoVersionSpec, resolveEicVersionPair, resolveHighestEicVersion } from './elm-pages.mjs';
 
 let browser;
 before(async () => {
@@ -2234,6 +2234,169 @@ test('upgrade_live_ui5_combobox_with_dates_and_five_step_tabs', async () => {
     assert.equal(await page.locator('#result-steps').innerText(), '4');
     assert.equal(await page.locator('#result-upgraded').innerText(), 'true');
     assert.ok(logs.some((m) => m.includes('8.49.19')));
+  } finally { await page.close(); }
+});
+
+test('compare_release_versions', () => {
+  assert.equal(compareReleaseVersions('8.49.19', '8.49.18') > 0, true);
+  assert.equal(compareReleaseVersions('8.49.19', '8.49.19'), 0);
+  assert.equal(compareReleaseVersions('8.49.18', '8.49.19') < 0, true);
+  assert.equal(compareReleaseVersions('8.50.0', '8.49.99') > 0, true);
+  assert.equal(compareReleaseVersions('8.49.20-rc.1', '8.49.19'), null);
+  assert.equal(compareReleaseVersions('8.49', '8.49.19'), null);
+});
+
+test('upgrade_skips_when_already_at_or_above_explicit_version', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  try {
+    await page.setContent(`
+      <table role="grid" aria-label="All Deployments">
+        <tr>
+          <td>pr-176-eic</td>
+          <td>8.49.19</td>
+          <td><button aria-label="Operations" onclick="document.getElementById('ops-clicked').innerText = 'true'">...</button></td>
+        </tr>
+        <tr class="sapMListTblSubRow">
+          <td>Last Operation Status</td>
+          <td>Successful</td>
+        </tr>
+      </table>
+      <div id="ops-clicked">false</div>
+    `);
+    for (const target of ['8.49.19', '8.49.18']) {
+      const logs = [];
+      const resolved = await elmPages.upgradeEic(page, {
+        clusterName: 'c1',
+        deployment: 'pr-176-eic',
+        version: target,
+        log: (m) => logs.push(m),
+      });
+      assert.equal(resolved, null);
+      assert.equal(await page.locator('#ops-clicked').innerText(), 'false');
+      assert.ok(logs.some((m) => m.includes('skipping upgrade')));
+    }
+  } finally { await page.close(); }
+});
+
+test('upgrade_skips_when_upgrade_menu_item_absent_or_disabled', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  try {
+    // Case 1: Upgrade item disabled in UI5 menu
+    await page.setContent(`
+      <table role="grid" aria-label="All Deployments">
+        <tr>
+          <td>pr-176-eic</td>
+          <td><button aria-label="Operations" onclick="document.getElementById('op-menu').style.display='block'">...</button></td>
+        </tr>
+      </table>
+      <div id="op-menu" style="display:none">
+        <div role="menuitem" class="sapUiMnuItm">Download Kubernetes Resources</div>
+        <div role="menuitem" aria-disabled="true" class="sapUiMnuItm sapUiMnuItmDsbl">Upgrade</div>
+      </div>
+    `);
+    const logsDisabled = [];
+    assert.equal(
+      await elmPages.upgradeEic(page, { clusterName: 'c1', deployment: 'pr-176-eic', version: '8.49', log: (m) => logsDisabled.push(m) }),
+      null,
+    );
+    assert.ok(logsDisabled.some((m) => m.includes('no enabled Upgrade action')));
+
+    // Case 2: Upgrade item absent
+    await page.setContent(`
+      <table role="grid" aria-label="All Deployments">
+        <tr>
+          <td>pr-176-eic</td>
+          <td><button aria-label="Operations" onclick="document.getElementById('op-menu').style.display='block'">...</button></td>
+        </tr>
+      </table>
+      <div id="op-menu" style="display:none">
+        <div role="menuitem">Download Kubernetes Resources</div>
+      </div>
+    `);
+    const logsAbsent = [];
+    assert.equal(
+      await elmPages.upgradeEic(page, { clusterName: 'c1', deployment: 'pr-176-eic', version: '8.49', log: (m) => logsAbsent.push(m) }),
+      null,
+    );
+    assert.ok(logsAbsent.some((m) => m.includes('no enabled Upgrade action')));
+  } finally { await page.close(); }
+});
+
+test('upgrade_skips_when_auto_spec_has_no_matching_or_higher_version', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  try {
+    const setupDialog = async (currentVersion, optionTexts) => {
+      await page.setContent(`
+        <table role="grid" aria-label="All Deployments">
+          <tr>
+            <td>pr-176-eic</td>
+            <td>${currentVersion}</td>
+            <td><button aria-label="Operations" onclick="document.getElementById('op-menu').style.display='block'">...</button></td>
+          </tr>
+          <tr class="sapMListTblSubRow">
+            <td>Last Operation Status</td>
+            <td>Successful</td>
+          </tr>
+        </table>
+        <div id="op-menu" style="display:none">
+          <div role="menuitem" onclick="openUpgrade()">Upgrade</div>
+        </div>
+        <div id="upgrade-dialog" role="dialog" style="display:none">
+          <div id="xmlview--versionsListUpgrade">
+            <div class="sapMComboBoxBase">
+              <input role="combobox" aria-label="Version" value="${currentVersion}" />
+              <span id="xmlview--ver-arrow" role="button" onclick="toggleCombo()">v</span>
+            </div>
+          </div>
+          <button id="cancel-btn" onclick="cancelDialog()">Cancel</button>
+        </div>
+        <div class="sapMComboBoxBasePicker" role="dialog" style="display:none">
+          <div id="xmlview--ver-popup-list">
+            <ul role="listbox">
+              ${optionTexts.map((t) => `<li role="option">${t}</li>`).join('')}
+            </ul>
+          </div>
+        </div>
+        <div id="cancelled">false</div>
+        <script>
+          function openUpgrade() {
+            document.getElementById('op-menu').style.display = 'none';
+            document.getElementById('upgrade-dialog').style.display = 'block';
+          }
+          function toggleCombo() {
+            const p = document.querySelector('.sapMComboBoxBasePicker');
+            p.style.display = p.style.display === 'none' ? 'block' : 'none';
+          }
+          function cancelDialog() {
+            document.getElementById('upgrade-dialog').style.display = 'none';
+            document.getElementById('cancelled').innerText = 'true';
+          }
+        </script>
+      `);
+    };
+
+    // No 8.49.x release offered (only 8.50.0 and 8.49.20-rc.1)
+    await setupDialog('8.49.18', ['8.50.0 2026-11-13 Object Status', '8.49.20-rc.1 2026-12-05 Object Status']);
+    const logsNoMatch = [];
+    assert.equal(
+      await elmPages.upgradeEic(page, { clusterName: 'c1', deployment: 'pr-176-eic', version: '8.49', log: (m) => logsNoMatch.push(m) }),
+      null,
+    );
+    assert.equal(await page.locator('#cancelled').innerText(), 'true');
+    assert.ok(logsNoMatch.some((m) => m.includes('skipping upgrade')));
+
+    // Already on highest offered 8.49.19
+    await setupDialog('8.49.19', ['8.50.0 2026-11-13 Object Status', '8.49.19 2026-12-02 Object Status']);
+    const logsAlreadyHighest = [];
+    assert.equal(
+      await elmPages.upgradeEic(page, { clusterName: 'c1', deployment: 'pr-176-eic', version: '8.49', log: (m) => logsAlreadyHighest.push(m) }),
+      null,
+    );
+    assert.equal(await page.locator('#cancelled').innerText(), 'true');
+    assert.ok(logsAlreadyHighest.some((m) => m.includes('already at version 8.49.19')));
   } finally { await page.close(); }
 });
 

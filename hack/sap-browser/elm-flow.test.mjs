@@ -2544,6 +2544,48 @@ test('upgrade_empty_version_skips', async () => {
   }
 });
 
+test('upgrade_skips_when_all_cells_return_null', async () => {
+  const calls = [];
+  const dir = await mkdtemp(join(tmpdir(), 'elm-flow-test-'));
+  try {
+    const fakeSteps = makeFakeSteps({
+      async openEdgeNode(page, clusterName) {
+        calls.push({ method: 'openEdgeNode', clusterName });
+      },
+      async upgradeEic(page, { deployment, version }) {
+        calls.push({ method: 'upgradeEic', deployment, version });
+        return null;
+      },
+      async eicDeploymentStatus(page, { deployment }) {
+        calls.push({ method: 'eicDeploymentStatus', deployment });
+        return { operation: 'Successful', status: 'Ready', version: '8.49.19' };
+      },
+    });
+
+    const result = await runUpgradeFlow({
+      page: makeFakePage(calls),
+      steps: fakeSteps,
+      inputs: { clusterName: 'test-cluster' },
+      cells: [{ component: 'edge-icell', deployment: 'pr-123-eic' }],
+      version: '8.49',
+      s3: {},
+      s3Prefix: 'test-prefix/',
+      dir,
+      waitForMarker: async () => {},
+      waitForLogin: async () => {},
+      log: () => {},
+      pollMs: 10,
+      timeoutMs: 100,
+    });
+
+    assert.equal(result, 'nothing-to-upgrade');
+    assert.ok(calls.some((c) => c.method === 'upgradeEic'));
+    assert.ok(!calls.some((c) => c.method === 'eicDeploymentStatus'));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('upgrade_without_resources_only_waits', async () => {
   const calls = [];
   const dir = await mkdtemp(join(tmpdir(), 'elm-flow-test-'));

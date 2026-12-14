@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { SetupError } from './inputs.mjs';
-import { waitForApprovalGate, waitForPipelineTask, getTaskRunState } from './milestones.mjs';
+import { approveApprovalGate, waitForApprovalGate, waitForPipelineTask, getTaskRunState } from './milestones.mjs';
 
 const successfulTask = {
   metadata: { ownerReferences: [{ uid: 'run-uid' }] },
@@ -336,4 +336,101 @@ test('get_task_run_state', async () => {
     metadata: { uid: 'run-uid' },
     status: { childReferences: [] },
   }), { pipelineRun: 'run-1', pipelineRunUID: 'run-uid', pipelineTaskName: 'watch-eic-upgrade-resources' }), 'pending');
+});
+
+test('approve_approval_gate_patches_approver_and_handles_edge_cases', async () => {
+  const approverName = 'system:serviceaccount:sap-edge-ci:hcp-sap-browser-runner';
+  const patches = [];
+  let approvalTaskAttempts = 0;
+
+  const client = {
+    async get(kind, name) {
+      if (kind === 'pipelinerun' && name === 'run-1') {
+        return {
+          metadata: { uid: 'run-uid' },
+          status: {
+            childReferences: [{ name: 'cr-gate-1', kind: 'CustomRun', pipelineTaskName: 'approval-elm-eic-iflow-deployed' }],
+          },
+        };
+      }
+      if (kind === 'customrun' && name === 'cr-gate-1') {
+        return {
+          metadata: { ownerReferences: [{ uid: 'run-uid' }] },
+          status: { conditions: [{ type: 'Succeeded', status: 'Unknown', reason: 'Pending' }] },
+        };
+      }
+      if (kind === 'approvaltask' && name === 'cr-gate-1') {
+        approvalTaskAttempts++;
+        if (approvalTaskAttempts === 1) {
+          throw new SetupError('Cannot read approvaltask/cr-gate-1.');
+        }
+        return {
+          spec: {
+            approvers: [
+              { name: 'mjiao', type: 'User', input: 'pending' },
+              { name: approverName, type: 'User', input: 'pending' },
+            ],
+          },
+        };
+      }
+      throw new Error(`Unexpected get: ${kind}/${name}`);
+    },
+    async patch(kind, name, body, opts) {
+      patches.push({ kind, name, body, opts });
+      return {};
+    },
+  };
+
+  assert.equal(
+    await approveApprovalGate(client, {
+      pipelineRun: 'run-1',
+      pipelineRunUID: 'run-uid',
+      approvalTaskName: 'approval-elm-eic-iflow-deployed',
+      approverName,
+      retryAttempts: 3,
+      retryDelayMs: 5,
+    }),
+    'approved',
+  );
+  assert.equal(approvalTaskAttempts, 2);
+  assert.deepEqual(patches, [{
+    kind: 'approvaltask',
+    name: 'cr-gate-1',
+    body: [{ op: 'replace', path: '/spec/approvers/1/input', value: 'approve' }],
+    opts: { contentType: 'application/json-patch+json' },
+  }]);
+
+  // Already approved via CustomRun
+  assert.equal(
+    await approveApprovalGate({
+      async get(kind) {
+        if (kind === 'pipelinerun') return { metadata: { uid: 'run-uid' }, status: { childReferences: [{ name: 'cr-gate-1', kind: 'CustomRun', pipelineTaskName: 'gate' }] } };
+        return { metadata: { ownerReferences: [{ uid: 'run-uid' }] }, status: { conditions: [{ type: 'Succeeded', status: 'True' }] } };
+      },
+    }, { pipelineRun: 'run-1', pipelineRunUID: 'run-uid', approvalTaskName: 'gate', approverName }),
+    'already-approved',
+  );
+
+  // Already rejected via CustomRun
+  assert.equal(
+    await approveApprovalGate({
+      async get(kind) {
+        if (kind === 'pipelinerun') return { metadata: { uid: 'run-uid' }, status: { childReferences: [{ name: 'cr-gate-1', kind: 'CustomRun', pipelineTaskName: 'gate' }] } };
+        return { metadata: { ownerReferences: [{ uid: 'run-uid' }] }, status: { conditions: [{ type: 'Succeeded', status: 'False' }] } };
+      },
+    }, { pipelineRun: 'run-1', pipelineRunUID: 'run-uid', approvalTaskName: 'gate', approverName }),
+    'already-rejected',
+  );
+
+  // Missing approver throws SetupError
+  await assert.rejects(
+    approveApprovalGate({
+      async get(kind) {
+        if (kind === 'pipelinerun') return { metadata: { uid: 'run-uid' }, status: { childReferences: [{ name: 'cr-gate-1', kind: 'CustomRun', pipelineTaskName: 'gate' }] } };
+        if (kind === 'customrun') return { metadata: { ownerReferences: [{ uid: 'run-uid' }] }, status: { conditions: [{ type: 'Succeeded', status: 'Unknown' }] } };
+        return { spec: { approvers: [{ name: 'mjiao', input: 'pending' }] } };
+      },
+    }, { pipelineRun: 'run-1', pipelineRunUID: 'run-uid', approvalTaskName: 'gate', approverName }),
+    /not listed/,
+  );
 });

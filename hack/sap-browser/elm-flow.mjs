@@ -485,27 +485,36 @@ export async function runUpgradeFlow({ page, steps, inputs, cells, version, s3, 
   captureNodeUrl();
 
   let targetVersion = version;
+  const upgradedCells = [];
 
-  // For each cell: upgrade EIC on the node page
+  // For each cell: upgrade EIC on the node page (null means already at/above target or nothing offered)
   for (const cell of cells) {
     const resolved = await withLogin(page, steps, () => steps.upgradeEic(page, { clusterName, deployment: cell.deployment, version: targetVersion, log }), { waitForLogin, reopen: reopenNode });
+    if (resolved === null) {
+      continue;
+    }
+    upgradedCells.push(cell);
     if (typeof resolved === 'string' && resolved) {
       targetVersion = resolved;
     }
   }
 
+  if (upgradedCells.length === 0) {
+    return 'nothing-to-upgrade';
+  }
+
   // Track which cells have been handled for Prepared
   const handledPrepared = new Set();
 
-  // Poll until all cells are Successful at the new version, handling Prepared exactly once per cell
+  // Poll until all upgraded cells are Successful at the new version, handling Prepared exactly once per cell
   await pollCellStatuses({
     page,
     steps,
-    cells,
+    cells: upgradedCells,
     clusterName,
     statusReader: (cell) => steps.eicDeploymentStatus(page, { clusterName, deployment: cell.deployment }),
     isComplete: null, // Using onRound callback instead
-    isPending: (cells, statuses, i) => !statuses || !statuses[i] || statuses[i].operation !== 'Successful' || statuses[i].version !== targetVersion,
+    isPending: (cellsToCheck, statuses, i) => !statuses || !statuses[i] || statuses[i].operation !== 'Successful' || statuses[i].version !== targetVersion,
     waitForLogin,
     reopenNode,
     pollMs,
@@ -513,8 +522,8 @@ export async function runUpgradeFlow({ page, steps, inputs, cells, version, s3, 
     flowName: 'EIC upgrade',
     onRound: async (statuses) => {
       // Handle Prepared status and check completion (finding 3: only Prepared and Successful allowed)
-      for (let i = 0; i < cells.length; i++) {
-        const cell = cells[i];
+      for (let i = 0; i < upgradedCells.length; i++) {
+        const cell = upgradedCells[i];
         const status = statuses[i];
 
         if (!status) {
@@ -544,7 +553,7 @@ export async function runUpgradeFlow({ page, steps, inputs, cells, version, s3, 
         }
       }
 
-      // Check if all cells are Successful at the new version
+      // Check if all upgraded cells are Successful at the new version
       return statuses.every(status => status && status.operation === 'Successful' && status.version === targetVersion);
     },
   });

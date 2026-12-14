@@ -210,6 +210,10 @@ spec:
       type: string
       description: "EIC version for Round 2 upgrade: exact X.Y.Z, X.Y or auto (highest matching release), or empty (none unless sapEicInstallVersion is X.Y or auto)"
       default: ""
+    - name: sapBrowserAutoApprove
+      type: string
+      description: "When sapBrowserMode is auto, automatically approve approval-elm-eic-iflow-deployed, approval-second-test-round, and approval-route-test-round once ready (approval-teardown remains manual)"
+      default: "true"
 
     # --- Pipeline control ---
     - name: skipTeardown
@@ -448,6 +452,8 @@ spec:
           value: $(params.sapBrowserKeepAliveMinutes)
         - name: skipTeardown
           value: $(params.skipTeardown)
+        - name: autoApprove
+          value: $(params.sapBrowserAutoApprove)
       # Only the helper code: the rest of the workspace (e.g. kubeconfigs)
       # stays out of the pod with the shared browser
       workspaces:
@@ -859,6 +865,7 @@ spec:
             - kubeadmin
             - kube:admin
             - system:admin
+            - system:serviceaccount:$(context.pipelineRun.namespace):hcp-sap-browser-runner
         - name: description
           value: |
             OSSM3 restricted-access setup, PostgreSQL and Redis deployed successfully.
@@ -1080,6 +1087,7 @@ spec:
             - kubeadmin
             - kube:admin
             - system:admin
+            - system:serviceaccount:$(context.pipelineRun.namespace):hcp-sap-browser-runner
         - name: description
           value: |
             First round of endpoint tests completed successfully.
@@ -1271,6 +1279,7 @@ spec:
             - kubeadmin
             - kube:admin
             - system:admin
+            - system:serviceaccount:$(context.pipelineRun.namespace):hcp-sap-browser-runner
         - name: description
           value: |
             Second round of endpoint tests completed successfully.
