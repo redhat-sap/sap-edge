@@ -45,6 +45,7 @@ zips to upload.
 | `hcp-single-eic-validation` | full | HCP KubeVirt with PostgreSQL/Redis, EIC, endpoint tests, teardown |
 | `hcp-cloud-connector-validation` | full | as `hcp-single-eic-validation`, plus the SAP Cloud Connector configuration |
 | `aro-edgelm-validation`, `rosa-edgelm-validation` | full | cluster with Quay, ELM only (no databases), edgelm validation |
+| [`aro-hcp-edgelm-validation`](../bicep/aro-hcp.md#edge-lm-validation) | full | Azure hosted control planes, manual Edge LM registration, two pod checks and approved teardown |
 | `aro-cluster-only-validation`, `rosa-cluster-only-validation` | - | cluster only, for generic testing |
 | [`aro-hcp-cluster-only-validation`](../bicep/aro-hcp.md) | - | Azure Red Hat OpenShift with hosted control planes, worker readiness and approved teardown |
 | `endpoint-test-pipeline` | - | endpoint tests against an existing EIC |
@@ -52,7 +53,7 @@ zips to upload.
 ## Tasks
 
 ### ARO Tasks
-- `aro-hcp-deploy`, `aro-hcp-teardown` use the [Azure HCP setup](../bicep/aro-hcp.md) and a separate `azure-hcp-sp-secret`. The remaining ARO tasks use standard architecture.
+- `aro-hcp-deploy`, `aro-hcp-edgelm-validate` and `aro-hcp-teardown` use the [Azure HCP setup](../bicep/aro-hcp.md) and a separate `azure-hcp-sp-secret`. The remaining ARO tasks use standard architecture.
 - `aro-deploy-with-eic-services`: Deploy ARO with PostgreSQL/Redis (Bicep)
 - `aro-deploy-only`: Deploy ARO without external services
 - `aro-validate-task`, `aro-validate-and-create-configmap-task`: Validate deployment

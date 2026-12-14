@@ -1,0 +1,206 @@
+# SPDX-FileCopyrightText: 2026 SAP edge team
+# SPDX-License-Identifier: Apache-2.0
+
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: aro-hcp-edgelm-validation-pipeline
+spec:
+  description: Deploy ARO HCP, validate Edge LM twice after approval and wait for teardown approval.
+  params:
+    - name: repoUrl
+      type: string
+    - name: revision
+      type: string
+    - name: aroClusterName
+      type: string
+    - name: azureSecretName
+      type: string
+      default: azure-hcp-sp-secret
+    - name: aroLocation
+      type: string
+      default: westeurope
+    - name: aroVersion
+      type: string
+      default: "4.22"
+    - name: nodePoolVersion
+      type: string
+      description: Optional full stable patch in the selected minor release.
+      default: ""
+    - name: workerVmSize
+      type: string
+      default: Standard_D4s_v6
+    - name: workerCount
+      type: string
+      default: "3"
+    - name: expectedPodCount
+      type: string
+      default: "3"
+    - name: jiraSecretName
+      type: string
+      default: "jira-secret"
+    - name: jiraIssueKey
+      type: string
+      description: Optional Jira issue for a success comment after both checks.
+      default: ""
+  workspaces:
+    - name: source
+  results:
+    - name: api-url
+      value: $(tasks.deploy-aro-hcp.results.api-url)
+    - name: console-url
+      value: $(tasks.deploy-aro-hcp.results.console-url)
+    - name: node-pool-version
+      value: $(tasks.deploy-aro-hcp.results.node-pool-version)
+    - name: edgelm-round-1
+      value: $(tasks.deployment-status-report.results.summary)
+    - name: edgelm-round-2
+      value: $(tasks.deployment-status-report-round2.results.summary)
+  tasks:
+    - name: fetch-repository
+      taskRef: { name: git-clone }
+      params:
+        - name: url
+          value: $(params.repoUrl)
+        - name: revision
+          value: $(params.revision)
+      workspaces:
+        - name: output
+          workspace: source
+
+    - name: deploy-aro-hcp
+      runAfter: [fetch-repository]
+      taskRef: { name: aro-hcp-deploy }
+      timeout: 2h
+      params:
+        - name: runId
+          value: $(context.pipelineRun.uid)
+        - name: aroClusterName
+          value: $(params.aroClusterName)
+        - name: azureSecretName
+          value: $(params.azureSecretName)
+        - name: aroLocation
+          value: $(params.aroLocation)
+        - name: aroVersion
+          value: $(params.aroVersion)
+        - name: nodePoolVersion
+          value: $(params.nodePoolVersion)
+        - name: workerVmSize
+          value: $(params.workerVmSize)
+        - name: workerCount
+          value: $(params.workerCount)
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: manual-approval-post-deployment
+      runAfter: [deploy-aro-hcp]
+      taskRef:
+        apiVersion: openshift-pipelines.org/v1alpha1
+        kind: ApprovalTask
+      params:
+        - name: approvers
+          value: [mjiao, rbhandar, ksatarin, "kube:admin"]
+        - name: numberOfApprovalsRequired
+          value: "1"
+        - name: timeout
+          value: "112h"
+        - name: description
+          value: "Register $(params.aroClusterName) in Edge Lifecycle Management. Approve once the edgelm pods are ready for the first check."
+
+    - name: deployment-status-report
+      runAfter: [manual-approval-post-deployment]
+      taskRef: { name: aro-hcp-edgelm-validate }
+      timeout: 15m
+      params:
+        - name: runId
+          value: $(context.pipelineRun.uid)
+        - name: aroClusterName
+          value: $(params.aroClusterName)
+        - name: azureSecretName
+          value: $(params.azureSecretName)
+        - name: expectedPodCount
+          value: $(params.expectedPodCount)
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: approval-second-validation-round
+      runAfter: [deployment-status-report]
+      taskRef:
+        apiVersion: openshift-pipelines.org/v1alpha1
+        kind: ApprovalTask
+      params:
+        - name: approvers
+          value: [mjiao, rbhandar, ksatarin, "kube:admin"]
+        - name: numberOfApprovalsRequired
+          value: "1"
+        - name: timeout
+          value: "112h"
+        - name: description
+          value: "First Edge LM check passed on $(params.aroClusterName). Approve when ready to repeat the pod check."
+
+    - name: deployment-status-report-round2
+      runAfter: [approval-second-validation-round]
+      taskRef: { name: aro-hcp-edgelm-validate }
+      timeout: 15m
+      params:
+        - name: runId
+          value: $(context.pipelineRun.uid)
+        - name: aroClusterName
+          value: $(params.aroClusterName)
+        - name: azureSecretName
+          value: $(params.azureSecretName)
+        - name: expectedPodCount
+          value: $(params.expectedPodCount)
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: update-jira-deployment-status
+      runAfter: [deployment-status-report-round2]
+      when:
+        - input: $(params.jiraIssueKey)
+          operator: notin
+          values: [""]
+      taskRef: { name: jira-add-comment-custom }
+      params:
+        - name: jiraSecretName
+          value: $(params.jiraSecretName)
+        - name: jiraIssueKey
+          value: $(params.jiraIssueKey)
+        - name: comment
+          value: |
+            ARO HCP Edge LM validation completed for $(params.aroClusterName) in $(context.pipelineRun.name).
+            Round 1 — $(tasks.deployment-status-report.results.summary)
+            Round 2 — $(tasks.deployment-status-report-round2.results.summary)
+
+    - name: manual-approval-teardown
+      runAfter: [update-jira-deployment-status]
+      taskRef:
+        apiVersion: openshift-pipelines.org/v1alpha1
+        kind: ApprovalTask
+      params:
+        - name: approvers
+          value: [mjiao, rbhandar, ksatarin, "kube:admin"]
+        - name: numberOfApprovalsRequired
+          value: "1"
+        - name: timeout
+          value: "112h"
+        - name: description
+          value: "Approve removal of $(params.aroClusterName) and its run-owned Azure resources after testing."
+
+    - name: teardown-aro-hcp
+      runAfter: [manual-approval-teardown]
+      taskRef: { name: aro-hcp-teardown }
+      timeout: 2h
+      params:
+        - name: runId
+          value: $(context.pipelineRun.uid)
+        - name: aroClusterName
+          value: $(params.aroClusterName)
+        - name: azureSecretName
+          value: $(params.azureSecretName)
+      workspaces:
+        - name: source
+          workspace: source

@@ -49,7 +49,6 @@ deploy() {
 
   state=$(az aro hcp cluster show "${cluster[@]}" --query properties.provisioningState -o tsv)
   [[ $state == Succeeded ]] || fail "HCP cluster state: $state"
-  verify_owner
   state=$(az aro hcp cluster nodepool show "${group[@]}" --cluster-name "$ARO_CLUSTER_NAME" \
     --name workers --query properties.provisioningState -o tsv)
   [[ $state == Succeeded ]] || fail "HCP worker pool state: $state"
@@ -61,6 +60,11 @@ deploy() {
   printf '%s' "$selected" > "$VERSION_RESULT"
   echo "API $api"
   echo "Console $console"
+  request_access
+}
+
+request_access() {
+  verify_owner
   az aro hcp cluster request-credential "${cluster[@]}" --admin --file "$KUBECONFIG" -o none
   [[ -s $KUBECONFIG ]] || fail "No HCP kubeconfig returned"
 }
@@ -104,6 +108,7 @@ az account set --subscription "$SUBSCRIPTION_ID"
 
 case "${1:-}" in
   deploy) deploy ;;
+  access) request_access ;;
   teardown) teardown ;;
-  *) fail "Expected deploy or teardown" ;;
+  *) fail "Expected deploy, access or teardown" ;;
 esac
