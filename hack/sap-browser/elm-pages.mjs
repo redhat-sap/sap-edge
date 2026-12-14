@@ -255,16 +255,116 @@ async function clickDeploymentOperation(page, deployment, menuItemText) {
   await menuItem.click();
 }
 
+async function waitForEdgeNodesTableLoaded(
+  page,
+  table,
+  clusterName,
+  { timeoutMs = 30000, emptySettleMs = 5000, pollMs = 200 } = {},
+) {
+  const target = table.getByText(clusterName, { exact: true }).first();
+  if (await target.isVisible().catch(() => false)) {
+    return true;
+  }
+
+  // Compatibility fast path for synthetic non-table test fixtures (<div role="grid">).
+  if ((await table.locator('tbody').count()) === 0) {
+    return (await table.getByText(clusterName, { exact: true }).count()) > 0;
+  }
+
+  const search = page.getByRole('searchbox', { name: 'Search by Edge Node name', exact: true }).first();
+  const hasSearch = await search.isVisible().catch(() => false);
+  if (hasSearch) {
+    const currentFilter = await search.inputValue().catch(() => '');
+    if (currentFilter) {
+      await search.fill('');
+      await search.press('Enter');
+    }
+  }
+
+  const noDataRow = table.locator('tbody tr.sapMListTblRowNoData, tbody tr:has-text("No available data")');
+  const dataRows = table
+    .locator('tbody tr:not(.sapMListTblRowNoData):has(td)')
+    .filter({ hasNotText: /^\s*No available data\s*$/i });
+  const listBusy = page
+    .locator('.sapMList')
+    .filter({ has: table })
+    .locator('.sapUiLocalBusyIndicator')
+    .or(page.getByRole('region', { name: 'List' }).locator('.sapUiLocalBusyIndicator'))
+    .filter({ visible: true });
+
+  const deadline = Date.now() + timeoutMs;
+  let emptySince = null;
+
+  while (Date.now() < deadline) {
+    if (await target.isVisible().catch(() => false)) {
+      return true;
+    }
+
+    if ((await listBusy.count()) > 0) {
+      emptySince = null;
+      await page.waitForTimeout(pollMs);
+      continue;
+    }
+
+    if ((await dataRows.count()) > 0) {
+      if (await target.isVisible().catch(() => false)) {
+        return true;
+      }
+      if (hasSearch || (await search.isVisible().catch(() => false))) {
+        await search.fill(clusterName);
+        await search.press('Enter');
+        const appeared = await target.waitFor({ state: 'visible', timeout: 2000 }).then(() => true, () => false);
+        if (appeared) {
+          return true;
+        }
+        await search.fill('');
+        await search.press('Enter');
+      }
+      return (await table.getByText(clusterName, { exact: true }).count()) > 0;
+    }
+
+    if ((await noDataRow.count()) > 0) {
+      emptySince ??= Date.now();
+      if (Date.now() - emptySince >= emptySettleMs) {
+        return false;
+      }
+    } else {
+      emptySince = null;
+    }
+
+    await page.waitForTimeout(pollMs);
+  }
+
+  throw new SetupError('ELM "All Edge Nodes" table did not finish loading within timeout.');
+}
+
 export const elmPages = {
-  async edgeNodeState(page, clusterName) {
+  async edgeNodeState(page, clusterName, opts = {}) {
+    const initMarker = page.getByText('Initialize Edge Node', { exact: true })
+      .or(page.getByRole('button', { name: 'Download Kubernetes Resources', exact: true }));
+    const deployBtn = page.getByRole('button', { name: 'Deploy Solution', exact: true });
+    const deploymentsTab = page.getByRole('tab', { name: 'Deployments', exact: true });
+    const configMarker = page.getByText('Configuration', { exact: true });
+    const statusLocator = page.locator('div').filter({ hasText: /^Status: / });
+
     // Check if we're on the list page
     const table = page.getByRole('grid', { name: 'All Edge Nodes', exact: true });
-    const tableCount = await table.count();
+    let tableCount = await table.count();
+
+    if (tableCount === 0 && !page.url().startsWith('about:')) {
+      await table
+        .or(initMarker.first())
+        .or(deployBtn)
+        .or(statusLocator.first())
+        .waitFor({ state: 'visible', timeout: 10000 })
+        .catch(() => {});
+      tableCount = await table.count();
+    }
 
     if (tableCount > 0) {
-      // We're on the list page - check if node exists
-      const nodeCount = await table.getByText(clusterName, { exact: true }).count();
-      if (nodeCount === 0) {
+      // Wait for All Edge Nodes table rows to load before concluding the node is absent.
+      const nodeExists = await waitForEdgeNodesTableLoaded(page, table, clusterName, opts);
+      if (!nodeExists) {
         return 'absent';
       }
       // Node exists in list - open it to check its actual state
@@ -276,12 +376,6 @@ export const elmPages = {
     }
 
     // We're on a node page - wait specifically for node detail content before inspecting state
-    const initMarker = page.getByText('Initialize Edge Node', { exact: true })
-      .or(page.getByRole('button', { name: 'Download Kubernetes Resources', exact: true }));
-    const deployBtn = page.getByRole('button', { name: 'Deploy Solution', exact: true });
-    const deploymentsTab = page.getByRole('tab', { name: 'Deployments', exact: true });
-    const configMarker = page.getByText('Configuration', { exact: true });
-    const statusLocator = page.locator('div').filter({ hasText: /^Status: / });
     await initMarker.first()
       .or(deployBtn)
       .or(configMarker.first())
@@ -329,7 +423,7 @@ export const elmPages = {
 
   async openEdgeNode(page, clusterName) {
     const table = page.getByRole('grid', { name: 'All Edge Nodes', exact: true });
-    await table.getByText(clusterName, { exact: true }).click();
+    await table.getByText(clusterName, { exact: true }).first().click();
   },
 
   async addEdgeNode(page, { clusterName, registry, highAvailability = false, nodePageTimeoutMs = 120000 }) {
