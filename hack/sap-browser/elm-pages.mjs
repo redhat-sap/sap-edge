@@ -27,15 +27,16 @@ function sortReleaseVersionsDesc(rawTexts, spec) {
   for (const text of rawTexts) {
     for (const rawLine of String(text ?? '').split(/\r?\n/)) {
       const candidate = rawLine.trim();
-      const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(candidate);
+      const match = /^(\d+)\.(\d+)\.(\d+)(?:\s|$)/.exec(candidate);
       if (!match) continue;
       if (minorMatch && (match[1] !== minorMatch.groups.major || match[2] !== minorMatch.groups.minor)) {
         continue;
       }
-      if (seen.has(candidate)) continue;
-      seen.add(candidate);
+      const version = `${match[1]}.${match[2]}.${match[3]}`;
+      if (seen.has(version)) continue;
+      seen.add(version);
       parsed.push({
-        version: candidate,
+        version,
         parts: [Number(match[1]), Number(match[2]), Number(match[3])],
       });
     }
@@ -745,29 +746,89 @@ export const elmPages = {
   async upgradeEic(page, { clusterName, deployment, version, log }) {
     await clickDeploymentOperation(page, deployment, 'Upgrade');
 
-    // Select the version from the list
-    const versionList = page.locator('[id$="--versionsListUpgrade-list"]');
-    await versionList.waitFor({ state: 'visible', timeout: 10000 }).catch(() => {});
+    const isMockPage = page.url().startsWith('about:');
+    const waitTimeout = isMockPage ? 3000 : 30000;
+    const legacyVersionList = page.locator('[id$="--versionsListUpgrade-list"]').first();
+    const versionCombo = page.getByRole('combobox', { name: 'Version', exact: true }).first();
+    await legacyVersionList.or(versionCombo).waitFor({ state: 'visible', timeout: waitTimeout }).catch(() => {});
+
     let targetVersion = version;
-    if (isAutoVersionSpec(version)) {
-      const offered = await readListOptionTexts(versionList);
-      targetVersion = resolveHighestEicVersion(offered, version);
-      log?.(`Resolved EIC upgrade version for "${version}": ${targetVersion}`);
+    const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (await legacyVersionList.isVisible().catch(() => false)) {
+      if (isAutoVersionSpec(version)) {
+        const offered = await readListOptionTexts(legacyVersionList);
+        targetVersion = resolveHighestEicVersion(offered, version);
+        log?.(`Resolved EIC upgrade version for "${version}": ${targetVersion}`);
+      }
+      const versionPattern = new RegExp(`^\\s*${escapeRegExp(targetVersion)}(?:\\s|$)`);
+      const versionOption = legacyVersionList.getByRole('option', { name: versionPattern })
+        .or(legacyVersionList.getByText(versionPattern))
+        .first();
+      if (await versionOption.count() === 0) {
+        throw new SetupError(`EIC version ${targetVersion} is not offered by ELM.`);
+      }
+      await versionOption.click();
+    } else {
+      const versionTrigger = await resolveComboTrigger(
+        page,
+        '[id$="--versionsListUpgrade"] .sapMComboBoxBase [id$="-arrow"]',
+        'Version',
+      );
+      const dropdown = await openDropdown(page, versionTrigger);
+      if (isAutoVersionSpec(version)) {
+        const offered = await readListOptionTexts(dropdown.list);
+        targetVersion = resolveHighestEicVersion(offered, version);
+        log?.(`Resolved EIC upgrade version for "${version}": ${targetVersion}`);
+      }
+      const versionPattern = new RegExp(`^\\s*${escapeRegExp(targetVersion)}(?:\\s|$)`);
+      const versionOption = dropdown.list.locator('[role="option"], li')
+        .filter({ hasText: versionPattern })
+        .or(dropdown.list.getByText(versionPattern))
+        .first();
+      if (await versionOption.count() === 0) {
+        await page.keyboard.press('Escape').catch(() => {});
+        throw new SetupError(`EIC version ${targetVersion} is not offered by ELM.`);
+      }
+      await versionOption.click();
     }
-    const versionOption = versionList.getByText(targetVersion, { exact: true });
-    if (await versionOption.count() === 0) {
-      throw new SetupError(`EIC version ${targetVersion} is not offered by ELM.`);
+
+    const nextBtn = page.getByRole('button', { name: 'Next Step', exact: true }).first();
+    const upgradeBtn = page.getByRole('button', { name: 'Upgrade', description: 'Default Action' })
+      .or(page.getByRole('button', { name: 'Upgrade', exact: true }))
+      .first();
+
+    // Selecting a target version in live UI5 reveals/enables Next Step across the 5 tabs.
+    await nextBtn.or(upgradeBtn).waitFor({ state: 'visible', timeout: waitTimeout }).catch(() => {});
+
+    for (let step = 0; step < 6; step += 1) {
+      const nextReady = (await nextBtn.isVisible().catch(() => false))
+        && (await nextBtn.isEnabled().catch(() => false));
+      if (nextReady) {
+        await nextBtn.click();
+        if (!isMockPage) {
+          await page.waitForTimeout(250);
+        }
+        continue;
+      }
+      const upgradeReady = (await upgradeBtn.isVisible().catch(() => false))
+        && (await upgradeBtn.isEnabled().catch(() => false));
+      if (upgradeReady) {
+        break;
+      }
+      if (isMockPage) {
+        break;
+      }
+      await page.waitForTimeout(300);
     }
-    await versionOption.click();
 
-    // Click Next Step 4 times
-    await page.getByRole('button', { name: 'Next Step', exact: true }).click();
-    await page.getByRole('button', { name: 'Next Step', exact: true }).click();
-    await page.getByRole('button', { name: 'Next Step', exact: true }).click();
-    await page.getByRole('button', { name: 'Next Step', exact: true }).click();
-
-    // Click Upgrade button
-    await page.getByRole('button', { name: 'Upgrade', exact: true }).click();
+    await upgradeBtn.waitFor({ state: 'visible', timeout: waitTimeout });
+    if (!(await upgradeBtn.isEnabled().catch(() => false))) {
+      throw new SetupError(`Upgrade button remained disabled for EIC version ${targetVersion}.`);
+    }
+    await upgradeBtn.click();
+    if (!isMockPage) {
+      await upgradeBtn.waitFor({ state: 'hidden', timeout: 15000 }).catch(() => {});
+    }
     return targetVersion;
   },
 

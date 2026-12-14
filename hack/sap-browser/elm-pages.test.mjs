@@ -2136,6 +2136,107 @@ test('upgrade_auto_minor_selects_highest_and_returns_resolved_version', async ()
   } finally { await page.close(); }
 });
 
+test('upgrade_live_ui5_combobox_with_dates_and_five_step_tabs', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.setContent(`
+      <table role="grid" aria-label="All Deployments">
+        <tr>
+          <td>pr-176-eic</td>
+          <td><button aria-label="Operations">...</button></td>
+        </tr>
+      </table>
+      <div id="op-menu" style="display:none">
+        <div role="menuitem" onclick="openUpgrade()">Upgrade</div>
+      </div>
+      <div id="upgrade-dialog" role="dialog" aria-label="Upgrade: pr-176-eic" style="display:none">
+        <div role="tablist">
+          <div role="tab" aria-selected="true" id="tab-0">Solution Information</div>
+          <div role="tab" aria-selected="false" id="tab-1">Dependencies</div>
+          <div role="tab" aria-selected="false" id="tab-2">Edge Integration Cell Services</div>
+          <div role="tab" aria-selected="false" id="tab-3">IstioGateways</div>
+          <div role="tab" aria-selected="false" id="tab-4">Review</div>
+        </div>
+        <div id="xmlview--versionsListUpgrade">
+          <div class="sapMComboBoxBase">
+            <label for="xmlview--ver-inner">Version:</label>
+            <input id="xmlview--ver-inner" role="combobox" aria-label="Version" value="8.50.1" />
+            <span id="xmlview--ver-arrow" role="button" aria-label="Select Options" onclick="toggleCombo()">v</span>
+          </div>
+        </div>
+        <div id="footer">
+          <button id="next-btn" style="display:none" onclick="nextTab()">Next Step</button>
+          <button id="upgrade-btn" disabled onclick="submitUpgrade()">Upgrade</button>
+        </div>
+      </div>
+      <div class="sapMComboBoxBasePicker" role="dialog" aria-label="Available Values" style="display:none">
+        <div id="xmlview--ver-popup-list">
+          <ul role="listbox">
+            <li role="option" onclick="pick('8.50.1')">8.50.1 2026-12-10 Object Status</li>
+            <li role="option" onclick="pick('8.50.0')">8.50.0 2026-11-13 Object Status</li>
+            <li role="option" onclick="pick('8.49.20-rc.1')">8.49.20-rc.1 2026-12-05 Object Status</li>
+            <li role="option" onclick="pick('8.49.19')">8.49.19 2026-12-02 Object Status</li>
+            <li role="option" onclick="pick('8.49.18')">8.49.18 2026-11-20 Object Status</li>
+          </ul>
+        </div>
+      </div>
+      <div id="result-version"></div>
+      <div id="result-steps">0</div>
+      <div id="result-upgraded">false</div>
+      <script>
+        let tab = 0;
+        let steps = 0;
+        document.querySelector('[aria-label="Operations"]').onclick = () => {
+          document.getElementById('op-menu').style.display = 'block';
+        };
+        function openUpgrade() {
+          document.getElementById('op-menu').style.display = 'none';
+          document.getElementById('upgrade-dialog').style.display = 'block';
+        }
+        function toggleCombo() {
+          const picker = document.querySelector('.sapMComboBoxBasePicker');
+          picker.style.display = picker.style.display === 'none' ? 'block' : 'none';
+        }
+        function pick(v) {
+          document.getElementById('xmlview--ver-inner').value = v;
+          document.getElementById('result-version').innerText = v;
+          document.querySelector('.sapMComboBoxBasePicker').style.display = 'none';
+          document.getElementById('next-btn').style.display = 'inline-block';
+          document.getElementById('upgrade-btn').style.display = 'none';
+        }
+        function nextTab() {
+          steps += 1;
+          document.getElementById('result-steps').innerText = String(steps);
+          document.getElementById('tab-' + tab).setAttribute('aria-selected', 'false');
+          tab += 1;
+          document.getElementById('tab-' + tab).setAttribute('aria-selected', 'true');
+          if (tab === 4) {
+            document.getElementById('next-btn').style.display = 'none';
+            const up = document.getElementById('upgrade-btn');
+            up.style.display = 'inline-block';
+            up.disabled = false;
+          }
+        }
+        function submitUpgrade() {
+          document.getElementById('result-upgraded').innerText = 'true';
+        }
+      </script>
+    `);
+    const logs = [];
+    const resolved = await elmPages.upgradeEic(page, {
+      clusterName: 'c1',
+      deployment: 'pr-176-eic',
+      version: '8.49',
+      log: (msg) => logs.push(msg),
+    });
+    assert.equal(resolved, '8.49.19');
+    assert.equal(await page.locator('#result-version').innerText(), '8.49.19');
+    assert.equal(await page.locator('#result-steps').innerText(), '4');
+    assert.equal(await page.locator('#result-upgraded').innerText(), 'true');
+    assert.ok(logs.some((m) => m.includes('8.49.19')));
+  } finally { await page.close(); }
+});
+
 test('deploy_ui5_combobox_and_inline_step1_properties', async () => {
   const page = await browser.newPage();
   page.setDefaultTimeout(3000);
