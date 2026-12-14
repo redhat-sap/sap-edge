@@ -1093,3 +1093,187 @@ test('artifact_states_navigates_from_overview_tiles_to_artifacts_table', async (
     });
   } finally { await page.close(); }
 });
+
+test('deploy_keystore_direct_url_across_all_runtimes_and_dismisses_notifications', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  const requestedUrls = [];
+  try {
+    await page.route('https://tenant.test/**', (route) => {
+      const url = route.request().url();
+      requestedUrls.push(url);
+      if (url.includes('ACROSS_ALL_RUNTIMES')) {
+        route.fulfill({
+          contentType: 'text/html',
+          body: `
+            <style>
+              div, button, li { min-height: 20px; padding: 4px; }
+              .sapMCb { display: inline-block; width: 16px; height: 16px; border: 1px solid #333; cursor: pointer; }
+              .sapMCbMarkChecked { background: blue; }
+            </style>
+            <div role="main">
+              <div>Manage Keystore</div>
+              <button id="overflow-btn" title="Additional Options">Additional Options</button>
+              <button id="edit-btn" title="Edit" aria-label="Edit">Edit</button>
+              <button id="close-col" title="Decline" aria-label="Decline">Decline</button>
+            </div>
+            <div id="notif-popover" role="dialog" aria-label="Notifications (1)" aria-modal="true">
+              <button id="notif-decline" title="Decline" aria-label="Decline">Decline</button>
+            </div>
+            <div id="edit-keystore-dialog" class="sapMDialog" style="display: none">
+              <h2>Edit Keystore</h2>
+              <div class="sapMInputBase">
+                <input role="combobox" aria-label="Runtimes" readonly>
+                <span id="runtimes-arrow" class="sapMInputBaseIcon">v</span>
+              </div>
+              <button id="deploy-btn">Deploy</button>
+            </div>
+            <div id="sap-ui-static">
+              <div id="runtimes-popover" class="sapMPopover" hidden>
+                <ul role="listbox">
+                  <li role="option" data-id="pr176" aria-selected="false"><span class="sapMCb" role="checkbox" aria-checked="false"></span><span>Edge Integration Cell - pr-176-eic</span></li>
+                </ul>
+              </div>
+            </div>
+            <output id="result"></output>
+            <script>
+              document.getElementById('notif-decline').onclick = () => {
+                document.getElementById('notif-popover').style.display = 'none';
+              };
+              document.getElementById('edit-btn').onclick = () => {
+                document.getElementById('edit-keystore-dialog').style.display = 'block';
+              };
+              document.getElementById('runtimes-arrow').onclick = () => {
+                const pop = document.getElementById('runtimes-popover');
+                pop.hidden = !pop.hidden;
+              };
+              document.querySelectorAll('#runtimes-popover li [role="checkbox"]').forEach(cb => {
+                cb.onclick = () => {
+                  const li = cb.closest('li');
+                  const next = cb.getAttribute('aria-checked') !== 'true';
+                  cb.setAttribute('aria-checked', String(next));
+                  cb.classList.toggle('sapMCbMarkChecked', next);
+                  li.setAttribute('aria-selected', String(next));
+                  document.getElementById('result').textContent = li.innerText.trim();
+                };
+              });
+              document.getElementById('deploy-btn').onclick = () => {
+                document.getElementById('result').textContent += '|deployed';
+                document.getElementById('edit-keystore-dialog').style.display = 'none';
+              };
+            </script>
+          `,
+        });
+        return;
+      }
+      route.fulfill({ contentType: 'text/html', body: '<div>Integration Suite Home</div>' });
+    });
+
+    await page.goto('https://tenant.test/shell/home');
+    await isPages.deployKeystore(page, { runtimes: ['pr-176-eic'] });
+
+    assert.ok(requestedUrls.some(u => u.includes('/shell/monitoring/Keystore/') && u.includes('ACROSS_ALL_RUNTIMES')));
+    assert.equal(await page.locator('#notif-popover').isVisible(), false);
+    assert.equal(await page.locator('#result').innerText(), 'Edge Integration Cell - pr-176-eic|deployed');
+  } finally { await page.close(); }
+});
+
+test('deploy_keystore_reopens_overflow_popover_after_notifications_closes_it', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  try {
+    await page.setContent(`
+      <style>
+        div, button, li { min-height: 20px; padding: 4px; }
+        .sapMCb { display: inline-block; width: 16px; height: 16px; border: 1px solid #333; cursor: pointer; }
+        .sapMCbMarkChecked { background: blue; }
+        #sap-ui-static { position: relative; }
+      </style>
+      <div role="treeitem">Monitor</div>
+      <div role="treeitem" id="integrations-item">Integrations and APIs</div>
+      <div>Manage Keystore</div>
+      <span>Runtime:</span>
+      <button id="tb-overflowButton" title="Additional Options">Additional Options</button>
+      <div id="overflow-popover" class="sapMOTAPopover" role="dialog" aria-modal="true" style="display: none"></div>
+      <div id="notif-popover" role="dialog" aria-label="Notifications (1)" aria-modal="true" style="display: none">
+        <button id="notif-decline" title="Decline" aria-label="Decline">Decline</button>
+      </div>
+      <button id="edit-btn" style="display: none">Edit</button>
+      <div id="edit-keystore-dialog" class="sapMDialog" style="display: none">
+        <h2>Edit Keystore</h2>
+        <div class="sapMInputBase">
+          <input role="combobox" aria-label="Runtimes" readonly>
+          <span id="runtimes-arrow" class="sapMInputBaseIcon">v</span>
+        </div>
+        <button id="deploy-btn">Deploy</button>
+      </div>
+      <div id="sap-ui-static">
+        <div id="runtime-list-popover" class="sapMPopover" hidden>
+          <ul role="listbox" class="sapMSelectList">
+            <li class="sapMSelectListItem">All</li>
+            <li class="sapMSelectListItem">Cloud Integration</li>
+          </ul>
+        </div>
+        <div id="runtimes-popover" class="sapMPopover" hidden>
+          <ul role="listbox">
+            <li role="option" data-id="pr176" aria-selected="false"><span class="sapMCb" role="checkbox" aria-checked="false"></span><span>Edge Integration Cell - pr-176-eic</span></li>
+          </ul>
+        </div>
+      </div>
+      <output id="deployed">false</output>
+      <script>
+        let openCount = 0;
+        document.getElementById('notif-decline').onclick = () => {
+          document.getElementById('notif-popover').style.display = 'none';
+        };
+        document.getElementById('tb-overflowButton').onclick = () => {
+          openCount += 1;
+          const pop = document.getElementById('overflow-popover');
+          pop.innerHTML = '<div id="ks--selRuntimeLocation" class="sapMSlt" role="combobox"></div>';
+          pop.style.display = 'block';
+          document.getElementById('ks--selRuntimeLocation').onclick = () => {
+            if (openCount === 1) {
+              // Simulate Notifications popover closing the overflow popover on first attempt.
+              pop.innerHTML = '';
+              pop.style.display = 'none';
+              document.getElementById('notif-popover').style.display = 'block';
+              return;
+            }
+            document.getElementById('runtime-list-popover').hidden = false;
+          };
+        };
+        document.querySelectorAll('#runtime-list-popover li.sapMSelectListItem').forEach(li => {
+          li.onclick = () => {
+            if (li.textContent.trim() === 'All') {
+              document.getElementById('edit-btn').style.display = 'block';
+            }
+            document.getElementById('runtime-list-popover').hidden = true;
+            document.getElementById('overflow-popover').style.display = 'none';
+          };
+        });
+        document.getElementById('edit-btn').onclick = () => {
+          document.getElementById('edit-keystore-dialog').style.display = 'block';
+        };
+        document.getElementById('runtimes-arrow').onclick = () => {
+          const pop = document.getElementById('runtimes-popover');
+          pop.hidden = !pop.hidden;
+        };
+        document.querySelectorAll('#runtimes-popover li [role="checkbox"]').forEach(cb => {
+          cb.onclick = () => {
+            const li = cb.closest('li');
+            cb.setAttribute('aria-checked', 'true');
+            cb.classList.add('sapMCbMarkChecked');
+            li.setAttribute('aria-selected', 'true');
+          };
+        });
+        document.getElementById('deploy-btn').onclick = () => {
+          document.getElementById('deployed').textContent = 'true';
+          document.getElementById('edit-keystore-dialog').style.display = 'none';
+        };
+      </script>
+    `);
+
+    await isPages.deployKeystore(page, { runtimes: ['pr-176-eic'] });
+    assert.equal(await page.locator('#deployed').innerText(), 'true');
+  } finally { await page.close(); }
+});

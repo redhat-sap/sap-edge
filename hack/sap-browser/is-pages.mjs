@@ -63,6 +63,22 @@ async function dismissShellDialogsInScope(page, scope) {
   return await isClosed();
 }
 
+async function dismissNotificationsPopover(page) {
+  const notifDialog = page.getByRole('dialog', { name: /Notifications/i }).filter({ visible: true }).first();
+  if (!(await notifDialog.isVisible().catch(() => false))) {
+    return false;
+  }
+  const declineBtn = notifDialog.getByRole('button', { name: 'Decline', exact: true }).filter({ visible: true }).first();
+  if (await declineBtn.isVisible().catch(() => false)) {
+    const clicked = await declineBtn.click({ timeout: 2000 }).then(() => true).catch(() => false);
+    if (clicked) {
+      await notifDialog.waitFor({ state: 'hidden', timeout: 2000 }).catch(() => {});
+      return true;
+    }
+  }
+  return false;
+}
+
 async function dismissShellDialogs(page) {
   const scopes = [page];
   if (typeof page.frames === 'function') {
@@ -75,6 +91,9 @@ async function dismissShellDialogs(page) {
   }
 
   let closedAny = false;
+  if (await dismissNotificationsPopover(page)) {
+    closedAny = true;
+  }
   for (const scope of scopes) {
     if (await dismissShellDialogsInScope(page, scope)) {
       closedAny = true;
@@ -132,11 +151,30 @@ async function revealRuntimeLocationSelect(page) {
 }
 
 async function selectRuntimeLocationAll(page) {
-  const trigger = await revealRuntimeLocationSelect(page);
   for (let attempt = 0; attempt < 3; attempt++) {
     await dismissShellDialogs(page);
     try {
-      await selectDropdownOption(page, trigger, 'All');
+      const trigger = await revealRuntimeLocationSelect(page);
+      const dropdown = await openDropdown(page, trigger);
+      // Use CSS DOM selector so option selection succeeds even when .sapMOTAPopover sets aria-modal="true".
+      const ui5All = page
+        .locator('#sap-ui-static li.sapMSelectListItem, li.sapMSelectListItem')
+        .filter({ visible: true })
+        .filter({ hasText: /^\s*All\s*$/ })
+        .first();
+      if (await ui5All.isVisible().catch(() => false)) {
+        await ui5All.click();
+        return;
+      }
+      if (dropdown.list) {
+        await dropdown.list
+          .getByText('All', { exact: true })
+          .or(dropdown.list.getByRole('option', { name: 'All', exact: true }))
+          .first()
+          .click();
+        return;
+      }
+      await page.getByRole('option', { name: 'All', exact: true }).first().click();
       return;
     } catch (error) {
       await dismissShellDialogs(page);
@@ -278,10 +316,14 @@ async function withNewsDialogHandler(page, fn) {
     .filter({ hasText: NEWS_DIALOG_TEXT })
     .filter({ visible: true })
     .first();
+  const notifDialog = page.getByRole('dialog', { name: /Notifications/i }).filter({ visible: true }).first();
   const hasLocatorHandler = typeof page.addLocatorHandler === 'function';
   if (hasLocatorHandler) {
     await page.addLocatorHandler(newsModal, async () => {
       await dismissShellDialogs(page);
+    });
+    await page.addLocatorHandler(notifDialog, async () => {
+      await dismissNotificationsPopover(page);
     });
   }
   try {
@@ -289,19 +331,8 @@ async function withNewsDialogHandler(page, fn) {
   } finally {
     if (hasLocatorHandler && typeof page.removeLocatorHandler === 'function') {
       await page.removeLocatorHandler(newsModal).catch(() => {});
+      await page.removeLocatorHandler(notifDialog).catch(() => {});
     }
-  }
-}
-
-async function dismissNotificationsPopover(page) {
-  const notifDialog = page.getByRole('dialog', { name: /Notifications/i }).filter({ visible: true }).first();
-  if (!(await notifDialog.isVisible().catch(() => false))) {
-    return;
-  }
-  const declineBtn = notifDialog.getByRole('button', { name: 'Decline', exact: true }).filter({ visible: true }).first();
-  if (await declineBtn.isVisible().catch(() => false)) {
-    await declineBtn.click({ timeout: 2000 }).catch(() => {});
-    await notifDialog.waitFor({ state: 'hidden', timeout: 2000 }).catch(() => {});
   }
 }
 
@@ -310,40 +341,78 @@ export const isPages = {
     await withNewsDialogHandler(page, async () => {
       await dismissShellDialogs(page);
 
-      // Navigate to Monitor -> Integrations and APIs
-      const integrationsItem = page.getByRole('treeitem', { name: 'Integrations and APIs', exact: true }).first();
-      if (!(await integrationsItem.isVisible().catch(() => false))) {
-        await clickNavTreeItem(page, 'Monitor');
-      }
-
-      await clickNavTreeItem(page, 'Integrations and APIs');
-
-      // SAP Integration Suite may open Overview (Keystore tile) or restore Manage Keystore directly.
-      const keystoreTile = page.locator('div').filter({ hasText: /^Keystore\s*\d+\s*Entries$/ }).last();
-      const manageKeystoreHeading = page.getByText('Manage Keystore', { exact: true }).first();
-      const maxWaitAttempts = page.url().startsWith('about:') ? 3 : 6;
-      for (let attempt = 0; attempt < maxWaitAttempts; attempt++) {
-        await dismissShellDialogs(page);
-        if (await keystoreTile.isVisible().catch(() => false)
-          || await manageKeystoreHeading.isVisible().catch(() => false)
-          || page.url().includes('/shell/monitoring/Keystore')) {
-          break;
-        }
-        await keystoreTile.or(manageKeystoreHeading).first().waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
-      }
-
-      if (!(await manageKeystoreHeading.isVisible().catch(() => false)) && !page.url().includes('/shell/monitoring/Keystore')) {
-        await clickDismissingDialogs(page, keystoreTile);
-      }
-
-      await dismissShellDialogs(page);
-
-      // Select "All" from runtime location unless already set to "All" with Edit visible
       const editBtn = page.getByRole('button', { name: 'Edit', exact: true }).first();
-      await manageKeystoreHeading.or(editBtn).first().waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
-      const currentRuntimeText = (await page.locator('[id$="--selRuntimeLocation-labelText"]').first().innerText().catch(() => '')).trim();
-      if (!(currentRuntimeText === 'All' && await editBtn.isVisible().catch(() => false))) {
-        await selectRuntimeLocationAll(page);
+
+      if (!page.url().startsWith('about:')) {
+        const allRuntimesUrl = new URL(
+          `/shell/monitoring/Keystore/${encodeURIComponent(JSON.stringify({ edge: { runtimeLocationId: 'ACROSS_ALL_RUNTIMES' }, keystoreName: 'system' }))}`,
+          page.url(),
+        ).href;
+        if (!page.url().includes('ACROSS_ALL_RUNTIMES')) {
+          await page.goto(allRuntimesUrl, { waitUntil: 'domcontentloaded' });
+        }
+
+        for (let attempt = 0; attempt < 6; attempt++) {
+          await dismissShellDialogs(page);
+          if (await editBtn.isVisible().catch(() => false)) {
+            break;
+          }
+          await editBtn.waitFor({ state: 'visible', timeout: 3000 }).catch(() => {});
+        }
+
+        // On <=1280px viewports, FlexibleColumnLayout collapses the left Keystores list behind the "system" detail column.
+        if (!(await editBtn.isVisible().catch(() => false))) {
+          const closeDetailBtn = page.locator('[role="main"] button[title="Decline"]').filter({ visible: true }).first();
+          if (await closeDetailBtn.isVisible().catch(() => false)) {
+            await clickDismissingDialogs(page, closeDetailBtn);
+            for (let attempt = 0; attempt < 4; attempt++) {
+              await dismissShellDialogs(page);
+              if (await editBtn.isVisible().catch(() => false)) {
+                break;
+              }
+              await editBtn.waitFor({ state: 'visible', timeout: 2500 }).catch(() => {});
+            }
+          }
+        }
+
+        if (!(await editBtn.isVisible().catch(() => false))) {
+          await selectRuntimeLocationAll(page);
+        }
+      } else {
+        // Navigate to Monitor -> Integrations and APIs
+        const integrationsItem = page.getByRole('treeitem', { name: 'Integrations and APIs', exact: true }).first();
+        if (!(await integrationsItem.isVisible().catch(() => false))) {
+          await clickNavTreeItem(page, 'Monitor');
+        }
+
+        await clickNavTreeItem(page, 'Integrations and APIs');
+
+        // SAP Integration Suite may open Overview (Keystore tile) or restore Manage Keystore directly.
+        const keystoreTile = page.locator('div').filter({ hasText: /^Keystore\s*\d+\s*Entries$/ }).last();
+        const manageKeystoreHeading = page.getByText('Manage Keystore', { exact: true }).first();
+        const maxWaitAttempts = 3;
+        for (let attempt = 0; attempt < maxWaitAttempts; attempt++) {
+          await dismissShellDialogs(page);
+          if (await keystoreTile.isVisible().catch(() => false)
+            || await manageKeystoreHeading.isVisible().catch(() => false)
+            || page.url().includes('/shell/monitoring/Keystore')) {
+            break;
+          }
+          await keystoreTile.or(manageKeystoreHeading).first().waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
+        }
+
+        if (!(await manageKeystoreHeading.isVisible().catch(() => false)) && !page.url().includes('/shell/monitoring/Keystore')) {
+          await clickDismissingDialogs(page, keystoreTile);
+        }
+
+        await dismissShellDialogs(page);
+
+        // Select "All" from runtime location unless already set to "All" with Edit visible
+        await manageKeystoreHeading.or(editBtn).first().waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
+        const currentRuntimeText = (await page.locator('[id$="--selRuntimeLocation-labelText"]').first().innerText().catch(() => '')).trim();
+        if (!(currentRuntimeText === 'All' && await editBtn.isVisible().catch(() => false))) {
+          await selectRuntimeLocationAll(page);
+        }
       }
 
       // Click Edit button
@@ -360,8 +429,12 @@ export const isPages = {
 
       // Handle notifications dialog if it appears - wait briefly for it
       await page.waitForTimeout(100);
-      const declineButton = page.getByRole('button', { name: 'Decline', exact: true });
-      if (await declineButton.count() > 0) {
+      await dismissNotificationsPopover(page);
+      const declineButton = page.locator('dialog, [role="dialog"]')
+        .filter({ visible: true })
+        .getByRole('button', { name: 'Decline', exact: true })
+        .first();
+      if (await declineButton.isVisible().catch(() => false)) {
         await declineButton.click();
       }
     });
