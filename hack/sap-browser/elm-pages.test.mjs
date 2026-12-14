@@ -152,6 +152,140 @@ test('state_returns_unknown_status_text', async () => {
   } finally { await page.close(); }
 });
 
+test('state_waits_for_async_ui5_edge_nodes_table_before_returning_absent', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  try {
+    await page.setContent(`
+      <div role="region" aria-label="List" class="sapMList">
+        <h3 id="edge-nodes-hdr">All Edge Nodes</h3>
+        <input type="search" placeholder="Search by Edge Node name" aria-label="Search by Edge Node name" />
+        <table role="grid" aria-labelledby="edge-nodes-hdr">
+          <tbody id="nodes-body">
+            <tr class="sapMListTblRow sapMListTblRowNoData sapMLIB" role="row">
+              <td role="gridcell">No available data</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div id="detail"></div>
+      <script>
+        setTimeout(() => {
+          const tbody = document.getElementById('nodes-body');
+          tbody.innerHTML = \`
+            <tr id="node-row" class="sapMListTblRow sapMLIB sapMLIBTypeNavigation" role="row">
+              <td role="gridcell"><span>hcp-x</span></td>
+              <td role="gridcell"><button aria-label="Navigation"></button></td>
+            </tr>
+          \`;
+          document.getElementById('node-row').onclick = () => {
+            document.getElementById('detail').innerHTML = '<div role="tab">Deployments</div><div role="tab">Configuration</div>';
+          };
+        }, 400);
+      </script>
+    `);
+    const state = await elmPages.edgeNodeState(page, 'hcp-x', { emptySettleMs: 1200, pollMs: 50 });
+    assert.equal(state, 'initialized');
+  } finally { await page.close(); }
+});
+
+test('state_waits_for_busy_ui5_table_then_returns_absent_when_other_nodes_load', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  try {
+    await page.setContent(`
+      <div role="region" aria-label="List" class="sapMList">
+        <div id="busy" class="sapUiLocalBusyIndicator" style="width:20px;height:20px">Loading</div>
+        <h3 id="edge-nodes-hdr">All Edge Nodes</h3>
+        <input type="search" placeholder="Search by Edge Node name" aria-label="Search by Edge Node name" />
+        <table role="grid" aria-labelledby="edge-nodes-hdr">
+          <tbody id="nodes-body"></tbody>
+        </table>
+      </div>
+      <script>
+        setTimeout(() => {
+          document.getElementById('busy').remove();
+          document.getElementById('nodes-body').innerHTML = \`
+            <tr class="sapMListTblRow sapMLIB sapMLIBTypeNavigation" role="row">
+              <td role="gridcell"><span>other-node</span></td>
+            </tr>
+          \`;
+        }, 300);
+      </script>
+    `);
+    const state = await elmPages.edgeNodeState(page, 'hcp-x', { emptySettleMs: 300, pollMs: 50 });
+    assert.equal(state, 'absent');
+  } finally { await page.close(); }
+});
+
+test('state_returns_absent_when_ui5_table_stays_empty_after_settle', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  try {
+    await page.setContent(`
+      <div role="region" aria-label="List" class="sapMList">
+        <h3 id="edge-nodes-hdr">All Edge Nodes</h3>
+        <input type="search" placeholder="Search by Edge Node name" aria-label="Search by Edge Node name" />
+        <table role="grid" aria-labelledby="edge-nodes-hdr">
+          <tbody>
+            <tr class="sapMListTblRow sapMListTblRowNoData sapMLIB" role="row">
+              <td role="gridcell">No available data</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    `);
+    const state = await elmPages.edgeNodeState(page, 'hcp-x', { emptySettleMs: 300, pollMs: 50 });
+    assert.equal(state, 'absent');
+  } finally { await page.close(); }
+});
+
+test('state_finds_node_via_searchbox_when_hidden_from_initial_ui5_rows', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  try {
+    await page.setContent(`
+      <div role="region" aria-label="List" class="sapMList">
+        <h3 id="edge-nodes-hdr">All Edge Nodes</h3>
+        <input id="node-search" type="search" placeholder="Search by Edge Node name" aria-label="Search by Edge Node name" />
+        <table role="grid" aria-labelledby="edge-nodes-hdr">
+          <tbody id="nodes-body">
+            <tr class="sapMListTblRow sapMLIB sapMLIBTypeNavigation" role="row">
+              <td role="gridcell"><span>other-node</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div id="detail"></div>
+      <script>
+        const search = document.getElementById('node-search');
+        const render = (val) => {
+          const tbody = document.getElementById('nodes-body');
+          if (val === 'hcp-x') {
+            tbody.innerHTML = \`
+              <tr id="node-row" class="sapMListTblRow sapMLIB sapMLIBTypeNavigation" role="row">
+                <td role="gridcell"><span>hcp-x</span></td>
+              </tr>
+            \`;
+            document.getElementById('node-row').onclick = () => {
+              document.getElementById('detail').innerHTML = '<div role="tab">Deployments</div><div role="tab">Configuration</div>';
+            };
+          } else {
+            tbody.innerHTML = \`
+              <tr class="sapMListTblRow sapMLIB sapMLIBTypeNavigation" role="row">
+                <td role="gridcell"><span>other-node</span></td>
+              </tr>
+            \`;
+          }
+        };
+        search.addEventListener('input', (e) => render(e.target.value));
+      </script>
+    `);
+    const state = await elmPages.edgeNodeState(page, 'hcp-x', { emptySettleMs: 300, pollMs: 50 });
+    assert.equal(state, 'initialized');
+  } finally { await page.close(); }
+});
+
 test('elm_id_from_node_url', async () => {
   const page = await browser.newPage();
   page.setDefaultTimeout(3000);
