@@ -2975,3 +2975,66 @@ test('resumeEicDeployment retries swallowed Operations click and ignores stale h
     await page.close();
   }
 });
+
+const beforeDeploy = {
+  deployment: 'sample-eic', beforeDeploy: true, nodeUrl: 'https://elm.example.test/#/clusters/42',
+  refreshMs: 200, pollMs: 20, timeoutMs: 5000,
+};
+
+function deploymentGrid(row = '') {
+  return `<div role="grid" aria-label="All Deployments">
+    <div>Edge Lifecycle Management 1.66.0</div>${row}
+  </div>`;
+}
+
+test('before deploy waits for ELM after init even when the init marker is gone', async () => {
+  const page = await browser.newPage();
+  try {
+    let loads = 0;
+    await page.route('https://elm.example.test/**', route => route.fulfill({
+      contentType: 'text/html',
+      body: deploymentGrid() + (++loads === 1 ? '' :
+        '<button disabled>Deploy Solution</button><script>setTimeout(() => document.querySelector("button").disabled = false, 50)</script>'),
+    }));
+    await page.goto(beforeDeploy.nodeUrl);
+    assert.equal(await elmPages.eicDeploymentStatus(page, beforeDeploy), null);
+    assert.ok(loads >= 2);
+    assert.equal(await page.getByRole('button').isEnabled(), true);
+  } finally { await page.close(); }
+});
+
+test('before deploy rechecks the existing EIC after reopening the original node', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.route('https://elm.example.test/**', route => route.fulfill({
+      contentType: 'text/html', body: deploymentGrid('<div>sample-eic 8.49.19 Prepared</div>'),
+    }));
+    const status = await elmPages.eicDeploymentStatus(page, beforeDeploy);
+    assert.equal(status.operation, 'Prepared');
+    assert.equal(page.url(), beforeDeploy.nodeUrl);
+  } finally { await page.close(); }
+});
+
+test('before deploy refuses a different node and an incomplete EIC row', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto('about:blank#/clusters/43');
+    await assert.rejects(elmPages.eicDeploymentStatus(page, beforeDeploy), /switched Edge Nodes/);
+    await page.goto('about:blank#/clusters/42');
+    await page.setContent(deploymentGrid('<div>sample-eic</div>') + '<button>Deploy Solution</button>');
+    await assert.rejects(elmPages.eicDeploymentStatus(page, {
+      ...beforeDeploy, timeoutMs: 300, refreshMs: 1000,
+    }), /existing EIC status is incomplete/);
+  } finally { await page.close(); }
+});
+
+test('before deploy waits for Deploy Solution to be enabled and never clicks it on timeout', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto('about:blank#/clusters/42');
+    await page.setContent(deploymentGrid() + '<button disabled>Deploy Solution</button>');
+    await assert.rejects(elmPages.eicDeploymentStatus(page, {
+      ...beforeDeploy, timeoutMs: 400, refreshMs: 1000,
+    }), /Deploy Solution is disabled/);
+  } finally { await page.close(); }
+});

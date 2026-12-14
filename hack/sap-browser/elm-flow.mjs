@@ -405,7 +405,9 @@ export async function runDeployFlow(ctx) {
     }
 
     // R5: Check deployment status for idempotency
-    const status = await withLogin(page, steps, () => steps.eicDeploymentStatus(page, { clusterName, deployment: cell.deployment }), { waitForLogin, reopen: reopenNode });
+    const status = await withLogin(page, steps, () => steps.eicDeploymentStatus(page, {
+      clusterName, deployment: cell.deployment, beforeDeploy: true, nodeUrl, log,
+    }), { waitForLogin, reopen: reopenNode });
     log?.(
       status
         ? `EIC deployment ${cell.deployment} status: ${status.operation} (${status.version})`

@@ -17,6 +17,10 @@ spec:
     - name: azureSecretName
       type: string
       default: azure-hcp-sp-secret
+    - name: pullSecretName
+      type: string
+      default: redhat-pull-secret
+      description: Pipeline namespace Secret with registry.redhat.io credentials for ARO HCP operators
     - name: aroLocation
       type: string
       default: westeurope
@@ -177,6 +181,7 @@ spec:
 
     - name: preflight-check
       params:
+        - { name: pullSecretName, value: "$(params.pullSecretName)" }
         - { name: obcName, value: "$(params.obcName)" }
         - { name: eicAuthSecretName, value: "$(params.eicAuthSecretName)" }
         - { name: s3Prefix, value: "$(params.s3Prefix)" }
@@ -193,6 +198,7 @@ spec:
           - { name: platformUpgradeTimeout, type: string }
           - { name: sapBrowserMode, type: string }
           - { name: pullRequestNumber, type: string }
+          - { name: pullSecretName, type: string }
           - { name: obcName, type: string }
           - { name: eicAuthSecretName, type: string }
           - { name: s3Prefix, type: string }
@@ -213,6 +219,8 @@ spec:
                 value: $(params.pullRequestNumber)
               - name: OBC
                 value: $(params.obcName)
+              - name: PULL_SECRET_NAME
+                value: $(params.pullSecretName)
               - name: AUTH_SECRET
                 value: $(params.eicAuthSecretName)
               - name: PREFIX
@@ -251,6 +259,11 @@ spec:
               require_keys "secret/$OBC" AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
               require_keys "configmap/$OBC" BUCKET_NAME BUCKET_HOST BUCKET_PORT
               require_keys "secret/$AUTH_SECRET" authKey
+              [[ -n $PULL_SECRET_NAME ]] || { echo "Missing pullSecretName" >&2; exit 1; }
+              if [[ -z $(oc get "secret/$PULL_SECRET_NAME" -o 'jsonpath={.data.\.dockerconfigjson}{.data.PULL_SECRET}') ]]; then
+                echo "Missing .dockerconfigjson or PULL_SECRET in $PULL_SECRET_NAME" >&2
+                exit 1
+              fi
 
     - name: deploy-aro-hcp
       runAfter: [fetch-repository, preflight-check]
@@ -445,6 +458,8 @@ spec:
         - { name: hostedClusterName, value: "aro-$(context.pipelineRun.uid)" }
         - { name: hostedClusterNamespace, value: "$(context.pipelineRun.namespace)" }
         - { name: ossm3Channel, value: "$(params.ossm3Channel)" }
+        - { name: aroHcpRunId, value: "$(context.pipelineRun.uid)" }
+        - { name: aroHcpPullSecretName, value: "$(params.pullSecretName)" }
       workspaces:
         - { name: source, workspace: source }
 
