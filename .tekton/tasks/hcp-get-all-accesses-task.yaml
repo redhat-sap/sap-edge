@@ -60,6 +60,7 @@ spec:
   steps:
     - name: get-all-accesses
       image: registry.access.redhat.com/ubi9/ubi
+      imagePullPolicy: IfNotPresent
       workingDir: $(workspaces.source.path)
       timeout: "336h"
       script: |

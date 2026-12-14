@@ -28,6 +28,7 @@ spec:
   steps:
     - name: preflight-check
       image: registry.access.redhat.com/ubi9/ubi
+      imagePullPolicy: IfNotPresent
       script: |
         #!/usr/bin/env bash
         set -euo pipefail

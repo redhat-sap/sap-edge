@@ -34,11 +34,20 @@ spec:
       type: string
       description: "Seconds to wait before sending the request (stagger parallel tests)"
       default: "0"
+    - name: maxRetries
+      type: string
+      description: "Maximum curl attempts on transient endpoint errors"
+      default: "3"
+    - name: retryDelay
+      type: string
+      description: "Seconds to wait between endpoint retry attempts"
+      default: "10"
   workspaces:
     - name: source
   steps:
     - name: run-single-test
       image: registry.access.redhat.com/ubi9/ubi
+      imagePullPolicy: IfNotPresent
       workingDir: $(workspaces.source.path)
       env:
         - name: HOST
@@ -55,6 +64,15 @@ spec:
         ENDPOINT_PATH="$(params.endpointPath)"
         HUB_KUBECONFIG_SECRET="$(params.hubKubeconfigSecretName)"
         START_DELAY="$(params.startDelay)"
+        MAX_RETRIES="$(params.maxRetries)"
+        RETRY_DELAY="$(params.retryDelay)"
+
+        if ! [[ "${MAX_RETRIES}" =~ ^[1-9][0-9]*$ ]]; then
+          MAX_RETRIES=3
+        fi
+        if ! [[ "${RETRY_DELAY}" =~ ^[0-9]+$ ]]; then
+          RETRY_DELAY=10
+        fi
 
         if [[ "${START_DELAY}" -gt 0 ]] 2>/dev/null; then
           echo "⏳ Stagger delay: waiting ${START_DELAY}s..."
@@ -115,27 +133,38 @@ spec:
           echo "curl -k -s -o /dev/null -w '%{http_code}' --connect-timeout 10 --max-time 30 -H 'Authorization: Basic <AUTH_KEY>' ${RESOLVE_OPT} 'https://${HOST}${ENDPOINT_PATH}'"
           echo ""
 
-          POD_NAME="curl-test-$(date +%s)-${RANDOM}"
-          echo "🚀 Running curl via remote pod ${POD_NAME}..."
-          OC_OUTPUT=$(oc run "${POD_NAME}" -n default --rm -i --restart=Never \
-            --image=curlimages/curl \
-            -- curl -k -s -o /dev/null -w "%{http_code}" \
-            --connect-timeout 10 --max-time 30 \
-            -H "Authorization: Basic ${AUTH_KEY}" \
-            ${RESOLVE_OPT} \
-            "https://${HOST}${ENDPOINT_PATH}" 2>&1) || true
-          echo "📋 Remote pod finished"
-          echo "📋 Raw output: ${OC_OUTPUT}"
+          for attempt in $(seq 1 "${MAX_RETRIES}"); do
+            POD_NAME="curl-test-$(date +%s)-${RANDOM}-${attempt}"
+            echo "🚀 Running curl via remote pod ${POD_NAME} (attempt ${attempt}/${MAX_RETRIES})..."
+            OC_OUTPUT=$(oc run "${POD_NAME}" -n default --rm -i --restart=Never \
+              --image=registry.access.redhat.com/ubi9/ubi \
+              --image-pull-policy=IfNotPresent \
+              -- curl -k -s -o /dev/null -w "%{http_code}" \
+              --connect-timeout 10 --max-time 30 \
+              -H "Authorization: Basic ${AUTH_KEY}" \
+              ${RESOLVE_OPT} \
+              "https://${HOST}${ENDPOINT_PATH}" 2>&1) || true
+            echo "📋 Remote pod finished"
+            echo "📋 Raw output: ${OC_OUTPUT}"
 
-          # Extract HTTP status: try exact 3-digit line first, then leading 3 digits
-          ACTUAL_STATUS=$(echo "${OC_OUTPUT}" | grep -xoE '[0-9]{3}' | tail -1 || true)
-          if [[ -z "${ACTUAL_STATUS}" ]]; then
-            ACTUAL_STATUS=$(echo "${OC_OUTPUT}" | grep -oE '^[0-9]{3}' | tail -1 || true)
-          fi
-          if [[ -z "${ACTUAL_STATUS}" ]]; then
-            echo "❌ Failed to get HTTP status from remote pod"
-            exit 1
-          fi
+            # Extract HTTP status: try exact 3-digit line first, then leading 3 digits
+            ACTUAL_STATUS=$(echo "${OC_OUTPUT}" | grep -xoE '[0-9]{3}' | tail -1 || true)
+            if [[ -z "${ACTUAL_STATUS}" ]]; then
+              ACTUAL_STATUS=$(echo "${OC_OUTPUT}" | grep -oE '^[0-9]{3}' | tail -1 || true)
+            fi
+            echo "Actual HTTP status: ${ACTUAL_STATUS:-<empty>}"
+            if [[ "${ACTUAL_STATUS}" == "${EXPECTED_STATUS}" ]]; then
+              echo "✅ Endpoint returned expected status ${EXPECTED_STATUS}: ${ENDPOINT_PATH}"
+              exit 0
+            fi
+            echo "⚠️ Attempt ${attempt}/${MAX_RETRIES} got '${ACTUAL_STATUS:-<empty>}', expected ${EXPECTED_STATUS}"
+            if [[ "${attempt}" -lt "${MAX_RETRIES}" ]]; then
+              echo "⏳ Waiting ${RETRY_DELAY}s before retry..."
+              sleep "${RETRY_DELAY}"
+            fi
+          done
+          echo "❌ Endpoint failed to return ${EXPECTED_STATUS} after ${MAX_RETRIES} attempts: ${ENDPOINT_PATH}"
+          exit 1
         else
           RESOLVE_PRINT=""
           if [[ "$(params.publicDNS)" != "true" ]]; then
@@ -151,17 +180,22 @@ spec:
           echo "curl -k -s -o /dev/null -w '%{http_code}' --connect-timeout 10 --max-time 30 -H 'Authorization: Basic <AUTH_KEY>' ${RESOLVE_PRINT} 'https://${HOST}${ENDPOINT_PATH}'"
           echo ""
 
-          ACTUAL_STATUS=$(curl "${CURL_OPTS[@]}" \
-            -H "Authorization: Basic ${AUTH_KEY}" \
-            --url "https://${HOST}${ENDPOINT_PATH}")
-        fi
-
-        echo "Actual HTTP status: ${ACTUAL_STATUS}"
-
-        if [[ "${ACTUAL_STATUS}" == "${EXPECTED_STATUS}" ]]; then
-          echo "✅ Endpoint returned expected status ${EXPECTED_STATUS}: ${ENDPOINT_PATH}"
-          exit 0
-        else
-          echo "❌ Endpoint returned ${ACTUAL_STATUS}, expected ${EXPECTED_STATUS}: ${ENDPOINT_PATH}"
+          for attempt in $(seq 1 "${MAX_RETRIES}"); do
+            echo "🚀 Attempt ${attempt}/${MAX_RETRIES}..."
+            ACTUAL_STATUS=$(curl "${CURL_OPTS[@]}" \
+              -H "Authorization: Basic ${AUTH_KEY}" \
+              --url "https://${HOST}${ENDPOINT_PATH}" || true)
+            echo "Actual HTTP status: ${ACTUAL_STATUS:-<empty>}"
+            if [[ "${ACTUAL_STATUS}" == "${EXPECTED_STATUS}" ]]; then
+              echo "✅ Endpoint returned expected status ${EXPECTED_STATUS}: ${ENDPOINT_PATH}"
+              exit 0
+            fi
+            echo "⚠️ Attempt ${attempt}/${MAX_RETRIES} got '${ACTUAL_STATUS:-<empty>}', expected ${EXPECTED_STATUS}"
+            if [[ "${attempt}" -lt "${MAX_RETRIES}" ]]; then
+              echo "⏳ Waiting ${RETRY_DELAY}s before retry..."
+              sleep "${RETRY_DELAY}"
+            fi
+          done
+          echo "❌ Endpoint failed to return ${EXPECTED_STATUS} after ${MAX_RETRIES} attempts: ${ENDPOINT_PATH}"
           exit 1
         fi

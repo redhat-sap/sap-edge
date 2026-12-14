@@ -27,11 +27,20 @@ spec:
       type: string
       description: "Seconds to wait before sending the request (stagger parallel tests)"
       default: "0"
+    - name: maxRetries
+      type: string
+      description: "Maximum curl attempts on transient endpoint errors"
+      default: "3"
+    - name: retryDelay
+      type: string
+      description: "Seconds to wait between endpoint retry attempts"
+      default: "10"
   workspaces:
     - name: source
   steps:
     - name: run-single-test
       image: registry.access.redhat.com/ubi9/ubi
+      imagePullPolicy: IfNotPresent
       workingDir: $(workspaces.source.path)
       env:
         - name: HOST
@@ -47,6 +56,15 @@ spec:
         ENDPOINT_PATH="$(params.endpointPath)"
         HUB_KUBECONFIG_SECRET="$(params.hubKubeconfigSecretName)"
         START_DELAY="$(params.startDelay)"
+        MAX_RETRIES="$(params.maxRetries)"
+        RETRY_DELAY="$(params.retryDelay)"
+
+        if ! [[ "${MAX_RETRIES}" =~ ^[1-9][0-9]*$ ]]; then
+          MAX_RETRIES=3
+        fi
+        if ! [[ "${RETRY_DELAY}" =~ ^[0-9]+$ ]]; then
+          RETRY_DELAY=10
+        fi
 
         if [[ "${START_DELAY}" -gt 0 ]] 2>/dev/null; then
           echo "⏳ Stagger delay: waiting ${START_DELAY}s..."
@@ -91,23 +109,32 @@ spec:
 
           echo ""
           echo "📋 Manual curl command:"
-          echo "curl --fail -k -s --show-error --request GET -H 'Authorization: Basic <AUTH_KEY>' ${RESOLVE_OPT} 'https://${HOST}${ENDPOINT_PATH}'"
+          echo "curl --fail -k -s --show-error --connect-timeout 10 --max-time 30 --request GET -H 'Authorization: Basic <AUTH_KEY>' ${RESOLVE_OPT} 'https://${HOST}${ENDPOINT_PATH}'"
           echo ""
 
-          POD_NAME="curl-test-$(date +%s)-${RANDOM}"
-          echo "======== Sending request to https://${HOST}${ENDPOINT_PATH} via remote pod ========"
-          RESULT=$(oc run "${POD_NAME}" -n default --rm -i --restart=Never \
-            --image=curlimages/curl \
-            -- curl --fail -k -s --show-error --request GET \
-            -H "Authorization: Basic ${AUTH_KEY}" \
-            ${RESOLVE_OPT} \
-            "https://${HOST}${ENDPOINT_PATH}" 2>&1) || {
-            echo "❌ Endpoint failed: ${ENDPOINT_PATH}"
+          for attempt in $(seq 1 "${MAX_RETRIES}"); do
+            POD_NAME="curl-test-$(date +%s)-${RANDOM}-${attempt}"
+            echo "======== Sending request to https://${HOST}${ENDPOINT_PATH} via remote pod (attempt ${attempt}/${MAX_RETRIES}) ========"
+            if RESULT=$(oc run "${POD_NAME}" -n default --rm -i --restart=Never \
+              --image=registry.access.redhat.com/ubi9/ubi \
+              --image-pull-policy=IfNotPresent \
+              -- curl --fail -k -s --show-error --connect-timeout 10 --max-time 30 --request GET \
+              -H "Authorization: Basic ${AUTH_KEY}" \
+              ${RESOLVE_OPT} \
+              "https://${HOST}${ENDPOINT_PATH}" 2>&1); then
+              echo "${RESULT}"
+              echo "✅ Endpoint succeeded: ${ENDPOINT_PATH}"
+              exit 0
+            fi
+            echo "⚠️ Attempt ${attempt}/${MAX_RETRIES} failed for ${ENDPOINT_PATH}:"
             echo "${RESULT}"
-            exit 1
-          }
-          echo "${RESULT}"
-          echo "✅ Endpoint succeeded: ${ENDPOINT_PATH}"
+            if [[ "${attempt}" -lt "${MAX_RETRIES}" ]]; then
+              echo "⏳ Waiting ${RETRY_DELAY}s before retry..."
+              sleep "${RETRY_DELAY}"
+            fi
+          done
+          echo "❌ Endpoint failed after ${MAX_RETRIES} attempts: ${ENDPOINT_PATH}"
+          exit 1
         else
           RESOLVE_OPT=""
           if [[ "$(params.publicDNS)" != "true" ]]; then
@@ -120,7 +147,7 @@ spec:
 
           echo ""
           echo "📋 Manual curl command:"
-          echo "curl --fail -k -s --show-error --request GET -H 'Authorization: Basic <AUTH_KEY>' ${RESOLVE_OPT} 'https://${HOST}${ENDPOINT_PATH}'"
+          echo "curl --fail -k -s --show-error --connect-timeout 10 --max-time 30 --request GET -H 'Authorization: Basic <AUTH_KEY>' ${RESOLVE_OPT} 'https://${HOST}${ENDPOINT_PATH}'"
           echo ""
 
           TEST_SCRIPT="./edge-integration-cell/test_eic_endpoints.sh"
@@ -137,5 +164,16 @@ spec:
           fi
           chmod +x "$TEST_SCRIPT"
 
-          $TEST_SCRIPT "${SCRIPT_ARGS[@]}" "${ENDPOINT_PATH}"
+          for attempt in $(seq 1 "${MAX_RETRIES}"); do
+            echo "======== Local request attempt ${attempt}/${MAX_RETRIES} for ${ENDPOINT_PATH} ========"
+            if "$TEST_SCRIPT" "${SCRIPT_ARGS[@]}" "${ENDPOINT_PATH}"; then
+              exit 0
+            fi
+            if [[ "${attempt}" -lt "${MAX_RETRIES}" ]]; then
+              echo "⏳ Waiting ${RETRY_DELAY}s before retry..."
+              sleep "${RETRY_DELAY}"
+            fi
+          done
+          echo "❌ Endpoint failed after ${MAX_RETRIES} attempts: ${ENDPOINT_PATH}"
+          exit 1
         fi

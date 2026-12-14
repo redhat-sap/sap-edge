@@ -25,6 +25,7 @@ spec:
   steps:
     - name: post-comment
       image: registry.access.redhat.com/ubi9/ubi-minimal
+      imagePullPolicy: IfNotPresent
       env:
         - name: JIRA_HOST
           valueFrom:
