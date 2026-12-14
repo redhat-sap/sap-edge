@@ -58,6 +58,8 @@ echo "$*" >> "$LOG"
 case "$*" in
   'get nodes'*) printf 'node/%s\n' a b c ;;
   'wait node '*) exit "${WAIT_RC:-0}" ;;
+  'get namespace edgelm '*) exit "${NAMESPACE_RC:-0}" ;;
+  'get pods -n edgelm '*'jsonpath='*) printf '%s\n' "$PODS" ;;
   *) exit 99 ;;
 esac
 STUB
@@ -100,6 +102,38 @@ done
 POOL_STATE=Failed run_hcp deploy
 assert_rc 1
 if grep -q request-credential "$LOG"; then fail "issued access despite failed pool"; fi
+
+# Each Edge LM round runs after an approval, possibly days after provisioning.
+python3 -I extract_task_script.py ../../.tekton/tasks/aro-hcp-edgelm-validate-task.yaml \
+  --step check-edgelm --param aroClusterName="$ARO_CLUSTER_NAME" --param runId="$RUN_ID" > "$work/edgelm"
+export EXPECTED_POD_COUNT=3 SUMMARY_RESULT="$work/summary"
+export PODS=$'agent|Running|True|\nmanager|Running|True|\nsetup|Succeeded|False|'
+OWNER=other run_hcp access
+assert_rc 1
+if grep -q request-credential "$LOG"; then fail "issued access to another run"; fi
+for round in 1 2; do
+  run_hcp access
+  assert_rc 0
+  assert_file_contains "$LOG" 'aro hcp cluster request-credential'
+  if grep -Eq 'deployment group create|cluster delete' "$LOG"; then fail "unexpected deployment change"; fi
+  bash "$work/edgelm" > "$work/report"
+  assert_file_contains "$SUMMARY_RESULT" 'ready=2 completed=1 unhealthy=0 minimum=3'
+  [[ ! -e $KUBECONFIG ]] || fail "credential retained after Edge LM round $round"
+done
+
+reject_edgelm() {
+  echo private-config > "$KUBECONFIG"
+  : > "$SUMMARY_RESULT"
+  if PODS="$1" bash "$work/edgelm" > "$work/report" 2>&1; then fail "accepted unhealthy Edge LM pods"; fi
+  [[ ! -e $KUBECONFIG && ! -s $SUMMARY_RESULT ]] || fail "failed validation left access or success result"
+}
+NAMESPACE_RC=1 reject_edgelm "$PODS"
+reject_edgelm ""
+reject_edgelm 'agent|Running|True|'
+reject_edgelm $'a|Succeeded||\nb|Succeeded||\nc|Succeeded||'
+for extra in 'Failed||' 'Pending||' 'Running|False|' 'Running|True|deleting'; do
+  reject_edgelm "$PODS"$'\n'"extra|$extra"
+done
 
 OWNER=other run_hcp teardown
 assert_rc 1
