@@ -58,6 +58,7 @@ spec:
   steps:
     - name: grant-access-and-read-edge-node-id
       image: registry.access.redhat.com/ubi9/ubi
+      imagePullPolicy: IfNotPresent
       workingDir: $(workspaces.source.path)
       env:
         - name: HOSTED_CLUSTER_NAME

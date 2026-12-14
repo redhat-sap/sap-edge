@@ -36,6 +36,7 @@ spec:
   steps:
     - name: wait-for-zips
       image: registry.access.redhat.com/ubi9/ubi
+      imagePullPolicy: IfNotPresent
       env:
         - name: AWS_ACCESS_KEY_ID
           valueFrom:

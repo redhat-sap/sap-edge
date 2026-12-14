@@ -959,10 +959,13 @@ spec:
     # pod CIDRs must be whitelisted in the iFlow's IP filter settings.
     - name: test-httpbinipfilter
       runAfter: [fix-endpointslice, create-eic-route]
+      retries: 2
       taskRef: { name: endpoint-tests }
       params:
         - name: endpointPath
           value: /httpbinipfilter
+        - name: startDelay
+          value: "0"
         - name: clusterConfigMapName
           value: "cluster-info-hcp-$(params.hostedClusterName)"
         - name: eicAuthSecretName
@@ -977,10 +980,13 @@ spec:
 
     - name: test-http-test1
       runAfter: [fix-endpointslice, create-eic-route]
+      retries: 2
       taskRef: { name: endpoint-tests }
       params:
         - name: endpointPath
           value: /http/test1
+        - name: startDelay
+          value: "5"
         - name: clusterConfigMapName
           value: "cluster-info-hcp-$(params.hostedClusterName)"
         - name: eicAuthSecretName
@@ -995,10 +1001,13 @@ spec:
 
     - name: test-http-testelster
       runAfter: [fix-endpointslice, create-eic-route]
+      retries: 2
       taskRef: { name: endpoint-tests }
       params:
         - name: endpointPath
           value: /http/testelster
+        - name: startDelay
+          value: "10"
         - name: clusterConfigMapName
           value: "cluster-info-hcp-$(params.hostedClusterName)"
         - name: eicAuthSecretName
@@ -1013,10 +1022,13 @@ spec:
 
     - name: test-slvredis
       runAfter: [fix-endpointslice, create-eic-route]
+      retries: 2
       taskRef: { name: endpoint-tests }
       params:
         - name: endpointPath
           value: /slvredis
+        - name: startDelay
+          value: "15"
         - name: clusterConfigMapName
           value: "cluster-info-hcp-$(params.hostedClusterName)"
         - name: eicAuthSecretName
@@ -1031,6 +1043,7 @@ spec:
 
     - name: test-ratelimit-slvredis
       runAfter: [test-slvredis]
+      retries: 2
       taskRef: { name: rate-limit-test }
       params:
         - name: endpointPath
@@ -1137,10 +1150,13 @@ spec:
     # Second round of endpoint tests (LoadBalancer)
     - name: test-httpbinipfilter-round2
       runAfter: [fix-endpointslice-round2]
+      retries: 2
       taskRef: { name: endpoint-tests }
       params:
         - name: endpointPath
           value: /httpbinipfilter
+        - name: startDelay
+          value: "0"
         - name: clusterConfigMapName
           value: "cluster-info-hcp-$(params.hostedClusterName)"
         - name: eicAuthSecretName
@@ -1155,10 +1171,13 @@ spec:
 
     - name: test-http-test1-round2
       runAfter: [fix-endpointslice-round2]
+      retries: 2
       taskRef: { name: endpoint-tests }
       params:
         - name: endpointPath
           value: /http/test1
+        - name: startDelay
+          value: "5"
         - name: clusterConfigMapName
           value: "cluster-info-hcp-$(params.hostedClusterName)"
         - name: eicAuthSecretName
@@ -1173,10 +1192,13 @@ spec:
 
     - name: test-http-testelster-round2
       runAfter: [fix-endpointslice-round2]
+      retries: 2
       taskRef: { name: endpoint-tests }
       params:
         - name: endpointPath
           value: /http/testelster
+        - name: startDelay
+          value: "10"
         - name: clusterConfigMapName
           value: "cluster-info-hcp-$(params.hostedClusterName)"
         - name: eicAuthSecretName
@@ -1191,10 +1213,13 @@ spec:
 
     - name: test-slvredis-round2
       runAfter: [fix-endpointslice-round2]
+      retries: 2
       taskRef: { name: endpoint-tests }
       params:
         - name: endpointPath
           value: /slvredis
+        - name: startDelay
+          value: "15"
         - name: clusterConfigMapName
           value: "cluster-info-hcp-$(params.hostedClusterName)"
         - name: eicAuthSecretName
@@ -1209,6 +1234,7 @@ spec:
 
     - name: test-ratelimit-slvredis-round2
       runAfter: [test-slvredis-round2]
+      retries: 2
       taskRef: { name: rate-limit-test }
       params:
         - name: endpointPath
@@ -1266,12 +1292,15 @@ spec:
     # Resolve the Route hostname from a test pod on the target hub.
     - name: test-httpbinipfilter-route
       runAfter: [approval-route-test-round]
+      retries: 2
       taskRef: { name: endpoint-tests-expected-status }
       params:
         - name: endpointPath
           value: /httpbinipfilter
         - name: expectedStatus
           value: "200"
+        - name: startDelay
+          value: "0"
         - name: clusterConfigMapName
           value: "route-info-hcp-$(params.hostedClusterName)"
         - name: eicAuthSecretName
@@ -1286,10 +1315,13 @@ spec:
 
     - name: test-http-test1-route
       runAfter: [approval-route-test-round]
+      retries: 2
       taskRef: { name: endpoint-tests }
       params:
         - name: endpointPath
           value: /http/test1
+        - name: startDelay
+          value: "5"
         - name: clusterConfigMapName
           value: "route-info-hcp-$(params.hostedClusterName)"
         - name: eicAuthSecretName
@@ -1304,10 +1336,13 @@ spec:
 
     - name: test-http-testelster-route
       runAfter: [approval-route-test-round]
+      retries: 2
       taskRef: { name: endpoint-tests }
       params:
         - name: endpointPath
           value: /http/testelster
+        - name: startDelay
+          value: "10"
         - name: clusterConfigMapName
           value: "route-info-hcp-$(params.hostedClusterName)"
         - name: eicAuthSecretName
@@ -1322,10 +1357,13 @@ spec:
 
     - name: test-slvredis-route
       runAfter: [approval-route-test-round]
+      retries: 2
       taskRef: { name: endpoint-tests }
       params:
         - name: endpointPath
           value: /slvredis
+        - name: startDelay
+          value: "15"
         - name: clusterConfigMapName
           value: "route-info-hcp-$(params.hostedClusterName)"
         - name: eicAuthSecretName
@@ -1340,6 +1378,7 @@ spec:
 
     - name: test-ratelimit-slvredis-route
       runAfter: [test-slvredis-route]
+      retries: 2
       taskRef: { name: rate-limit-test }
       params:
         - name: endpointPath

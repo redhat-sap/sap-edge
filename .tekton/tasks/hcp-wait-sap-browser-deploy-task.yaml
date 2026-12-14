@@ -39,6 +39,7 @@ spec:
   steps:
     - name: wait-sap-browser-deploy
       image: registry.access.redhat.com/ubi9/ubi
+      imagePullPolicy: IfNotPresent
       env:
         - name: AWS_ACCESS_KEY_ID
           valueFrom:

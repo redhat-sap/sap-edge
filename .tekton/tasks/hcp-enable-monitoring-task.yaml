@@ -35,6 +35,7 @@ spec:
   steps:
     - name: enable-monitoring
       image: registry.access.redhat.com/ubi9/ubi
+      imagePullPolicy: IfNotPresent
       timeout: "15m"
       workingDir: $(workspaces.source.path)
       script: |

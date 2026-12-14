@@ -43,6 +43,7 @@ spec:
   steps:
     - name: validate-and-create-configmap
       image: registry.access.redhat.com/ubi9/ubi
+      imagePullPolicy: IfNotPresent
       workingDir: $(workspaces.source.path)
       timeout: "336h"
       env:

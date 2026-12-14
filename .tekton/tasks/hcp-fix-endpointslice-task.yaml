@@ -43,6 +43,7 @@ spec:
   steps:
     - name: fix-endpointslice
       image: registry.access.redhat.com/ubi9/ubi
+      imagePullPolicy: IfNotPresent
       timeout: "30m"
       workingDir: $(workspaces.source.path)
       script: |
