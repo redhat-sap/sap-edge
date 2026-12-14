@@ -405,6 +405,11 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
     while (true) {
       abort.signal.throwIfAborted();
       try {
+        const currentUrl = typeof targetPage.url === 'function' ? targetPage.url() : '';
+        if (/^https:\/\/[^/]+\.authentication\.[^/]+\.hana\.ondemand\.com\/home(?:[/?#]|$)/i.test(currentUrl)) {
+          log('SAP login landed on the UAA home page; redirecting back to ELM.');
+          await targetPage.goto(options.url, { waitUntil: 'domcontentloaded' });
+        }
         if (await checkElmReady(targetPage, stepMs)) {
           return;
         }

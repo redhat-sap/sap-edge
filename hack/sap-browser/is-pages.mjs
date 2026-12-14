@@ -7,8 +7,8 @@ import { setBoxState } from './registration.mjs';
 export const ARTIFACTS = [
   { pkg: 'APIMUsecases', artifact: 'ipfilterAPI' },
   { pkg: 'APIMUsecases', artifact: 'testAPI' },
-  { pkg: 'Arpith_Test', artifact: 'Arp_https' },
-  { pkg: 'SLV_TEST_FLOW_ELSTER', artifact: 'SLV_FLOW_ELSTER' },
+  { pkg: 'ArpithTest', artifact: 'Arp_https' },
+  { pkg: 'SLVTESTFLOWELSTER', artifact: 'SLV_FLOW_ELSTER' },
 ];
 
 export function runtimeName(deployment) {

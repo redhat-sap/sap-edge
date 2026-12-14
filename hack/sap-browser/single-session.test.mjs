@@ -559,3 +559,43 @@ test('unbounded_initial_login_stops_when_pipelinerun_stops', async () => folderT
   assert.ok(waitAttempts >= 2);
   assert.ok(h.logs.some((line) => line.includes('PipelineRun is stopping while waiting for SAP login.')));
 }));
+
+test('unbounded_login_redirects_from_uaa_home_back_to_elm', async () => folderTest(async (directory) => {
+  const cluster = createFakeCluster({ 'approval-teardown': 'True' });
+  const gotoUrls = [];
+  const h = harness({
+    cluster,
+    pages: [
+      {
+        async goto(url) {
+          gotoUrls.push(url);
+        },
+        url() {
+          return gotoUrls.length <= 1
+            ? 'https://solval.authentication.eu21.hana.ondemand.com/home'
+            : ELM;
+        },
+        async waitForURL(predicate) {
+          const current = gotoUrls.length <= 1
+            ? 'https://solval.authentication.eu21.hana.ondemand.com/home'
+            : ELM;
+          if (!predicate(new URL(current))) throw new Error('unexpected origin');
+        },
+      },
+    ],
+    flows: {
+      async deploy() {
+        return 'deployed';
+      },
+    },
+    deps: { loginPollMs: 5 },
+  });
+  const outcome = await main(environment(directory, {
+    SAP_BROWSER_LOGIN_MINUTES: '',
+    SAP_EIC_UPGRADE_VERSION: '',
+    SKIP_TEARDOWN: 'true',
+  }), h.deps);
+  assert.equal(outcome, 'deployed');
+  assert.deepEqual(gotoUrls, [ELM, ELM]);
+  assert.ok(h.logs.some((line) => line.includes('SAP login landed on the UAA home page; redirecting back to ELM.')));
+}));
