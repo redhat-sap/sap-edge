@@ -6,7 +6,7 @@ kind: Task
 metadata:
   name: aro-hcp-deploy
 spec:
-  description: Provision Azure Red Hat OpenShift with hosted control planes and check worker readiness.
+  description: Create or reuse a verified ARO HCP cluster and check worker readiness.
   params:
     - name: aroClusterName
       type: string

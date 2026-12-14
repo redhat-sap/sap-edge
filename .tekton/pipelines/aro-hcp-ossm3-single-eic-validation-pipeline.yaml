@@ -524,7 +524,8 @@ spec:
         - name: description
           value: |
             Remove the EIC and deregister the Edge Node in ELM.
-            Approve deleting $(params.aroClusterName) and its run-owned Azure resources.
+            Approve deleting $(params.aroClusterName) and its original Azure resources,
+            including a reused cluster. Only approve the latest run.
 
     - name: teardown-aro-hcp
       runAfter: [approval-teardown]

@@ -15,36 +15,92 @@ export RUN_ID=12345678-9abc-4def-8123-456789abcdef
 export ARO_VERSION=4.22 NODE_POOL_VERSION="" WORKER_COUNT=3 WORKER_VM_SIZE=Standard_D4s_v6
 export KUBECONFIG="$work/config" API_RESULT="$work/api" CONSOLE_RESULT="$work/console" VERSION_RESULT="$work/patch"
 
+export HCP_SERVICE_ACCOUNT_DIR="$work/sa"
+mkdir "$HCP_SERVICE_ACCOUNT_DIR"
+echo private-token > "$HCP_SERVICE_ACCOUNT_DIR/token"
+echo ci > "$HCP_SERVICE_ACCOUNT_DIR/namespace"
+export ORIGINAL_UID=$RUN_ID
+export STATE_DIR="$work/state"
+mkdir "$STATE_DIR"
+
+cat > "$work/curl" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+read -r header
+[[ $header == "Authorization: Bearer private-token" ]]
+while [[ $# -gt 1 ]]; do
+  case $1 in
+    --output) output=$2; shift ;;
+    --request) method=$2; shift ;;
+    --data) body=$2; shift ;;
+  esac
+  shift
+done
+url=https://kubernetes.default.svc/api/v1/namespaces/ci/configmaps
+name=sap-edge-hcp-test-hcp
+case "$method $1" in
+  "POST $url")
+    [[ $(jq -r '.metadata.name' <<< "$body") == "$name" && $(jq -r '.data.runId' <<< "$body") == "$RUN_ID" ]]
+    if [[ -e $STATE_DIR/lock ]]; then echo 409; exit 0; fi
+    echo "$RUN_ID" > "$STATE_DIR/lock"
+    echo '{"metadata":{"uid":"lock-uid"}}' > "$output"
+    echo 201 ;;
+  "DELETE $url/$name")
+    [[ $(jq -r '.preconditions.uid' <<< "$body") == lock-uid && $(cat "$STATE_DIR/lock") == "$RUN_ID" ]]
+    rm "$STATE_DIR/lock"
+    echo 200 ;;
+  *) exit 99 ;;
+esac
+STUB
+
 cat > "$work/az" <<'STUB'
 #!/usr/bin/env bash
 set -eu
 [[ $1 == login ]] && exit 0
 echo "$*" >> "$LOG"
+[[ $1 == account || $(cat "$STATE_DIR/lock") == "$RUN_ID" ]] || exit 98
+root=/subscriptions/sub/resourceGroups/test-group/providers
+prefix=hcp-123456789abc4def
+subnet="$root/Microsoft.Network/virtualNetworks/$prefix-vnet/subnets/workers"
+owner=${OWNER-$ORIGINAL_UID}
+if [[ -f $STATE_DIR/owner ]]; then owner=$(cat "$STATE_DIR/owner"); fi
+inventory() {
+  echo "$root/Microsoft.Network/virtualNetworks/$prefix-vnet"
+  echo "$root/Microsoft.Network/networkSecurityGroups/$prefix-nsg"
+  echo "$root/Microsoft.KeyVault/vaults/$prefix-kv"
+  for i in {1..13}; do echo "$root/Microsoft.ManagedIdentity/userAssignedIdentities/$prefix-$i"; done
+}
 case "$*" in
   'account set --subscription sub'|'bicep install '*|'deployment group create '*) ;;
   'group show '*) echo westeurope ;;
-  'aro hcp cluster list '*) echo "${EXISTING:-another}" ;;
+  'aro hcp cluster list '*) echo "${EXISTING:-another}"; exit "${LIST_RC:-0}" ;;
   'aro hcp get-versions '*"--node-pools --query [?ChannelGroup=='stable'].Name"*)
     printf '%s\n' 4.22.10 4.23.1 4.22.9 4.21.15 ;;
-  'aro hcp cluster show '*tags.sapEdgeRun*) echo "${OWNER:-$RUN_ID}" ;;
-  'aro hcp cluster show '*properties.provisioningState*) echo Succeeded ;;
-  'aro hcp cluster nodepool show '*'--name workers '*) echo "${POOL_STATE:-Succeeded}" ;;
-  'aro hcp cluster show '*properties.api.url*) echo https://api.example ;;
-  'aro hcp cluster show '*properties.console.url*) echo https://console.example ;;
+  'aro hcp cluster show '*tags.sapEdgeRun*) echo "${LIVE_OWNER:-$owner}" ;;
+  'aro hcp cluster show '*'-o json')
+    jq -nc --arg owner "$owner" --arg deployment "${DEPLOYMENT_UID:-}" --arg name "${TAG_NAME:-test-hcp}" \
+      --arg subnet "${SUBNET:-$subnet}" --arg state "${CLUSTER_STATE:-Succeeded}" \
+      '{tags:({sapEdgeRun:$owner,sapEdgeCluster:$name} + (if $deployment=="" then {} else {sapEdgeDeployment:$deployment} end)),
+        properties:{platform:{subnetId:$subnet},provisioningState:$state,version:{id:"4.22"},
+                    api:{url:"https://api.example"},console:{url:"https://console.example"}}}' ;;
+  'aro hcp cluster nodepool show '*'--name workers -o json')
+    jq -nc --arg state "${POOL_STATE:-Succeeded}" --arg subnet "$subnet" --arg version "${PATCH_VERSION:-4.22.10}" \
+      '{properties:{provisioningState:$state,version:{id:$version},replicas:3,
+                    platform:{subnetId:$subnet,vmSize:"Standard_D4s_v6"}}}' ;;
+  "tag update --resource-id $root/Microsoft.RedHatOpenShift/hcpOpenShiftClusters/test-hcp --operation Merge --tags sapEdgeDeployment=$ORIGINAL_UID sapEdgeRun=$RUN_ID -o none")
+    [[ -z ${TAG_FAILURE:-} ]] || exit 1
+    echo "$RUN_ID" > "$STATE_DIR/owner" ;;
   'aro hcp cluster request-credential '*"--admin --file $KUBECONFIG "*) echo private-config > "$KUBECONFIG" ;;
   'aro hcp cluster delete '*) exit "${DELETE_RC:-0}" ;;
-  'deployment group show '*properties.outputs.cleanupIds.value*|'resource list '*"tags.sapEdgeRun=='$RUN_ID' && tags.sapEdgeCluster=='test-hcp'"*)
-    root=/subscriptions/sub/resourceGroups/test-group/providers
-    prefix=hcp-123456789abc4def
-    if [[ $1 == resource ]]; then
-      echo "$root/Microsoft.Network/virtualNetworks/shared"
-      echo "$root/Microsoft.Storage/storageAccounts/$prefix-unrelated"
-      if [[ -n ${MISSING_TAG:-} ]]; then exit 0; fi
-    fi
-    echo "$root/Microsoft.Network/virtualNetworks/$prefix-vnet"
-    echo "$root/Microsoft.Network/networkSecurityGroups/$prefix-nsg"
-    echo "$root/Microsoft.KeyVault/vaults/$prefix-kv"
-    for i in {1..13}; do echo "$root/Microsoft.ManagedIdentity/userAssignedIdentities/$prefix-$i"; done ;;
+  'deployment group show '*"--name $prefix -o json")
+    inventory | jq -Rn --arg uid "$ORIGINAL_UID" --arg cluster "${DEPLOYED_CLUSTER:-test-hcp}" \
+      '{properties:{provisioningState:"Succeeded",parameters:{clusterName:{value:$cluster},runId:{value:$uid}},
+        outputs:{cleanupIds:{value:[inputs]}}}}' ;;
+  'resource list '*"tags.sapEdgeRun=='$ORIGINAL_UID' && tags.sapEdgeCluster=='test-hcp'"*)
+    echo "$root/Microsoft.Network/virtualNetworks/shared"
+    echo "$root/Microsoft.Storage/storageAccounts/$prefix-unrelated"
+    if [[ -n ${MISSING_TAG:-} ]]; then exit 0; fi
+    inventory ;;
   'resource delete --ids '*) ;;
   *) echo "Unexpected command: $*" >&2; exit 99 ;;
 esac
@@ -63,7 +119,7 @@ case "$*" in
   *) exit 99 ;;
 esac
 STUB
-chmod +x "$work/az" "$work/oc"
+chmod +x "$work/az" "$work/oc" "$work/curl"
 
 python3 -I extract_task_script.py ../../.tekton/tasks/aro-hcp-deploy-task.yaml \
   --step check-workers --param aroClusterName="$ARO_CLUSTER_NAME" --param runId="$RUN_ID" > "$work/check"
@@ -84,14 +140,14 @@ bash "$work/check"
 assert_file_contains "$LOG" 'wait node .*--for=condition=Ready'
 [[ ! -e $KUBECONFIG ]] || fail "temporary access retained"
 
-NODE_POOL_VERSION=4.22.9 run_hcp deploy
+PATCH_VERSION=4.22.9 NODE_POOL_VERSION=4.22.9 run_hcp deploy
 assert_rc 0
 [[ $(cat "$VERSION_RESULT") == 4.22.9 ]] || fail "patch pin ignored"
 if WAIT_RC=1 bash "$work/check"; then fail "ignored worker readiness failure"; fi
 [[ ! -e $KUBECONFIG ]] || fail "temporary access retained on failure"
 
 for setting in ARO_VERSION=4.22.9 NODE_POOL_VERSION=4.23.1 NODE_POOL_VERSION=4.22.99 \
-               WORKER_COUNT=0 EXISTING=TEST-HCP ARO_LOCATION=northeurope; do
+               WORKER_COUNT=0 ARO_LOCATION=northeurope LIST_RC=1; do
   (
     export "${setting?}"
     run_hcp deploy
@@ -193,4 +249,65 @@ assert_rc 0
 [[ $(grep ' delete ' "$LOG" | sed -n 1p) == 'aro hcp cluster delete '* ]] || fail "cluster must go first"
 [[ $(grep ' delete ' "$LOG" | sed -n 2p) == *-vnet* ]] || fail "expected VNet before NSG"
 if grep -Eq 'group delete|shared|unrelated' "$LOG"; then fail "unsafe teardown"; fi
+
+# Resuming the same PR must never fall back to creation or mutate an
+# incompatible cluster. The live patch can differ from today's newest patch.
+export EXISTING=TEST-HCP PATCH_VERSION=4.22.9
+export RUN_ID=22222222-2222-4222-8222-222222222222
+for setting in OWNER= OWNER=foreign TAG_NAME=other SUBNET=/foreign CLUSTER_STATE=Updating \
+               POOL_STATE=Failed ARO_VERSION=4.23 NODE_POOL_VERSION=4.22.10 WORKER_COUNT=4 \
+               WORKER_VM_SIZE=Standard_D8s_v6 MISSING_TAG=1 DEPLOYED_CLUSTER=other LIVE_OWNER=another; do
+  (
+    export "${setting?}"
+    run_hcp deploy
+    assert_rc 1
+    if grep -Eq 'bicep|deployment group create|tag update|request-credential| delete ' "$LOG"; then
+      fail "unsafe reuse with $setting"
+    fi
+    [[ ! -e $STATE_DIR/lock ]] || fail "failed run retained lock"
+  )
+done
+
+echo another > "$STATE_DIR/lock"
+for action in deploy teardown; do
+  run_hcp "$action"
+  assert_rc 1
+  assert_file_contains "$work/output" 'Another HCP operation'
+  [[ $(cat "$STATE_DIR/lock") == another ]] || fail "removed another operation's lock"
+  if grep -Eq 'cluster |tag update| delete ' "$LOG"; then fail "lock conflict ignored"; fi
+done
+rm "$STATE_DIR/lock"
+TAG_FAILURE=1 run_hcp deploy
+assert_rc 1
+if grep -q request-credential "$LOG"; then fail "issued access despite failed handoff"; fi
+
+run_hcp deploy
+assert_rc 0
+assert_file_contains "$LOG" "tag update .*--operation Merge .*sapEdgeDeployment=$ORIGINAL_UID sapEdgeRun=$RUN_ID"
+assert_file_contains "$LOG" 'aro hcp cluster request-credential'
+[[ $(cat "$VERSION_RESULT") == 4.22.9 && $(cat "$API_RESULT") == https://api.example &&
+   $(cat "$CONSOLE_RESULT") == https://console.example ]] || fail "wrong reused results"
+if grep -Eq 'bicep|get-versions|deployment group create| delete ' "$LOG"; then fail "unexpected deployment on reuse"; fi
+bash "$work/check"
+export DEPLOYMENT_UID=$ORIGINAL_UID
+run_hcp access
+assert_rc 0
+run_hcp deploy
+assert_rc 0
+if grep -q 'tag update' "$LOG"; then fail "same-run retry transferred ownership"; fi
+previous=$RUN_ID
+export RUN_ID=33333333-3333-4333-8333-333333333333
+run_hcp deploy
+assert_rc 0
+for stale in "$ORIGINAL_UID" "$previous"; do
+  for action in access teardown; do
+    RUN_ID="$stale" run_hcp "$action"
+    assert_rc 1
+    if grep -Eq 'request-credential| delete ' "$LOG"; then fail "stale run allowed $action"; fi
+  done
+done
+run_hcp teardown
+assert_rc 0
+assert_file_contains "$LOG" 'deployment group show .*--name hcp-123456789abc4def'
+[[ $(grep -c '^resource delete' "$LOG") == 16 && ! -e $STATE_DIR/lock ]] || fail "handoff cleanup incomplete"
 echo "PASS ARO HCP lifecycle"
