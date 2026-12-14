@@ -1,0 +1,115 @@
+# SPDX-FileCopyrightText: 2026 SAP edge team
+# SPDX-License-Identifier: Apache-2.0
+
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: aro-hcp-deploy
+spec:
+  description: Provision Azure Red Hat OpenShift with hosted control planes and check worker readiness.
+  params:
+    - name: aroClusterName
+      type: string
+    - name: azureSecretName
+      type: string
+      default: azure-hcp-sp-secret
+    - name: runId
+      type: string
+    - name: aroLocation
+      type: string
+      default: westeurope
+    - name: aroVersion
+      type: string
+      default: "4.22"
+    - name: nodePoolVersion
+      type: string
+      description: Optional full stable patch in the selected minor release.
+      default: ""
+    - name: workerVmSize
+      type: string
+      default: Standard_D4s_v6
+    - name: workerCount
+      type: string
+      default: "3"
+  workspaces:
+    - name: source
+  results:
+    - name: api-url
+    - name: console-url
+    - name: node-pool-version
+  volumes:
+    - name: access
+      emptyDir:
+        medium: Memory
+  steps:
+    - name: deploy
+      image: mcr.microsoft.com/azure-cli:2.93.0-azurelinux3.0
+      workingDir: $(workspaces.source.path)
+      env:
+        - name: RUN_ID
+          value: $(params.runId)
+        - name: ARO_CLUSTER_NAME
+          value: $(params.aroClusterName)
+        - name: CLIENT_ID
+          valueFrom:
+            secretKeyRef: { name: "$(params.azureSecretName)", key: CLIENT_ID }
+        - name: CLIENT_SECRET
+          valueFrom:
+            secretKeyRef: { name: "$(params.azureSecretName)", key: CLIENT_SECRET }
+        - name: TENANT_ID
+          valueFrom:
+            secretKeyRef: { name: "$(params.azureSecretName)", key: TENANT_ID }
+        - name: SUBSCRIPTION_ID
+          valueFrom:
+            secretKeyRef: { name: "$(params.azureSecretName)", key: SUBSCRIPTION_ID }
+        - name: ARO_RESOURCE_GROUP
+          valueFrom:
+            secretKeyRef: { name: "$(params.azureSecretName)", key: ARO_RESOURCE_GROUP }
+        - name: ARO_LOCATION
+          value: $(params.aroLocation)
+        - name: ARO_VERSION
+          value: $(params.aroVersion)
+        - name: NODE_POOL_VERSION
+          value: $(params.nodePoolVersion)
+        - name: WORKER_VM_SIZE
+          value: $(params.workerVmSize)
+        - name: WORKER_COUNT
+          value: $(params.workerCount)
+        - name: API_RESULT
+          value: $(results.api-url.path)
+        - name: CONSOLE_RESULT
+          value: $(results.console-url.path)
+        - name: VERSION_RESULT
+          value: $(results.node-pool-version.path)
+        - name: KUBECONFIG
+          value: /hcp-access/config
+      volumeMounts:
+        - name: access
+          mountPath: /hcp-access
+      command: [bash, hack/aro/hcp.sh, deploy]
+    - name: check-workers
+      image: registry.redhat.io/openshift4/ose-cli-rhel9:v4.22
+      env:
+        - name: KUBECONFIG
+          value: /hcp-access/config
+        - name: WORKER_COUNT
+          value: $(params.workerCount)
+      volumeMounts:
+        - name: access
+          mountPath: /hcp-access
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+        trap 'rm -f "$KUBECONFIG"' EXIT
+        # A successful ARM deployment can precede worker registration.
+        for attempt in {1..60}; do
+          if nodes=$(oc get nodes -l node-role.kubernetes.io/worker -o name --request-timeout=15s) &&
+             [[ $(grep -c '^node/' <<< "$nodes") -ge $WORKER_COUNT ]]; then
+            oc wait node -l node-role.kubernetes.io/worker --for=condition=Ready --timeout=15m
+            oc get nodes
+            exit 0
+          fi
+          sleep 10
+        done
+        echo "Timed out waiting for $WORKER_COUNT HCP workers to register" >&2
+        exit 1
