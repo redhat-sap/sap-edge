@@ -336,6 +336,64 @@ async function withNewsDialogHandler(page, fn) {
   }
 }
 
+const CONNECTIVITY_LABELS = new Set([
+  'default virtual host status',
+  'default virtual host',
+  'external ip',
+  'operated by',
+  'api virtual host status',
+  'runtime location id',
+  'communication endpoints',
+]);
+
+async function readVisibleLines(page) {
+  return page.evaluate(() => {
+    const root = document.querySelector('[role="main"]') || document.body;
+    if (!root) return [];
+    const lines = [];
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      const text = (node.nodeValue || '').replace(/\s+/g, ' ').trim();
+      if (!text || text === ':') continue;
+      const el = node.parentElement;
+      if (!el) continue;
+      if (el.closest('.sapUiInvisibleText, .sapUiPseudoInvisibleText, [aria-hidden="true"], [hidden], style, script, noscript')) {
+        continue;
+      }
+      const style = getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden') {
+        continue;
+      }
+      lines.push(text);
+    }
+    return lines;
+  });
+}
+
+function parseLabeledValue(lines, label) {
+  const escaped = escapeRegex(label);
+  const inlinePattern = new RegExp(`^${escaped}\\s*:\\s*(.+)$`, 'i');
+  const exactPattern = new RegExp(`^${escaped}\\s*:?$`, 'i');
+  for (let i = 0; i < lines.length; i++) {
+    const inlineMatch = lines[i].match(inlinePattern);
+    if (inlineMatch) {
+      return inlineMatch[1].trim();
+    }
+    if (exactPattern.test(lines[i]) && i + 1 < lines.length) {
+      return lines[i + 1].trim();
+    }
+  }
+  return null;
+}
+
+function isConfiguredEndpointValue(value) {
+  if (!value) return false;
+  if (/^(?:n\/a|none|-+)$/i.test(value)) return false;
+  if (CONNECTIVITY_LABELS.has(value.toLowerCase())) return false;
+  return /^[a-z0-9.:-]+$/i.test(value) && (value.includes('.') || value.includes(':'));
+}
+
 export const isPages = {
   async deployKeystore(page, { runtimes }) {
     await withNewsDialogHandler(page, async () => {
@@ -452,13 +510,90 @@ export const isPages = {
 
   async runtimeReady(page, { deployment }) {
     return await withNewsDialogHandler(page, async () => {
+      if (!page.url().startsWith('about:')) {
+        const locId = runtimeLocationId(deployment);
+        const overviewPath = `/shell/admincockpit/${locId}`;
+        const statusInfoPath = `/shell/admincockpit/StatusInfo/${locId}`;
+        const overviewUrl = new URL(overviewPath, page.url()).href;
+        const statusInfoUrl = new URL(statusInfoPath, page.url()).href;
+
+        const currentUrl = page.url();
+        if (!currentUrl.includes(overviewPath) || currentUrl.includes('/StatusInfo/')) {
+          await page.goto(overviewUrl, { waitUntil: 'domcontentloaded' });
+        }
+
+        const refreshButton = page.getByRole('button', { name: 'Refresh', exact: true }).first();
+        const serviceUnavailable = page.getByText(/Service unavailable/i).first();
+        for (let attempt = 0; attempt < 5; attempt++) {
+          await dismissShellDialogs(page);
+          if (await refreshButton.isVisible().catch(() => false) || await serviceUnavailable.isVisible().catch(() => false)) {
+            break;
+          }
+          await refreshButton.or(serviceUnavailable).first().waitFor({ state: 'visible', timeout: 3000 }).catch(() => {});
+        }
+
+        if (await serviceUnavailable.isVisible().catch(() => false)) {
+          return false;
+        }
+
+        // Notifications popover overlays the top-right Refresh button on live Integration Suite.
+        await dismissNotificationsPopover(page);
+
+        if (await refreshButton.isVisible().catch(() => false)) {
+          await clickDismissingDialogs(page, refreshButton);
+          await page.getByRole('button', { name: 'Refresh Busy', exact: true }).waitFor({ state: 'hidden', timeout: 30000 }).catch(() => {});
+        }
+
+        const overviewStatusLabel = page.getByText(/Default Virtual Host Status/i).first();
+        for (let attempt = 0; attempt < 2; attempt++) {
+          await dismissShellDialogs(page);
+          if (await overviewStatusLabel.isVisible().catch(() => false) || await serviceUnavailable.isVisible().catch(() => false)) {
+            break;
+          }
+          await overviewStatusLabel.or(serviceUnavailable).first().waitFor({ state: 'visible', timeout: 2500 }).catch(() => {});
+        }
+
+        const overviewLines = await readVisibleLines(page);
+        if (overviewLines.some((line) => /Service unavailable/i.test(line))) {
+          return false;
+        }
+        const overviewStatus = parseLabeledValue(overviewLines, 'Default Virtual Host Status');
+        if (!overviewStatus || !/^Available$/i.test(overviewStatus)) {
+          return false;
+        }
+
+        await page.goto(statusInfoUrl, { waitUntil: 'domcontentloaded' });
+        const connectivityVhostLabel = page.getByText(/^Default Virtual Host:?$/i).first();
+        for (let attempt = 0; attempt < 4; attempt++) {
+          await dismissShellDialogs(page);
+          if (await connectivityVhostLabel.isVisible().catch(() => false) || await serviceUnavailable.isVisible().catch(() => false)) {
+            break;
+          }
+          await connectivityVhostLabel.or(serviceUnavailable).first().waitFor({ state: 'visible', timeout: 2500 }).catch(() => {});
+        }
+
+        const connLines = await readVisibleLines(page);
+        if (connLines.some((line) => /Service unavailable/i.test(line))) {
+          return false;
+        }
+        const connStatus = parseLabeledValue(connLines, 'Default Virtual Host Status');
+        const vhost = parseLabeledValue(connLines, 'Default Virtual Host');
+        const externalIp = parseLabeledValue(connLines, 'External IP');
+        return Boolean(
+          connStatus
+          && /^Available$/i.test(connStatus)
+          && isConfiguredEndpointValue(vhost)
+          && isConfiguredEndpointValue(externalIp),
+        );
+      }
+
       // Navigate to Operate
       await clickNavTreeItem(page, 'Operate');
       await dismissShellDialogs(page);
 
       // Wait for Edge Integration Cell combobox and open via arrow icon (clicking input only focuses it).
       const combobox = page.getByRole('combobox', { name: /^Edge Integration Cell:?$/i }).first();
-      const operateWaitMs = page.url().startsWith('about:') ? 3000 : 15000;
+      const operateWaitMs = 3000;
       let operateLoaded = await combobox.waitFor({ state: 'visible', timeout: operateWaitMs }).then(() => true, () => false);
       if (!operateLoaded) {
         await dismissShellDialogs(page);
@@ -478,6 +613,15 @@ export const isPages = {
 
       // Wait for Refresh Busy to disappear and Refresh to reappear
       await page.getByRole('button', { name: 'Refresh Busy', exact: true }).waitFor({ state: 'hidden', timeout: 30000 });
+
+      const lines = await readVisibleLines(page);
+      if (lines.some((line) => /Service unavailable/i.test(line))) {
+        return false;
+      }
+      const status = parseLabeledValue(lines, 'Default Virtual Host Status');
+      if (status !== null && !/^Available$/i.test(status)) {
+        return false;
+      }
 
       return true;
     });
