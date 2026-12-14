@@ -46,11 +46,13 @@ zips to upload.
 | `hcp-cloud-connector-validation` | full | as `hcp-single-eic-validation`, plus the SAP Cloud Connector configuration |
 | `aro-edgelm-validation`, `rosa-edgelm-validation` | full | cluster with Quay, ELM only (no databases), edgelm validation |
 | `aro-cluster-only-validation`, `rosa-cluster-only-validation` | - | cluster only, for generic testing |
+| [`aro-hcp-cluster-only-validation`](../bicep/aro-hcp.md) | - | Azure Red Hat OpenShift with hosted control planes, worker readiness and approved teardown |
 | `endpoint-test-pipeline` | - | endpoint tests against an existing EIC |
 
 ## Tasks
 
 ### ARO Tasks
+- `aro-hcp-deploy`, `aro-hcp-teardown` use the [Azure HCP setup](../bicep/aro-hcp.md) and a separate `azure-hcp-sp-secret`. The remaining ARO tasks use standard architecture.
 - `aro-deploy-with-eic-services`: Deploy ARO with PostgreSQL/Redis (Bicep)
 - `aro-deploy-only`: Deploy ARO without external services
 - `aro-validate-task`, `aro-validate-and-create-configmap-task`: Validate deployment
@@ -122,7 +124,7 @@ oc create secret generic eic-auth-secret \
   --from-literal=authKey="your-eic-auth-key"
 ```
 
-**ARO-specific secrets:**
+**Standard ARO secrets** (for Azure HCP, see [the HCP runbook](../bicep/aro-hcp.md))
 ```bash
 oc create secret generic azure-sp-secret \
   --from-literal=CLIENT_ID="your-client-id" \
@@ -158,7 +160,7 @@ pipeline namespace (key `kubeconfig`, `config` or `value`) and pass its name
 as the pipeline param `hubKubeconfigSecretName`; the ossm3 validation runs
 use `eic-kubeconfig`, like the EdgeLM and cluster-only runs. With the default
 (empty) the validate tasks snapshot the pod's in-cluster service account
-before any `oc login` — which repoints `~/.kube/config` at the validated
+before any `oc login` — which points `~/.kube/config` at the validated
 cluster, where an empty `KUBECONFIG` would otherwise store the Secret — so
 the Secret lands in the pipeline namespace on the pipeline cluster. When the
 named Secret cannot be read, the validate and Quay tasks fail; the teardown
