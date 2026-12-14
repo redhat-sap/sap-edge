@@ -1277,3 +1277,86 @@ test('deploy_keystore_reopens_overflow_popover_after_notifications_closes_it', a
     assert.equal(await page.locator('#deployed').innerText(), 'true');
   } finally { await page.close(); }
 });
+
+test('deploy_keystore_retries_edit_click_when_first_click_swallowed_by_notifications', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  try {
+    await page.route('https://tenant.test/**', (route) => {
+      const url = route.request().url();
+      if (url.includes('ACROSS_ALL_RUNTIMES')) {
+        route.fulfill({
+          contentType: 'text/html',
+          body: `
+            <style>
+              div, button, li { min-height: 20px; padding: 4px; }
+              .sapMCb { display: inline-block; width: 16px; height: 16px; border: 1px solid #333; cursor: pointer; }
+              .sapMCbMarkChecked { background: blue; }
+            </style>
+            <div role="main">
+              <div>Manage Keystore</div>
+              <button id="edit-btn" title="Edit" aria-label="Edit">Edit</button>
+            </div>
+            <div id="notif-popover" role="dialog" aria-label="Notifications (1)" aria-modal="true" style="display: none">
+              <button id="notif-decline" title="Decline" aria-label="Decline">Decline</button>
+            </div>
+            <div id="edit-keystore-dialog" class="sapMDialog" style="display: none">
+              <h2>Edit Keystore</h2>
+              <div class="sapMInputBase">
+                <input role="combobox" aria-label="Runtimes" readonly>
+                <span id="runtimes-arrow" class="sapMInputBaseIcon">v</span>
+              </div>
+              <button id="deploy-btn">Deploy</button>
+            </div>
+            <div id="sap-ui-static">
+              <div id="runtimes-popover" class="sapMPopover" hidden>
+                <ul role="listbox">
+                  <li role="option" data-id="pr176" aria-selected="false"><span class="sapMCb" role="checkbox" aria-checked="false"></span><span>Edge Integration Cell - pr-176-eic</span></li>
+                </ul>
+              </div>
+            </div>
+            <output id="result"></output>
+            <script>
+              let editClicks = 0;
+              document.getElementById('notif-decline').onclick = () => {
+                document.getElementById('notif-popover').style.display = 'none';
+              };
+              document.getElementById('edit-btn').onclick = () => {
+                editClicks += 1;
+                if (editClicks === 1) {
+                  // First click swallowed by Notifications popover auto-close without opening Edit Keystore.
+                  document.getElementById('notif-popover').style.display = 'block';
+                  return;
+                }
+                document.getElementById('edit-keystore-dialog').style.display = 'block';
+              };
+              document.getElementById('runtimes-arrow').onclick = () => {
+                const pop = document.getElementById('runtimes-popover');
+                pop.hidden = !pop.hidden;
+              };
+              document.querySelectorAll('#runtimes-popover li [role="checkbox"]').forEach(cb => {
+                cb.onclick = () => {
+                  const li = cb.closest('li');
+                  cb.setAttribute('aria-checked', 'true');
+                  cb.classList.add('sapMCbMarkChecked');
+                  li.setAttribute('aria-selected', 'true');
+                  document.getElementById('result').textContent = li.innerText.trim();
+                };
+              });
+              document.getElementById('deploy-btn').onclick = () => {
+                document.getElementById('result').textContent += '|deployed';
+                document.getElementById('edit-keystore-dialog').style.display = 'none';
+              };
+            </script>
+          `,
+        });
+        return;
+      }
+      route.fulfill({ contentType: 'text/html', body: '<div>Integration Suite Home</div>' });
+    });
+
+    await page.goto('https://tenant.test/shell/home');
+    await isPages.deployKeystore(page, { runtimes: ['pr-176-eic'] });
+    assert.equal(await page.locator('#result').innerText(), 'Edge Integration Cell - pr-176-eic|deployed');
+  } finally { await page.close(); }
+});
