@@ -415,8 +415,18 @@ export const isPages = {
         }
       }
 
-      // Click Edit button
-      await clickDismissingDialogs(page, editBtn);
+      // Click Edit button and verify Edit Keystore dialog opens (UI5 popups can swallow the first click).
+      const editDialogReady = page.getByRole('combobox', { name: 'Runtimes' }).first()
+        .or(page.getByText('Edit Keystore', { exact: true }).first());
+      const editWaitMs = page.url().startsWith('about:') ? 1000 : 3000;
+      for (let attempt = 0; attempt < 4; attempt++) {
+        await clickDismissingDialogs(page, editBtn);
+        const opened = await editDialogReady.first().waitFor({ state: 'visible', timeout: editWaitMs }).then(() => true, () => false);
+        if (opened) {
+          break;
+        }
+        await dismissShellDialogs(page);
+      }
 
       // Deselect deleted red runtimes and select all target runtimes from Runtimes combobox
       const { deselectedCount } = await configureKeystoreRuntimes(page, runtimes);
@@ -448,7 +458,14 @@ export const isPages = {
 
       // Wait for Edge Integration Cell combobox and open via arrow icon (clicking input only focuses it).
       const combobox = page.getByRole('combobox', { name: /^Edge Integration Cell:?$/i }).first();
-      await combobox.waitFor({ state: 'visible', timeout: page.url().startsWith('about:') ? 3000 : 15000 }).catch(() => {});
+      const operateWaitMs = page.url().startsWith('about:') ? 3000 : 15000;
+      let operateLoaded = await combobox.waitFor({ state: 'visible', timeout: operateWaitMs }).then(() => true, () => false);
+      if (!operateLoaded) {
+        await dismissShellDialogs(page);
+        await clickNavTreeItem(page, 'Operate');
+        await dismissShellDialogs(page);
+        await combobox.waitFor({ state: 'visible', timeout: operateWaitMs }).catch(() => {});
+      }
       const eicTrigger = await resolveComboTrigger(page, null, /^Edge Integration Cell:?$/i);
       await selectDropdownOption(page, eicTrigger, deployment);
 
@@ -488,18 +505,30 @@ export const isPages = {
       const waitMs = page.url().startsWith('about:') ? 500 : 15000;
       await ui5Row.or(legacyRow).first().waitFor({ state: 'visible', timeout: waitMs }).catch(() => {});
 
+      const actionsDialog = page.getByRole('dialog', { name: 'Available Actions' })
+        .or(page.locator('.sapMActionSheet').filter({ visible: true }))
+        .first();
+      const deployAction = actionsDialog.getByRole('button', { name: 'Deploy', exact: true })
+        .or(page.getByRole('button', { name: 'Deploy', exact: true }))
+        .first();
+
       if (await ui5Row.isVisible().catch(() => false)) {
         // Scope Actions to the row (toolbar Actions is disabled, and UI5 uses title="Actions").
-        await ui5Row.locator('button[title="Actions"]').or(ui5Row.getByRole('button', { name: 'Actions', exact: true })).first().click();
+        const rowActions = ui5Row.locator('button[title="Actions"]').or(ui5Row.getByRole('button', { name: 'Actions', exact: true })).first();
+        for (let attempt = 0; attempt < 3; attempt++) {
+          await clickDismissingDialogs(page, rowActions);
+          const menuOpened = await actionsDialog.or(deployAction).first().waitFor({ state: 'visible', timeout: 3000 }).then(() => true, () => false);
+          if (menuOpened) {
+            break;
+          }
+          await dismissShellDialogs(page);
+        }
       } else {
         await legacyRow.click();
         await page.getByLabel('Actions', { exact: true }).first().click();
       }
 
       // Click Deploy inside the Available Actions / .sapMActionSheet menu.
-      const actionsDialog = page.getByRole('dialog', { name: 'Available Actions' })
-        .or(page.locator('.sapMActionSheet').filter({ visible: true }))
-        .first();
       if (await actionsDialog.isVisible().catch(() => false)) {
         await actionsDialog.getByRole('button', { name: 'Deploy', exact: true }).first().click();
       } else {
