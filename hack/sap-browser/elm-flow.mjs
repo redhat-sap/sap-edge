@@ -73,7 +73,18 @@ async function pollCellStatuses({ page, steps, cells, clusterName, statusReader,
   }
 }
 
-export async function runIntegrationFlow({ page, steps, isSteps, cells, waitForLogin, pollMs, timeoutMs }) {
+export async function runIntegrationFlow({
+  page,
+  steps,
+  isSteps,
+  cells,
+  waitForLogin,
+  log,
+  pollMs,
+  timeoutMs,
+  artifactAttemptTimeoutMs = 5 * 60 * 1000,
+  maxArtifactAttempts = 3,
+}) {
   // Navigate to Integration Suite home page
   const origin = new URL(page.url()).origin;
   await page.goto(`${origin}/shell/home`);
@@ -84,37 +95,98 @@ export async function runIntegrationFlow({ page, steps, isSteps, cells, waitForL
 
   // Deploy keystore to all runtimes
   const runtimes = cells.map(cell => cell.deployment);
+  log?.(`Deploying keystore to runtimes: ${runtimes.join(', ')}.`);
   await withLogin(page, steps, () => isSteps.deployKeystore(page, { runtimes }), { waitForLogin, reopen: reopenIS });
 
-  // Per cell: wait for runtime ready, deploy artifacts, wait for all started
+  // Per cell: wait for runtime ready, check existing states, and deploy each artifact one by one.
   for (const cell of cells) {
-    // Wait for runtime to be ready
     const startTime = Date.now();
+    let loggedWait = false;
     while (!(await withLogin(page, steps, () => isSteps.runtimeReady(page, { deployment: cell.deployment }), { waitForLogin, reopen: reopenIS }))) {
+      if (!loggedWait) {
+        log?.(`Waiting for runtime ${cell.deployment} Connectivity / Default Virtual Host to become Available.`);
+        loggedWait = true;
+      }
       if (Date.now() - startTime > timeoutMs) {
         throw new SetupError(`Runtime ${cell.deployment} did not become ready within timeout.`);
       }
       await new Promise(resolve => setTimeout(resolve, pollMs));
     }
+    log?.(`Runtime ${cell.deployment} is ready.`);
 
-    // Deploy all artifacts for this cell
+    const overallDeadline = Date.now() + timeoutMs;
+    const attemptBudgetMs = Math.min(artifactAttemptTimeoutMs, timeoutMs);
+    const errorGraceMs = Math.min(30000, Math.max(pollMs * 2, 0));
+
+    let states = await withLogin(page, steps, () => isSteps.artifactStates(page, { deployment: cell.deployment }), { waitForLogin, reopen: reopenIS });
+
     for (const { pkg, artifact } of ARTIFACTS) {
-      await withLogin(page, steps, () => isSteps.deployArtifact(page, { pkg, artifact, deployment: cell.deployment }), { waitForLogin, reopen: reopenIS });
-    }
-  }
-
-  // Wait for all artifacts to be started
-  for (const cell of cells) {
-    const startTime = Date.now();
-    let allStarted = false;
-    while (!allStarted) {
-      if (Date.now() - startTime > timeoutMs) {
-        throw new SetupError(`Artifacts for ${cell.deployment} did not all start within timeout.`);
+      if (states?.[artifact] === 'Started') {
+        log?.(`Artifact ${artifact} is already Started on ${cell.deployment}; skipping deploy.`);
+        continue;
       }
-      const states = await withLogin(page, steps, () => isSteps.artifactStates(page, { deployment: cell.deployment }), { waitForLogin, reopen: reopenIS });
-      allStarted = ARTIFACTS.every(({ artifact }) => states[artifact] === 'Started');
-      if (!allStarted) {
-        await new Promise(resolve => setTimeout(resolve, pollMs));
+
+      let started = false;
+      for (let attempt = 1; attempt <= maxArtifactAttempts; attempt++) {
+        if (Date.now() > overallDeadline) {
+          throw new SetupError(`Artifacts for ${cell.deployment} did not all start within timeout.`);
+        }
+
+        const wasErrorBeforeDeploy = states?.[artifact] === 'Error';
+        let sawNonError = !wasErrorBeforeDeploy;
+        const attemptStart = Date.now();
+        let lastLoggedState = null;
+
+        log?.(`Deploying artifact ${artifact} (${pkg}) to ${cell.deployment} (attempt ${attempt}/${maxArtifactAttempts}).`);
+        await withLogin(page, steps, () => isSteps.deployArtifact(page, { pkg, artifact, deployment: cell.deployment }), { waitForLogin, reopen: reopenIS });
+
+        while (true) {
+          states = await withLogin(page, steps, () => isSteps.artifactStates(page, { deployment: cell.deployment }), { waitForLogin, reopen: reopenIS });
+          const currentState = states?.[artifact] ?? null;
+
+          if (currentState !== lastLoggedState) {
+            log?.(`Artifact ${artifact} on ${cell.deployment} state: ${currentState ?? 'pending'}.`);
+            lastLoggedState = currentState;
+          }
+
+          if (currentState === 'Started') {
+            log?.(`Artifact ${artifact} is Started on ${cell.deployment}.`);
+            started = true;
+            break;
+          }
+
+          if (currentState !== 'Error') {
+            sawNonError = true;
+          } else if (sawNonError || Date.now() - attemptStart >= errorGraceMs) {
+            if (attempt < maxArtifactAttempts) {
+              log?.(`Artifact ${artifact} on ${cell.deployment} entered Error state; redeploying (attempt ${attempt + 1}/${maxArtifactAttempts}).`);
+              break;
+            }
+            throw new SetupError(`Artifact ${artifact} on ${cell.deployment} failed with Error after ${maxArtifactAttempts} attempts.`);
+          }
+
+          if (Date.now() > overallDeadline) {
+            throw new SetupError(`Artifacts for ${cell.deployment} did not all start within timeout.`);
+          }
+
+          if (Date.now() - attemptStart >= attemptBudgetMs) {
+            if (attempt < maxArtifactAttempts) {
+              log?.(`Artifact ${artifact} on ${cell.deployment} did not start within ${Math.max(1, Math.round(attemptBudgetMs / 60000))}m (last state: ${currentState ?? 'pending'}); redeploying (attempt ${attempt + 1}/${maxArtifactAttempts}).`);
+              break;
+            }
+            throw new SetupError(`Artifact ${artifact} on ${cell.deployment} did not start after ${maxArtifactAttempts} attempts (last state: ${currentState ?? 'pending'}).`);
+          }
+
+          await new Promise(resolve => setTimeout(resolve, pollMs));
+        }
+
+        if (started) {
+          break;
+        }
+      }
+
+      if (!started) {
+        throw new SetupError(`Artifact ${artifact} on ${cell.deployment} did not start.`);
       }
     }
   }
@@ -378,7 +450,7 @@ export async function runDeployFlow(ctx) {
   });
 
   // Step 15: Run integration flow
-  await runIntegrationFlow({ page, steps, isSteps, cells, waitForLogin, pollMs, timeoutMs });
+  await runIntegrationFlow({ page, steps, isSteps, cells, waitForLogin, log, pollMs, timeoutMs });
 
   return 'deployed';
 }

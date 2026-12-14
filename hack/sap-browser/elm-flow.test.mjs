@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { SetupError } from './inputs.mjs';
-import { runDeployFlow, runTeardownFlow, runUpgradeFlow } from './elm-flow.mjs';
+import { runDeployFlow, runIntegrationFlow, runTeardownFlow, runUpgradeFlow } from './elm-flow.mjs';
 
 // Helper to create fake steps with default session methods
 function makeFakeSteps(overrides = {}) {
@@ -89,6 +89,7 @@ test('fresh_run_order', async () => {
       },
     });
 
+    const deployedArtifacts = new Set();
     const fakeIsSteps = {
       async deployKeystore(page, { runtimes }) {
         calls.push({ isMethod: 'deployKeystore', runtimes });
@@ -99,15 +100,11 @@ test('fresh_run_order', async () => {
       },
       async deployArtifact(page, { pkg, artifact, deployment }) {
         calls.push({ isMethod: 'deployArtifact', pkg, artifact, deployment });
+        deployedArtifacts.add(artifact);
       },
       async artifactStates(page, { deployment }) {
         calls.push({ isMethod: 'artifactStates', deployment });
-        return {
-          ipfilterAPI: 'Started',
-          testAPI: 'Started',
-          Arp_https: 'Started',
-          SLV_FLOW_ELSTER: 'Started',
-        };
+        return Object.fromEntries([...deployedArtifacts].map(a => [a, 'Started']));
       },
     };
 
@@ -206,9 +203,13 @@ test('fresh_run_order', async () => {
       { goto: 'https://example.com/shell/home' },
       { isMethod: 'deployKeystore', runtimes: ['pr-123-eic'] },
       { isMethod: 'runtimeReady', deployment: 'pr-123-eic' },
+      { isMethod: 'artifactStates', deployment: 'pr-123-eic' },
       { isMethod: 'deployArtifact', pkg: 'APIMUsecases', artifact: 'ipfilterAPI', deployment: 'pr-123-eic' },
+      { isMethod: 'artifactStates', deployment: 'pr-123-eic' },
       { isMethod: 'deployArtifact', pkg: 'APIMUsecases', artifact: 'testAPI', deployment: 'pr-123-eic' },
+      { isMethod: 'artifactStates', deployment: 'pr-123-eic' },
       { isMethod: 'deployArtifact', pkg: 'ArpithTest', artifact: 'Arp_https', deployment: 'pr-123-eic' },
+      { isMethod: 'artifactStates', deployment: 'pr-123-eic' },
       { isMethod: 'deployArtifact', pkg: 'SLVTESTFLOWELSTER', artifact: 'SLV_FLOW_ELSTER', deployment: 'pr-123-eic' },
       { isMethod: 'artifactStates', deployment: 'pr-123-eic' },
     ];
@@ -263,13 +264,17 @@ test('resume_initialized_skips_sap_changes', async () => {
       },
     });
 
+    const deployedArtifacts = new Set();
     const fakeIsSteps = {
       async deployKeystore(page, { runtimes }) { calls.push({ isMethod: 'deployKeystore', runtimes }); },
       async runtimeReady(page, { deployment }) { calls.push({ isMethod: 'runtimeReady', deployment }); return true; },
-      async deployArtifact(page, { pkg, artifact, deployment }) { calls.push({ isMethod: 'deployArtifact', pkg, artifact, deployment }); },
+      async deployArtifact(page, { pkg, artifact, deployment }) {
+        calls.push({ isMethod: 'deployArtifact', pkg, artifact, deployment });
+        deployedArtifacts.add(artifact);
+      },
       async artifactStates(page, { deployment }) {
         calls.push({ isMethod: 'artifactStates', deployment });
-        return { ipfilterAPI: 'Started', testAPI: 'Started', Arp_https: 'Started', SLV_FLOW_ELSTER: 'Started' };
+        return Object.fromEntries([...deployedArtifacts].map(a => [a, 'Started']));
       },
     };
 
@@ -336,9 +341,13 @@ test('resume_initialized_skips_sap_changes', async () => {
       { goto: 'https://example.com/shell/home' },
       { isMethod: 'deployKeystore', runtimes: ['pr-123-eic'] },
       { isMethod: 'runtimeReady', deployment: 'pr-123-eic' },
+      { isMethod: 'artifactStates', deployment: 'pr-123-eic' },
       { isMethod: 'deployArtifact', pkg: 'APIMUsecases', artifact: 'ipfilterAPI', deployment: 'pr-123-eic' },
+      { isMethod: 'artifactStates', deployment: 'pr-123-eic' },
       { isMethod: 'deployArtifact', pkg: 'APIMUsecases', artifact: 'testAPI', deployment: 'pr-123-eic' },
+      { isMethod: 'artifactStates', deployment: 'pr-123-eic' },
       { isMethod: 'deployArtifact', pkg: 'ArpithTest', artifact: 'Arp_https', deployment: 'pr-123-eic' },
+      { isMethod: 'artifactStates', deployment: 'pr-123-eic' },
       { isMethod: 'deployArtifact', pkg: 'SLVTESTFLOWELSTER', artifact: 'SLV_FLOW_ELSTER', deployment: 'pr-123-eic' },
       { isMethod: 'artifactStates', deployment: 'pr-123-eic' },
     ];
@@ -393,13 +402,17 @@ test('resume_eic_deployed_skips_deploy', async () => {
       },
     });
 
+    const deployedArtifacts = new Set();
     const fakeIsSteps = {
       async deployKeystore(page, { runtimes }) { calls.push({ isMethod: 'deployKeystore', runtimes }); },
       async runtimeReady(page, { deployment }) { calls.push({ isMethod: 'runtimeReady', deployment }); return true; },
-      async deployArtifact(page, { pkg, artifact, deployment }) { calls.push({ isMethod: 'deployArtifact', pkg, artifact, deployment }); },
+      async deployArtifact(page, { pkg, artifact, deployment }) {
+        calls.push({ isMethod: 'deployArtifact', pkg, artifact, deployment });
+        deployedArtifacts.add(artifact);
+      },
       async artifactStates(page, { deployment }) {
         calls.push({ isMethod: 'artifactStates', deployment });
-        return { ipfilterAPI: 'Started', testAPI: 'Started', Arp_https: 'Started', SLV_FLOW_ELSTER: 'Started' };
+        return Object.fromEntries([...deployedArtifacts].map(a => [a, 'Started']));
       },
     };
 
@@ -466,9 +479,13 @@ test('resume_eic_deployed_skips_deploy', async () => {
       { goto: 'https://example.com/shell/home' },
       { isMethod: 'deployKeystore', runtimes: ['pr-123-eic'] },
       { isMethod: 'runtimeReady', deployment: 'pr-123-eic' },
+      { isMethod: 'artifactStates', deployment: 'pr-123-eic' },
       { isMethod: 'deployArtifact', pkg: 'APIMUsecases', artifact: 'ipfilterAPI', deployment: 'pr-123-eic' },
+      { isMethod: 'artifactStates', deployment: 'pr-123-eic' },
       { isMethod: 'deployArtifact', pkg: 'APIMUsecases', artifact: 'testAPI', deployment: 'pr-123-eic' },
+      { isMethod: 'artifactStates', deployment: 'pr-123-eic' },
       { isMethod: 'deployArtifact', pkg: 'ArpithTest', artifact: 'Arp_https', deployment: 'pr-123-eic' },
+      { isMethod: 'artifactStates', deployment: 'pr-123-eic' },
       { isMethod: 'deployArtifact', pkg: 'SLVTESTFLOWELSTER', artifact: 'SLV_FLOW_ELSTER', deployment: 'pr-123-eic' },
       { isMethod: 'artifactStates', deployment: 'pr-123-eic' },
     ];
@@ -1918,6 +1935,7 @@ test('integration_deploys_keystore_then_artifacts_per_cell', async () => {
       },
     });
 
+    const deployedByCell = new Map();
     const fakeIsSteps = {
       async deployKeystore(page, { runtimes }) {
         calls.push({ isMethod: 'deployKeystore', runtimes });
@@ -1928,15 +1946,12 @@ test('integration_deploys_keystore_then_artifacts_per_cell', async () => {
       },
       async deployArtifact(page, { pkg, artifact, deployment }) {
         calls.push({ isMethod: 'deployArtifact', pkg, artifact, deployment });
+        if (!deployedByCell.has(deployment)) deployedByCell.set(deployment, new Set());
+        deployedByCell.get(deployment).add(artifact);
       },
       async artifactStates(page, { deployment }) {
         calls.push({ isMethod: 'artifactStates', deployment });
-        return {
-          ipfilterAPI: 'Started',
-          testAPI: 'Started',
-          Arp_https: 'Started',
-          SLV_FLOW_ELSTER: 'Started',
-        };
+        return Object.fromEntries([...(deployedByCell.get(deployment) || [])].map(a => [a, 'Started']));
       },
     };
 
@@ -2081,6 +2096,160 @@ test('integration_waits_for_started', async () => {
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('integration_deploys_artifacts_sequentially_waiting_for_each_to_start', async () => {
+  const calls = [];
+  const events = [];
+  const fakePage = makeFakePage(calls);
+  const stateMap = {};
+  let ipfilterPolls = 0;
+
+  const fakeIsSteps = {
+    async deployKeystore() {},
+    async runtimeReady() { return true; },
+    async deployArtifact(page, { artifact }) {
+      events.push(`deploy:${artifact}`);
+      stateMap[artifact] = 'Starting';
+    },
+    async artifactStates() {
+      if (stateMap.ipfilterAPI === 'Starting') {
+        ipfilterPolls += 1;
+        if (ipfilterPolls >= 2) {
+          stateMap.ipfilterAPI = 'Started';
+        }
+      }
+      for (const name of ['testAPI', 'Arp_https', 'SLV_FLOW_ELSTER']) {
+        if (stateMap[name] === 'Starting') {
+          stateMap[name] = 'Started';
+        }
+      }
+      events.push(`states:${stateMap.ipfilterAPI || 'none'}`);
+      return { ...stateMap };
+    },
+  };
+
+  await runIntegrationFlow({
+    page: fakePage,
+    steps: makeFakeSteps(),
+    isSteps: fakeIsSteps,
+    cells: [{ component: 'edge-icell', deployment: 'pr-176-eic' }],
+    waitForLogin: async () => {},
+    log: () => {},
+    pollMs: 5,
+    timeoutMs: 1000,
+  });
+
+  const ipDeployIdx = events.indexOf('deploy:ipfilterAPI');
+  const ipStartedIdx = events.indexOf('states:Started');
+  const testDeployIdx = events.indexOf('deploy:testAPI');
+  assert.ok(ipDeployIdx >= 0 && ipStartedIdx > ipDeployIdx);
+  assert.ok(testDeployIdx > ipStartedIdx, `Expected testAPI deploy after ipfilterAPI Started: ${JSON.stringify(events)}`);
+});
+
+test('integration_skips_already_started_artifacts', async () => {
+  const deployed = [];
+  const logs = [];
+  const fakePage = makeFakePage([]);
+  const stateMap = {
+    ipfilterAPI: 'Error',
+    testAPI: 'Error',
+    Arp_https: 'Started',
+    SLV_FLOW_ELSTER: 'Started',
+  };
+
+  const fakeIsSteps = {
+    async deployKeystore() {},
+    async runtimeReady() { return true; },
+    async deployArtifact(page, { artifact }) {
+      deployed.push(artifact);
+      stateMap[artifact] = 'Started';
+    },
+    async artifactStates() {
+      return { ...stateMap };
+    },
+  };
+
+  await runIntegrationFlow({
+    page: fakePage,
+    steps: makeFakeSteps(),
+    isSteps: fakeIsSteps,
+    cells: [{ component: 'edge-icell', deployment: 'pr-176-eic' }],
+    waitForLogin: async () => {},
+    log: (line) => logs.push(line),
+    pollMs: 5,
+    timeoutMs: 1000,
+  });
+
+  assert.deepEqual(deployed, ['ipfilterAPI', 'testAPI']);
+  assert.ok(logs.some((line) => line.includes('Arp_https is already Started')));
+  assert.ok(logs.some((line) => line.includes('SLV_FLOW_ELSTER is already Started')));
+});
+
+test('integration_retries_artifact_on_error_and_fails_after_max_attempts', async () => {
+  const fakePage = makeFakePage([]);
+  const deployCounts = {};
+  const stateMap = {
+    ipfilterAPI: 'Started',
+    Arp_https: 'Started',
+    SLV_FLOW_ELSTER: 'Started',
+  };
+
+  const retryingSteps = {
+    async deployKeystore() {},
+    async runtimeReady() { return true; },
+    async deployArtifact(page, { artifact }) {
+      deployCounts[artifact] = (deployCounts[artifact] || 0) + 1;
+      stateMap[artifact] = deployCounts[artifact] === 1 ? 'Error' : 'Started';
+    },
+    async artifactStates() {
+      return { ...stateMap };
+    },
+  };
+
+  await runIntegrationFlow({
+    page: fakePage,
+    steps: makeFakeSteps(),
+    isSteps: retryingSteps,
+    cells: [{ component: 'edge-icell', deployment: 'pr-176-eic' }],
+    waitForLogin: async () => {},
+    log: () => {},
+    pollMs: 5,
+    timeoutMs: 1000,
+    maxArtifactAttempts: 2,
+  });
+  assert.equal(deployCounts.testAPI, 2);
+
+  let permanentDeploys = 0;
+  const failingSteps = {
+    async deployKeystore() {},
+    async runtimeReady() { return true; },
+    async deployArtifact() { permanentDeploys += 1; },
+    async artifactStates() {
+      return {
+        ipfilterAPI: 'Error',
+        testAPI: 'Started',
+        Arp_https: 'Started',
+        SLV_FLOW_ELSTER: 'Started',
+      };
+    },
+  };
+
+  await assert.rejects(
+    runIntegrationFlow({
+      page: fakePage,
+      steps: makeFakeSteps(),
+      isSteps: failingSteps,
+      cells: [{ component: 'edge-icell', deployment: 'pr-176-eic' }],
+      waitForLogin: async () => {},
+      log: () => {},
+      pollMs: 5,
+      timeoutMs: 5000,
+      maxArtifactAttempts: 2,
+    }),
+    /Artifact ipfilterAPI on pr-176-eic failed with Error after 2 attempts/,
+  );
+  assert.equal(permanentDeploys, 2);
 });
 
 test('unknown_operation_hands_over', async () => {

@@ -1507,3 +1507,60 @@ test('runtime_ready_returns_true_when_connectivity_vhost_and_ip_are_available', 
     assert.ok(requestedUrls.some((u) => u.endsWith('/shell/admincockpit/StatusInfo/pr176eic')));
   } finally { await page.close(); }
 });
+
+test('artifact_states_dismisses_late_news_dialog_and_reads_table', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(4000);
+  try {
+    await page.route('https://tenant.test/**', (route) => {
+      const url = route.request().url();
+      if (url.includes('/shell/monitoring/Artifacts/')) {
+        route.fulfill({
+          contentType: 'text/html',
+          body: `
+            <h2>Manage Integration Content</h2>
+            <div id="news-modal" role="dialog" class="sapMDialog" aria-modal="true" style="display: none">
+              <h2>News and Announcements</h2>
+              <button id="__dialog0-closeBtn">Close</button>
+            </div>
+            <table role="grid">
+              <thead><tr><th></th><th>Name</th><th>Status</th><th></th></tr></thead>
+              <tbody>
+                <tr class="sapMListTblRow"><td></td><td>SLV_FLOW_ELSTER</td><td>Started</td><td></td></tr>
+                <tr class="sapMListTblSubRow"><td colspan="4">Integration Flow</td></tr>
+                <tr class="sapMListTblRow"><td></td><td>Arp_https</td><td>Started</td><td></td></tr>
+                <tr class="sapMListTblSubRow"><td colspan="4">Integration Flow</td></tr>
+                <tr class="sapMListTblRow"><td></td><td>testAPI</td><td>Starting</td><td></td></tr>
+                <tr class="sapMListTblSubRow"><td colspan="4">API</td></tr>
+                <tr class="sapMListTblRow"><td></td><td>ipfilterAPI</td><td>Error</td><td></td></tr>
+                <tr class="sapMListTblSubRow"><td colspan="4">API</td></tr>
+              </tbody>
+            </table>
+            <script>
+              document.getElementById('__dialog0-closeBtn').onclick = () => {
+                document.getElementById('news-modal').style.display = 'none';
+              };
+              setTimeout(() => {
+                document.getElementById('news-modal').style.display = 'block';
+              }, 100);
+            </script>
+          `,
+        });
+        return;
+      }
+      route.fulfill({
+        contentType: 'text/html',
+        body: '<div class="sapMGT">All 4 Started</div>',
+      });
+    });
+
+    await page.goto('https://tenant.test/shell/home');
+    const states = await isPages.artifactStates(page, { deployment: 'pr-176-eic' });
+    assert.deepEqual(states, {
+      SLV_FLOW_ELSTER: 'Started',
+      Arp_https: 'Started',
+      testAPI: 'Starting',
+      ipfilterAPI: 'Error',
+    });
+  } finally { await page.close(); }
+});
