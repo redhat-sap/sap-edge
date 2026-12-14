@@ -251,13 +251,15 @@ oc patch approvaltask <name> --type=merge -p '{"spec":{"approved":true}}'
 
 Before approving `approval-teardown` in an EIC pipeline, open the runtime page
 in SAP Integration Suite and check that every Edge Integration Cell runtime of
-the cluster shows a healthy status, with no errors. Then delete every EIC
-deployment of the cluster in ELM (Operations > Delete) and remove its Edge
-Node(s) (Remove, confirm with the node name): the teardown deletes only the
-cluster, not its ELM entries. With `sapBrowserMode` on, ROKS does this in
-`sap-browser-teardown` after approval, and `hcp-ossm3-single-eic-validation` does
-it in the same `sap-browser-session` pod.
-Approving starts the teardown.
+the cluster shows a healthy status, with no errors. For manual cleanup, delete each EIC
+deployment in ELM and use **Remove** on the Edge Node before approval.
+
+In `auto` mode the single-EIC HCP, ARO, ARO HCP and ROSA pipelines wait for
+approval, then [verify SAP cleanup](../hack/sap-browser/PIPELINE.md#automatic-teardown)
+before destroying infrastructure. With shared storage, the session first runs
+MPL diagnostics for `sapMplDiagnosticSeconds` (default `"5"`). ROSA skips
+diagnostics. Failure to confirm cleanup keeps the cluster for investigation.
+ROKS uses its separate `sap-browser-teardown` task after approval.
 
 ## Multi-EIC restricted resources
 
@@ -578,7 +580,9 @@ image: the browser tasks are skipped and the run continues on the manual
 path", leaves the result `image` empty and exits 0, so the optional browser
 tasks (`sap-browser-session` / `wait-sap-browser-deploy` on HCP, or
 `sap-browser-deploy` and `sap-browser-teardown` on ROKS) are skipped by their
-`when` and you do the ELM steps by hand. The result is non-empty only for a given image, a tag already
+`when` and you do the ELM steps by hand. An empty image also blocks cluster
+destruction in the single-EIC HCP, ARO, ARO HCP and ROSA auto flows.
+The result is non-empty only for a given image, a tag already
 in the registry, or a pushed image that passed the pull check.
 
 **Build method:** a buildah step (`registry.redhat.io/rhel9/buildah`, chroot

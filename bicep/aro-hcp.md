@@ -13,8 +13,11 @@ and delegated integration subnets, a network security group, 13 managed identiti
 assignments, a Key Vault with an etcd encryption key, the hosted cluster and one worker pool.
 The API, ingress and Key Vault endpoint are public. Key Vault access uses Azure RBAC.
 
-The examples use West Europe, OpenShift 4.22 and three workers. The EIC example uses
-`Standard_D8s_v6` (24 worker vCPUs total), the others use `Standard_D4s_v6`. Change
+The examples use West Europe and OpenShift 4.22. The single-EIC test registers a
+non-HA Edge Node (`sapBrowserHA: "false"`) and uses two `Standard_D8s_v6` workers
+(16 vCPUs total). The HA setting does not change the VM count. A 16-vCPU quota
+leaves no room for an additional worker during upgrades or replacement.
+The other examples use three `Standard_D4s_v6` workers. Change
 `workerCount` (minimum two) and `workerVmSize` as needed. Set `aroVersion` to a minor version.
 An empty `nodePoolVersion` selects the highest enabled stable patch in that minor and region
 on creation and keeps the running patch on reuse. To pin a patch, set the full version

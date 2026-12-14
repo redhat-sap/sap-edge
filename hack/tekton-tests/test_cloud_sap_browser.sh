@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 SAP edge team
 # SPDX-License-Identifier: Apache-2.0
-# cspell:words pathlib returncode
+# cspell:words fullmatch pathlib returncode
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 python3 -I - <<'END'
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -22,6 +23,60 @@ def values(task):
 
 
 runner = "hcp-sap-browser-runner"
+common = {
+    "sapBrowserMode": "auto",
+    "sapBrowserAutoApprove": "true",
+    "sapEicInstallVersion": "",
+    "sapEicUpgradeVersion": "",
+    "platformUpgradeMode": "disabled",
+    "platformUpgradeVersion": "",
+    "platformUpgradeTimeout": "12h",
+}
+for platform in ("aro", "aro-hcp", "rosa"):
+    base = f"{platform}-ossm3-single-eic-validation"
+    pipeline = spec(f".tekton/pipelines/{base}-pipeline.yaml")
+    defaults = {p["name"]: p.get("default") for p in pipeline["params"]}
+    assert {key: defaults[key] for key in common} == {**common, "sapBrowserMode": "disabled"}
+    tasks = {task["name"]: task for task in pipeline["tasks"]}
+    session = values(tasks["sap-browser-session"])
+    if platform in ("aro-hcp", "rosa"):
+        assert defaults["sapBrowserHA"] == "false"
+        assert session["highAvailability"] == "$(params.sapBrowserHA)"
+    if platform == "aro-hcp":
+        assert defaults["workerCount"] == "2"
+        assert values(tasks["deploy-aro-hcp"])["workerCount"] == "$(params.workerCount)"
+    if platform != "rosa":
+        assert defaults["sapMplDiagnosticSeconds"] == "5"
+        assert session["diagnosticSeconds"] == "$(params.sapMplDiagnosticSeconds)"
+    else:
+        assert "diagnosticSeconds" not in session
+    skip = platform != "aro-hcp"
+    guard = "$(params.sapBrowserMode)/" + ("$(params.skipEicValidation)/" if skip else "") + "$(tasks.sap-browser-image.results.image)"
+    assert {"input": guard, "operator": "notin", "values": ["auto/false/" if skip else "auto/"]} in tasks[f"teardown-{platform}"]["when"]
+    assert session["eicInstallVersion"] == "$(params.sapEicInstallVersion)"
+    assert session["eicUpgradeVersion"] == "$(params.sapEicUpgradeVersion)"
+    for folder in (".tekton-examples", ".tekton"):
+        path = Path(folder, f"{base}-run.yaml")
+        if folder == ".tekton" and not path.exists():
+            continue
+        run = spec(path)
+        params = values(run)
+        if platform in ("aro-hcp", "rosa"):
+            assert params["sapBrowserHA"] == "false", path
+        if platform == "aro-hcp":
+            assert (params["workerVmSize"], params["workerCount"]) == ("Standard_D8s_v6", "2"), path
+        assert [p["name"] for p in run["params"] if p["name"] in common] == list(common), path
+        if folder == ".tekton-examples":
+            assert {key: params[key] for key in common} == common, path
+        if platform == "rosa":
+            assert "sapSharedFsStorageClass" not in params, path
+        else:
+            assert params["sapSharedFsStorageClass"] == "azurefile-csi", path
+        assert params["platformUpgradeMode"] in ("disabled", "auto", "manual"), path
+        if params["platformUpgradeMode"] != "disabled":
+            assert re.fullmatch(r"[0-9]+\.[0-9]+(\.[0-9]+)?", params["platformUpgradeVersion"]), path
+            assert re.fullmatch(r"[1-9][0-9]*[hm]", params["platformUpgradeTimeout"]), path
+
 for platform, cluster in (("aro", "aroClusterName"), ("rosa", "clusterName")):
     base = f"{platform}-ossm3-single-eic-validation"
     run = spec(f".tekton-examples/{base}-run.yaml")
@@ -113,5 +168,5 @@ for mode, skip, flags, expected in (("auto", "false", "false/false/true", 1),
     env = dict(SAP_BROWSER_MODE=mode, SKIP_EIC=skip, EXTERNAL=flags)
     result = subprocess.run(["bash", "-c", preflight], env=env, capture_output=True)
     assert result.returncode == expected
-print("ARO and ROSA SAP browser wiring and restricted access passed")
+print("ARO, ARO HCP and ROSA browser settings and access checks passed")
 END

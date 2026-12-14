@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: 2026 SAP edge team
 # SPDX-FileContributor: Manjun Jiao (@mjiao)
 # SPDX-License-Identifier: Apache-2.0
+# cspell:words isinstance isdecimal
 
 set -euo pipefail
 
@@ -291,6 +292,25 @@ def load(path):
         return yaml.safe_load(f)
 
 
+def cloud_run_template(path):
+    # Live cloud runs pin their test versions and reporting target. Compare
+    # everything else, including parameter presence, order and task references.
+    doc = load(path)
+    for param in doc["spec"]["params"]:
+        if param["name"] == "sapMplDiagnosticSeconds":
+            seconds = param.get("value")
+            check(isinstance(seconds, str) and seconds.isdecimal() and 1 <= int(seconds) <= 600,
+                  f"{path}: sapMplDiagnosticSeconds must be a string from 1 to 600")
+            param["value"] = ""
+        elif param["name"] in {
+            "sapEicInstallVersion", "sapEicUpgradeVersion", "platformUpgradeMode",
+            "platformUpgradeVersion", "platformUpgradeTimeout", "ossm3Channel", "jiraIssueKey",
+        }:
+            check(isinstance(param.get("value"), str), f"{path}: {param['name']} must be a string")
+            param["value"] = ""
+    return doc
+
+
 pipelines = {}
 for path in sorted(glob.glob(os.path.join(ROOT, "pipelines", "*.yaml"))):
     doc = load(path)
@@ -387,14 +407,17 @@ for name, spec in SPECS.items():
         check(tasks.get(task_name, {}).get("taskRef", {}).get("name") == ref,
               f"{label}: {task_name} must re-run {ref}")
 
-    # Run files pass the expected values and nothing stale; the active copy in
-    # .tekton/ (if any) must match the example.
+    # Active runs must match the example apart from cloud test settings.
     for run_file, expected in spec["run_files"].items():
         example = os.path.join(EXAMPLES, run_file)
         active = os.path.join(ROOT, run_file)
         if os.path.exists(active):
-            with open(active, "rb") as a, open(example, "rb") as e:
-                check(a.read() == e.read(), f"{active} and {example} must be identical")
+            if label in ("aro-ossm3-single-eic", "aro-hcp-ossm3-single-eic", "rosa-ossm3-single-eic"):
+                check(cloud_run_template(active) == cloud_run_template(example),
+                      f"{active} differs from {example} outside the allowed test settings")
+            else:
+                with open(active, "rb") as a, open(example, "rb") as e:
+                    check(a.read() == e.read(), f"{active} and {example} must be identical")
         run_doc = load(example)
         run_params = {p["name"]: p["value"] for p in run_doc["spec"]["params"]}
         for param, value in expected.items():

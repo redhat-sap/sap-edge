@@ -609,7 +609,8 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
     };
     const common = {
       artifactConfig: env.SAP_BROWSER_ARTIFACTS,
-      page, steps, inputs, s3, s3Prefix, dir: workDir, waitForLogin: relogin, log,
+      page, steps, isSteps, inputs, s3, s3Prefix, dir: workDir, waitForLogin: relogin, log,
+      diagnosticSeconds: options.diagnosticSeconds,
       pollMs, timeoutMs: flowTimeoutMs(),
     };
 
@@ -681,7 +682,6 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
       const deployOutcome = await runPart('deploy', () => flows.deploy({
         ...common,
         timeoutMs: flowTimeoutMs(),
-        isSteps,
         clusterEdgeNodeId: options.clusterEdgeNodeId,
         leftoverPolicy: profile.leftoverPolicy,
         meshTask: profile.meshTask,
@@ -799,23 +799,18 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
       });
 
       if (teardownGateState === 'approved' && !options.skipTeardown) {
-        let teardownCells;
-        try {
-          teardownCells = await ensureCells();
-          await returnToElm();
-        } catch (error) {
-          if (abort.signal.aborted) throw abort.signal.reason;
-          partOutcomes.teardown = await handOver(error, 'teardown', { exitAfterFinish: false });
-          teardownCells = null;
-        }
-        if (teardownCells) {
-          await runPart('teardown', () => flows.teardown({
-            ...common,
-            timeoutMs: flowTimeoutMs(),
-            cells: teardownCells,
-            readNodeRecord,
-          }));
-        }
+        // A manual handover cannot attest to a successful diagnostic or removal.
+        partOutcomes.teardown = 'failed';
+        const teardownCells = await ensureCells();
+        await returnToElm();
+        const result = await flows.teardown({
+          ...common,
+          timeoutMs: flowTimeoutMs(),
+          cells: teardownCells,
+          readNodeRecord,
+        });
+        if (!flowOutcomes.teardown.includes(result)) throw new SetupError('ELM cleanup was not confirmed.');
+        partOutcomes.teardown = result;
         return partOutcomes.teardown;
       }
 
@@ -830,7 +825,6 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
       if (phase === 'deploy') {
         outcome = await flows.deploy({
           ...common,
-          isSteps,
           clusterEdgeNodeId: options.clusterEdgeNodeId,
           leftoverPolicy: profile.leftoverPolicy,
           meshTask: profile.meshTask,
@@ -906,8 +900,7 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
   }
 }
 
-// Never rejects: the browser task always exits 0 and reports its outcome in the result
-// file, so the pipeline continues on the manual path after any failure.
+// The Tekton wrapper checks the teardown result before permitting cluster destruction.
 export async function runBrowserTask(env, deps, profile) {
   const log = deps.log ?? console.log;
   const logError = deps.logError ?? console.error;
@@ -918,7 +911,9 @@ export async function runBrowserTask(env, deps, profile) {
   } catch (error) {
     logError('SAP browser task stopped.');
     logDetails(error, logError);
-    logError('The pipeline run continues on the manual path.');
+    logError(env.SAP_BROWSER_PHASE === 'run' && env.SAP_BROWSER_MODE === 'auto'
+      ? 'The browser could not confirm cleanup. Automatic cluster teardown is blocked.'
+      : 'The pipeline run continues on the manual path.');
     outcome = 'failed';
   }
   log(`SAP browser outcome: ${outcome}`);

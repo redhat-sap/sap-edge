@@ -94,7 +94,7 @@ See [ARO HCP setup and upgrades](../../bicep/aro-hcp.md#sap-browser-and-platform
    any [configured upgrade](#eic-version-selection). With `sapBrowserAutoApprove`
    enabled it can approve deployment and Round 2. Teardown always needs human
    approval. After approval, the cluster teardown waits for the browser to
-   finish its ELM cleanup. Check the log for manual steps if it hands over.
+   [validate shared storage and confirm ELM cleanup](#automatic-teardown).
 
 The optional [platform upgrade round](../../.tekton/README.md#optional-platform-upgrade-and-endpoint-tests)
 runs after baseline tests and before the browser can start an EIC upgrade.
@@ -140,9 +140,8 @@ run UID) or for `sap-browser-session` to finish before opening
 - `inspect`: log in, then Playwright Inspector opens in the browser to record
   screens. Nothing is uploaded or changed in SAP. Recordings can contain entered
   credentials; keep them private.
-- `auto`: Playwright runs the steps of the phase. On any problem (a screen it
-  does not know, a version ELM does not offer, an Edge Node this run did not
-  create) it stops, says why in the log, and leaves the browser open for you.
+- `auto` runs Playwright. Deploy and upgrade can hand over to you in the
+  browser. Unconfirmed automatic cleanup blocks cluster destruction.
 
 ## Phases
 
@@ -179,12 +178,33 @@ The task `hcp-sap-browser` supports single-phase runs (`deploy`, `upgrade`,
   to write `.applied/<zip>` before resuming. Skipped immediately without waiting
   when both `sapEicUpgradeVersion` is empty and `sapEicInstallVersion` is empty
   or an exact `X.Y.Z` version.
-- `teardown` (and the teardown part of `run` after `approval-teardown` is
-  approved): navigates back to ELM, deletes the EIC deployment and removes the
-  Edge Node, but only an Edge Node this run created; any other is handed over,
-  never deleted. Skipped with `skipTeardown: "true"` or if `approval-teardown` is
-  rejected/skipped: the cluster stays (when `skipTeardown: "true"`), and so do
-  its ELM entries.
+- `teardown` runs [automatic teardown](#automatic-teardown). In the chained
+  session it requires manual approval of `approval-teardown`. Setting
+  `skipTeardown: "true"` on HCP keeps the cluster and its ELM entries.
+
+## Automatic teardown
+
+1. After approval, the browser checks the Edge Node name and ELM ID against
+   the run's ownership record. An already absent node returns `nothing-to-delete`.
+2. With a shared file system, the browser opens **Operate → Diagnostics**
+   for the exact EIC and creates a uniquely named **Message Processing Log
+   (MPL)** task. It enables **Create and collect Message Processing Log**,
+   **Access Message Processing Log** and **Database Logging**. It monitors the
+   running task for `sapMplDiagnosticSeconds` (default `"5"`, range 1–600,
+   use `"300"` for five minutes), clicks **Stop** and waits for `Completed`
+   or `Stopped`. No diagnostic logs are downloaded. The task remains in SAP.
+   HCP uses shared storage. ARO and ARO HCP skip this check when
+   `sapSharedFsStorageClass` is empty. ROSA always skips it.
+3. The browser rechecks ownership, deletes the EIC deployment, waits for its
+   row to disappear and uses **Remove** on the Edge Node. It confirms the
+   node name and verifies absence in **All Edge Nodes** before returning
+   `edge-node-deleted`.
+
+A diagnostic error, early stop, unknown state, timeout or unconfirmed removal
+blocks cluster teardown. Check the browser log for the task name, inspect
+the task in SAP and stop it manually if still active. Verify ELM and cluster
+state before manual cleanup. A missing browser image also skips cluster
+destruction in auto mode. Retained clusters can incur charges.
 
 This pipeline uses no proxy: the hub's `<hubClusterName>-proxy-config` Secret
 (it exists on `eic` for the proxy test runs) is not consulted. A pipeline with
@@ -205,10 +225,9 @@ In the pipeline namespace (`sap-elm-eic-validation` on `eic`):
    the Secret `eic-quay-robot` needs Write on it (its Creator role does not cover
    a repository someone else created). The nodes must trust the Quay CA. If
    the image cannot be provided (tag check, build, push or pull check fails),
-   the task logs why, its result stays empty and the run goes on without the
-   browser (both sessions skipped, the ELM steps by hand); it never fails the
-   run. To use another image, set `sapBrowserImage`; nothing is built or
-   checked then.
+   the task logs why and leaves its result empty. The pipeline skips the
+   browser session and retains the cluster in auto mode. To use a prebuilt
+   image, set `sapBrowserImage`.
 2. **The two Quay Secrets `<hub>-quay-robot`**, one per hub: `eli-quay-robot`
    and `eic-quay-robot`, with the keys `registry` (the "Local Container Registry
    URL" for "Add Edge Node", for example
@@ -322,7 +341,7 @@ task installs nothing. The helper code comes from the run's checkout
 
 Failures before the browser starts (a `sapBrowserImage` that cannot be pulled,
 or no ServiceAccount because `hcp-runner-rbac.yaml` was not applied) fail the
-task's pod and stop the run, unlike failures inside the browser. A pod-level
+task's pod and stop the run. A pod-level
 failure of `sap-browser-session` also blocks `teardown-hosted-cluster`: delete
 the hosted cluster by hand then.
 
@@ -397,26 +416,27 @@ auto-approved.
    or `auto`), wait until `sap-browser-session`'s upgrade part finishes before
    approving `approval-second-test-round` (otherwise `watch-eic-upgrade-resources`
    exits before the upgrade zip is applied).
-6. Approve `approval-teardown` when tests are done: `sap-browser-session`
-   deletes the EIC deployment and Edge Node in the same browser session, and
-   `teardown-hosted-cluster` runs after it.
+6. Approve `approval-teardown` when tests are done. The browser runs
+   [automatic teardown](#automatic-teardown) before cluster destruction.
 
 **Outcomes** (results `outcome`, `deployOutcome`, `upgradeOutcome`,
 `teardownOutcome`, e.g. `tkn taskrun describe <taskrun>`):
 `deployed`, `upgraded`, `nothing-to-upgrade`, `edge-node-deleted` or
 `nothing-to-delete` (done); `inspection-finished` (inspect mode); `handed-over`
 (the automation stopped and you finished by hand); `not-run` (part skipped or
-not reached); `failed` (setup, login, closed Chromium or session failure). The
-browser step always exits 0, so check the outcomes rather than the task status.
+not reached); `failed` (setup, login, closed Chromium or session failure). A
+chained auto session that requires cleanup fails the Task unless
+`teardownOutcome` is `edge-node-deleted` or `nothing-to-delete`.
 
-**Manual fallback:** whatever happens in the browser, the run continues. On a
-hand-over the browser stays open with the reason in the log: finish the part
+**Manual fallback during deployment or upgrade**
+
+On a hand-over the browser stays open with the reason in the log. Finish the part
 there or in your own browser, then run the
 `oc exec ... -c step-browser -- node /opt/sap-browser/control.mjs finish`
 command from the log so the session continues to the next part (closing Chromium
 ends the session, writes the deploy marker if needed, and leaves the remaining
-parts to you). Without the browser (`failed`), do the steps by hand:
-upload the zips to `elm/` and `edge-icell/` (`wait-elm-zip` and `wait-eic-zip`
+parts to you). With the browser disabled, do the steps by hand.
+Upload the zips to `elm/` and `edge-icell/` (`wait-elm-zip` and `wait-eic-zip`
 wait for them either way) and, before approving the teardown, delete the EIC
 deployment and the Edge Node in ELM.
 

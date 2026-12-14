@@ -16,11 +16,9 @@ spec:
     runs on a virtual display in the task pod; the user reaches it through a
     per-run Route behind the OpenShift OAuth proxy (only users allowed to
     create pods/portforward in the pipeline namespace get through) and logs in
-    to OpenShift and SAP. The Route link is printed in the log. The step always
-    exits 0: its result outcome tells what happened, and after any failure
-    inside the browser the run continues on the manual path (pod-level
-    failures, such as a wrong image or a missing ServiceAccount, still fail the
-    task). Needs the ServiceAccount hcp-sap-browser-runner
+    to OpenShift and SAP. The Route link is printed in the log. Automatic chained sessions
+    require confirmed ELM cleanup before cluster destruction. Other phases
+    report failures through results for manual recovery. Needs the ServiceAccount hcp-sap-browser-runner
     (hack/sap-browser/hcp-runner-rbac.yaml) via taskRunSpecs and the per-run
     Secret access granted by sap-browser-access.
   params:
@@ -125,6 +123,10 @@ spec:
       type: string
       default: ''
       description: Optional login limit in minutes (empty = no extra bound, waits until login finishes or the run stops)
+    - name: diagnosticSeconds
+      type: string
+      default: '5'
+      description: Seconds to monitor a running MPL diagnostic before Stop on shared storage (1-600)
     - name: keepAliveMinutes
       type: string
       default: '10'
@@ -356,6 +358,8 @@ spec:
           value: $(params.sessionMinutes)
         - name: SAP_BROWSER_LOGIN_MINUTES
           value: $(params.loginMinutes)
+        - name: SAP_MPL_DIAGNOSTIC_SECONDS
+          value: $(params.diagnosticSeconds)
         - name: SAP_BROWSER_KEEP_ALIVE_MINUTES
           value: $(params.keepAliveMinutes)
         - name: SKIP_TEARDOWN
@@ -379,11 +383,6 @@ spec:
         #!/usr/bin/env bash
         set -euo pipefail
 
-        # hcp-pipeline.mjs writes the outcome and never fails. Whatever else
-        # goes wrong (display crash, missing entry point, killed browser), this
-        # step still exits 0: a failed task would stop the PipelineRun and
-        # block the manual path and the cluster teardown.
-
         # The ELM URL names the SAP tenant: when the elmUrl param is empty it
         # comes from the Secret elmUrlSecretName (key url).
         if [[ -z "${SAP_ELM_URL:-}" ]]; then
@@ -393,7 +392,7 @@ spec:
         dumb-init -- bash "${SAP_BROWSER_ENTRYPOINT:-/opt/sap-browser/entrypoint.sh}" || true
 
         if [[ ! -s "$(results.outcome.path)" ]]; then
-          echo "SAP browser task reported no outcome: failed. The pipeline run continues on the manual path."
+          echo "SAP browser task reported no outcome."
           printf 'failed' > "$(results.outcome.path)"
         fi
         if [[ ! -s "$(results.deployOutcome.path)" ]]; then
@@ -408,5 +407,12 @@ spec:
         fi
         if [[ ! -s "$(results.teardownOutcome.path)" ]]; then
           printf 'not-run' > "$(results.teardownOutcome.path)"
+        fi
+        # A completed approval alone cannot authorize skipping automatic cleanup.
+        if [[ "${SAP_BROWSER_MODE:-}" == auto && "${SAP_BROWSER_PHASE:-}" == run && "${SKIP_TEARDOWN:-false}" != true ]]; then
+          case "$(<"$(results.teardownOutcome.path)")" in
+            edge-node-deleted|nothing-to-delete) ;;
+            *) echo "SAP cleanup unconfirmed. Refusing cluster teardown." >&2; exit 1 ;;
+          esac
         fi
         exit 0

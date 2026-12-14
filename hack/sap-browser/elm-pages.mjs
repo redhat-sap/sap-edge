@@ -944,15 +944,27 @@ export const elmPages = {
     await page.getByRole('button', { name: 'Delete', exact: true }).click();
   },
 
-  async removeEdgeNode(page, { clusterName }) {
-    // Click the Remove button in the header
+  async removeEdgeNode(page, { clusterName, listUrl, pollMs = 5000, timeoutMs = 120000 }) {
     await page.getByRole('button', { name: 'Remove', exact: true }).click();
+    const name = page.getByRole('textbox', { name: /^Edge Node Name[\s:*]*$/i });
+    const dialog = page.locator('dialog, [role="dialog"], [role="alertdialog"], .sapMDialog').filter({ has: name });
+    await name.fill(clusterName);
+    await dialog.getByRole('button', { name: 'Remove', exact: true }).click();
+    await dialog.waitFor({ state: 'hidden' });
 
-    // Type the node name in the confirmation textbox
-    await page.getByRole('textbox', { name: 'Edge Node Name', exact: true }).fill(clusterName);
-
-    // Click Remove button
-    await page.getByRole('button', { name: 'Remove', description: 'Default Action' }).click();
+    const table = page.getByRole('grid', { name: 'All Edge Nodes', exact: true });
+    const deadline = Date.now() + Math.min(timeoutMs, 120000);
+    do {
+      if (listUrl && page.url() !== listUrl) await page.goto(listUrl);
+      await table.waitFor({ state: 'visible', timeout: Math.max(1, deadline - Date.now()) });
+      // A table shell without a body can appear before ELM has loaded its rows.
+      await table.locator('tbody').first().waitFor({ state: 'attached', timeout: Math.max(1, deadline - Date.now()) });
+      if (!await waitForEdgeNodesTableLoaded(page, table, clusterName, { timeoutMs: deadline - Date.now() })) return;
+      if (Date.now() + pollMs >= deadline) break;
+      await page.waitForTimeout(pollMs);
+      await page.reload();
+    } while (Date.now() < deadline);
+    throw new SetupError('Edge Node is still listed after Remove. Cluster teardown is blocked.');
   },
 
   async isSessionExpired(page) {

@@ -41,28 +41,34 @@ spec:
     - name: workerVmSize
       value: Standard_D8s_v6
     - name: workerCount
-      value: "3"
-    # Use sap-elm-url (key url). Sign in via the Route in sap-browser-session.
+      value: "2"  # Two 8-vCPU workers use 16 Dsv6 vCPUs.
     # Internal PostgreSQL and Redis, no registry replication.
-    # Auto mode reads the iFlow list from ConfigMap sap-browser-config (key artifacts).
-    # Set its repository key for image builds or provide sapBrowserImage.
-    - name: sapBrowserMode
-      value: "auto"
-    - name: sapBrowserAutoApprove
-      value: "true"  # Deployment and EIC upgrade window only. Teardown stays manual.
-    # - name: sapBrowserImage
-    #   value: "<prebuilt-runner-image>"
     - name: sapSharedFsStorageClass
       value: "azurefile-csi"  # Empty disables shared storage.
+    # SAP Browser and EIC versions
+    # Log in via the Route in sap-browser-session. Set Secret sap-elm-url (key url).
+    # Set sap-browser-config.artifacts for iFlows and repository for image builds.
+    - name: sapMplDiagnosticSeconds
+      value: "5"  # Use "300" for five minutes on shared storage.
+    - name: sapBrowserMode
+      value: "auto"
+    - name: sapBrowserHA
+      value: "false"  # Register the test Edge Node in non-HA mode.
+    - name: sapBrowserAutoApprove
+      value: "true"  # Deployment and Round 2 only. Teardown remains manual.
+    # - name: sapBrowserImage
+    #   value: "<prebuilt-runner-image>"
+    # Leave both versions empty for ELM defaults, or pin both to exact versions.
+    # Set only the install version to "auto" to install the previous release and upgrade to the newest.
     - name: sapEicInstallVersion
-      value: ""  # "auto" installs the previous release and upgrades to the newest.
+      value: "8.49.18"
     - name: sapEicUpgradeVersion
-      value: ""
-    # Run an extra endpoint round before the EIC upgrade window.
+      value: "8.49.19"
+    # Optional platform upgrade and extra endpoint tests before the EIC upgrade.
     - name: platformUpgradeMode
-      value: "disabled"  # auto requests Azure updates, manual observes them.
+      value: "auto"  # disabled, auto (request updates), manual (observe only)
     - name: platformUpgradeVersion
-      value: ""  # X.Y for control plane and workers, X.Y.Z pins the workers patch.
+      value: "5.0"  # Required for auto/manual. Use X.Y or X.Y.Z.
     - name: platformUpgradeTimeout
       value: "12h"
     - name: ossm3Channel

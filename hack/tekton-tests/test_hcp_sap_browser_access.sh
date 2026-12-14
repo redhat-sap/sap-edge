@@ -494,6 +494,7 @@ expected_params = {
     "sessionMinutes": "",
     "loginMinutes": "",
     "keepAliveMinutes": "10",
+    "diagnosticSeconds": "5",
     "platform": "hcp",
     "ingressDomain": "",
     "sharedFsStorageClass": "",
@@ -561,6 +562,7 @@ values = {
     "CLUSTER_EDGE_NODE_ID": "$(params.clusterEdgeNodeId)",
     "SAP_BROWSER_SESSION_MINUTES": "$(params.sessionMinutes)",
     "SAP_BROWSER_LOGIN_MINUTES": "$(params.loginMinutes)",
+    "SAP_MPL_DIAGNOSTIC_SECONDS": "$(params.diagnosticSeconds)",
     "SAP_BROWSER_KEEP_ALIVE_MINUTES": "$(params.keepAliveMinutes)",
     "SAP_BROWSER_PLATFORM": "$(params.platform)",
     "INGRESS_DOMAIN": "$(params.ingressDomain)",
@@ -618,9 +620,9 @@ if errors:
 PY
 echo "✅ PASS: browser_task_definition"
 
-# Test case: browser_step_always_exits_zero
+# Test case: browser_step_teardown_guard
 echo ""
-echo "Test: browser_step_always_exits_zero"
+echo "Test: browser_step_teardown_guard"
 echo "--------------------------------------------"
 FAKE_BIN=$(tmp_dir)
 cat > "${FAKE_BIN}/dumb-init" <<'EOF'
@@ -632,6 +634,7 @@ chmod +x "${FAKE_BIN}/dumb-init"
 run_browser_step() {
   RESULTS_DIR=$(tmp_dir)
   export SAP_BROWSER_RESULT_PATH="${RESULTS_DIR}/outcome"
+  export SAP_BROWSER_TEARDOWN_OUTCOME_PATH="${RESULTS_DIR}/teardownOutcome"
   PATH="${FAKE_BIN}:${PATH}" run_task "${BROWSER_TASK}" --step browser \
     --param mode=auto --param phase=deploy \
     --param runnerImage=example.com/sap-browser:test \
@@ -662,6 +665,24 @@ run_browser_step
 expect_success
 [[ "$(result outcome)" == "handed-over" ]] || { echo "${TASK_OUT}"; fail "outcome should stay 'handed-over', got '$(result outcome)'"; }
 
+SAP_BROWSER_MODE=auto SAP_BROWSER_PHASE=run run_browser_step
+[[ "${TASK_RC}" -ne 0 ]] || fail "missing cleanup result must block automatic teardown"
+SAP_BROWSER_MODE=auto SAP_BROWSER_PHASE=run SKIP_TEARDOWN=true run_browser_step
+expect_success
+SAP_BROWSER_MODE=inspect SAP_BROWSER_PHASE=run run_browser_step
+expect_success
+cat > "${FAKE_ENTRYPOINT}" <<'EOF'
+printf '%s' "${CLEANUP}" > "${SAP_BROWSER_TEARDOWN_OUTCOME_PATH}"
+printf '%s' "${CLEANUP}" > "${SAP_BROWSER_RESULT_PATH}"
+EOF
+for cleanup in failed handed-over not-run edge-node-deleted nothing-to-delete; do
+  SAP_BROWSER_MODE=auto SAP_BROWSER_PHASE=run CLEANUP="${cleanup}" run_browser_step
+  case "${cleanup}" in
+    edge-node-deleted|nothing-to-delete) expect_success ;;
+    *) [[ "${TASK_RC}" -ne 0 ]] || fail "${cleanup} must block automatic teardown" ;;
+  esac
+done
+
 # elm_url_from_secret: an empty elmUrl param takes the URL from the Secret
 # (SAP_ELM_URL_FROM_SECRET, secretKeyRef optional); a set param wins; the
 # Secret variable never reaches the entry point.
@@ -680,7 +701,7 @@ expect_success
 [[ "$(cat "${URL_SEEN}")" == "https://param.example/elm/|unset" ]] || fail "a set elmUrl must win over the Secret, saw '$(cat "${URL_SEEN}")'"
 echo "✅ PASS: elm_url_from_secret"
 unset SAP_BROWSER_ENTRYPOINT SAP_BROWSER_RESULT_PATH
-echo "✅ PASS: browser_step_always_exits_zero"
+echo "✅ PASS: browser_step_teardown_guard"
 
 echo ""
 echo "============================================"

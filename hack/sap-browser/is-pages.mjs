@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { openDropdown, resolveComboTrigger, selectDropdownOption } from './elm-pages.mjs';
+import { runMplDiagnostic } from './mpl-diagnostics.mjs';
 import { setBoxState } from './registration.mjs';
 
 export function runtimeName(deployment) {
@@ -388,6 +389,12 @@ function isConfiguredEndpointValue(value) {
 }
 
 export const isPages = {
+  async runMplDiagnostic(page, options) {
+    return withNewsDialogHandler(page, () => runMplDiagnostic(page, {
+      ...options, locationId: runtimeLocationId(options.deployment),
+    }));
+  },
+
   async deployKeystore(page, { runtimes }) {
     await withNewsDialogHandler(page, async () => {
       await dismissShellDialogs(page);

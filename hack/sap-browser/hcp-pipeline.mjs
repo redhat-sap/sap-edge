@@ -73,6 +73,10 @@ export function hcpPipelineOptions(env) {
     optional: true,
     loginOptional: true,
   });
+  const diagnosticSeconds = Number(env.SAP_MPL_DIAGNOSTIC_SECONDS ?? 5);
+  if (!Number.isInteger(diagnosticSeconds) || diagnosticSeconds < 1 || diagnosticSeconds > 600) {
+    throw new SetupError('SAP_MPL_DIAGNOSTIC_SECONDS must be an integer from 1 to 600.');
+  }
   const keepAliveMinutes = Number(env.SAP_BROWSER_KEEP_ALIVE_MINUTES || 10);
   if (!Number.isFinite(keepAliveMinutes) || keepAliveMinutes < 1 || keepAliveMinutes > 1440) {
     throw new SetupError('SAP_BROWSER_KEEP_ALIVE_MINUTES must be 1-1440 minutes.');
@@ -90,7 +94,7 @@ export function hcpPipelineOptions(env) {
     solution, keyAlias: env.SAP_EIC_KEY_ALIAS ?? '', sharedFsStorageClass,
     installVersion: env.SAP_EIC_INSTALL_VERSION ?? '', upgradeVersion: env.SAP_EIC_UPGRADE_VERSION ?? '',
     registrySecret: env.REGISTRY_SECRET ?? '',
-    sessionMinutes, loginMinutes, keepAliveMinutes,
+    sessionMinutes, loginMinutes, keepAliveMinutes, diagnosticSeconds,
   };
   // Every automated phase reads the cells and the bucket (teardown: the ownership record).
   if (pod.mode === 'auto') {
@@ -282,8 +286,7 @@ export function profileForPlatform(platform) {
   return { ...hcpProfile, name: platform, pipelines: [clusters[platform].pipeline], approvalGates };
 }
 
-// Never rejects: the HCP browser task always exits 0 and reports its outcome in the
-// result file, so the pipeline continues on the manual path after any failure.
+// Report all outcomes through result files. Tekton enforces the cleanup gate.
 export async function main(env = process.env, deps = {}) {
   return runBrowserTask(env, deps, profileForPlatform(env.SAP_BROWSER_PLATFORM));
 }
