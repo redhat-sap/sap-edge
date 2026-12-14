@@ -1,0 +1,36 @@
+# SPDX-FileCopyrightText: 2026 SAP edge team
+# SPDX-License-Identifier: Apache-2.0
+
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: aro-hcp-ossm3-cleanup
+spec:
+  description: Drop temporary ARO HCP access between phases and remove local test artifacts on exit.
+  params:
+    - name: runId
+      type: string
+    - name: cleanupAll
+      type: string
+      default: "false"
+  workspaces:
+    - name: source
+  steps:
+    - name: cleanup
+      image: registry.redhat.io/openshift4/ose-cli-rhel9:v4.22
+      env:
+        - name: RUN_ID
+          value: $(params.runId)
+        - name: CLEANUP_ALL
+          value: $(params.cleanupAll)
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+        unset KUBECONFIG
+        oc delete secret "aro-$RUN_ID-admin-kubeconfig" --ignore-not-found
+        # Registration uses the restricted Secret. Discard its workspace copy.
+        rm -f "$(workspaces.source.path)/edgelm-kubeconfig"
+        if [[ $CLEANUP_ALL == true ]]; then
+          oc delete secret "edgelm-kubeconfig-generated-$RUN_ID" --ignore-not-found
+          oc delete configmap "cluster-info-$RUN_ID" --ignore-not-found
+        fi

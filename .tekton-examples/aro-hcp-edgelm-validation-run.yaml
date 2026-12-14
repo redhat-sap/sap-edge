@@ -35,6 +35,8 @@ spec:
       value: Standard_D4s_v6
     - name: workerCount
       value: "3"
+    - name: skipEdgelmValidation
+      value: "false"  # Set to "true" for cluster testing without Edge LM or Jira.
     - name: expectedPodCount
       value: "3"
     - name: jiraIssueKey

@@ -35,6 +35,8 @@ spec:
       value: Standard_D4s_v6
     - name: workerCount
       value: "3"
+    - name: skipEdgelmValidation
+      value: "true"
     - name: expectedPodCount
       value: "3"
     - name: jiraIssueKey

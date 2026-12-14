@@ -6,7 +6,7 @@ kind: Pipeline
 metadata:
   name: aro-hcp-edgelm-validation-pipeline
 spec:
-  description: Deploy ARO HCP, validate Edge LM twice after approval and wait for teardown approval.
+  description: Deploy ARO HCP, optionally validate Edge LM twice and wait for teardown approval.
   params:
     - name: repoUrl
       type: string
@@ -33,6 +33,10 @@ spec:
     - name: workerCount
       type: string
       default: "3"
+    - name: skipEdgelmValidation
+      type: string
+      description: Set to "true" to skip both Edge LM approvals, pod checks and Jira reporting.
+      default: "false"
     - name: expectedPodCount
       type: string
       default: "3"
@@ -93,8 +97,37 @@ spec:
         - name: source
           workspace: source
 
-    - name: manual-approval-post-deployment
+    # ApprovalTask ignores when on this cluster. Each validation approval
+    # requires a result produced only when validation is enabled.
+    - name: prepare-edgelm-registration
       runAfter: [deploy-aro-hcp]
+      when:
+        - input: $(params.skipEdgelmValidation)
+          operator: notin
+          values: ["true"]
+      params:
+        - name: apiUrl
+          value: $(tasks.deploy-aro-hcp.results.api-url)
+      taskSpec:
+        params:
+          - name: apiUrl
+            type: string
+        results:
+          - name: instructions
+        steps:
+          - name: registration
+            image: registry.access.redhat.com/ubi9/ubi-minimal
+            env:
+              - name: API_URL
+                value: $(params.apiUrl)
+            script: |
+              #!/bin/sh
+              set -eu
+              printf 'Register the cluster in Edge Lifecycle Management using API %s. Approve once the edgelm pods are ready for the first check.' \
+                "$API_URL" > "$(results.instructions.path)"
+
+    - name: manual-approval-post-deployment
+      runAfter: [prepare-edgelm-registration]
       taskRef:
         apiVersion: openshift-pipelines.org/v1alpha1
         kind: ApprovalTask
@@ -106,10 +139,14 @@ spec:
         - name: timeout
           value: "112h"
         - name: description
-          value: "Register $(params.aroClusterName) in Edge Lifecycle Management. Approve once the edgelm pods are ready for the first check."
+          value: "$(params.aroClusterName) — $(tasks.prepare-edgelm-registration.results.instructions)"
 
     - name: deployment-status-report
       runAfter: [manual-approval-post-deployment]
+      when:
+        - input: $(params.skipEdgelmValidation)
+          operator: notin
+          values: ["true"]
       taskRef: { name: aro-hcp-edgelm-validate }
       timeout: 15m
       params:
@@ -138,10 +175,14 @@ spec:
         - name: timeout
           value: "112h"
         - name: description
-          value: "First Edge LM check passed on $(params.aroClusterName). Approve when ready to repeat the pod check."
+          value: "First Edge LM check passed on $(params.aroClusterName) — $(tasks.deployment-status-report.results.summary). Approve when ready to repeat the pod check."
 
     - name: deployment-status-report-round2
       runAfter: [approval-second-validation-round]
+      when:
+        - input: $(params.skipEdgelmValidation)
+          operator: notin
+          values: ["true"]
       taskRef: { name: aro-hcp-edgelm-validate }
       timeout: 15m
       params:
@@ -160,6 +201,9 @@ spec:
     - name: update-jira-deployment-status
       runAfter: [deployment-status-report-round2]
       when:
+        - input: $(params.skipEdgelmValidation)
+          operator: notin
+          values: ["true"]
         - input: $(params.jiraIssueKey)
           operator: notin
           values: [""]
@@ -176,7 +220,7 @@ spec:
             Round 2 — $(tasks.deployment-status-report-round2.results.summary)
 
     - name: manual-approval-teardown
-      runAfter: [update-jira-deployment-status]
+      runAfter: [deploy-aro-hcp, update-jira-deployment-status]
       taskRef:
         apiVersion: openshift-pipelines.org/v1alpha1
         kind: ApprovalTask

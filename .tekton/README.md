@@ -36,6 +36,7 @@ zips to upload.
 | Pipeline | ELM access | What it does |
 |----------|------------|--------------|
 | `aro-ossm3-single-eic-validation` | restricted | ARO with Azure PostgreSQL/Redis and Quay, EIC, endpoint tests, teardown |
+| [`aro-hcp-ossm3-single-eic-validation`](../bicep/aro-hcp.md#ossm3-single-eic-validation) | restricted | Azure hosted control planes, one EIC, two endpoint and rate-limit rounds, optional upgrade, approved teardown |
 | `rosa-ossm3-single-eic-validation` | restricted | ROSA HCP with RDS PostgreSQL, ElastiCache Redis and Quay, EIC, endpoint tests, teardown |
 | `roks-ossm3-single-eic-validation` | restricted | ROKS with IBM Cloud Databases and Container Registry, optional ELM browser automation, EIC, endpoint tests, teardown |
 | `hcp-ossm3-single-eic-validation` | restricted | HCP KubeVirt, one Edge Node with one EIC on the shared mesh, optional ELM browser automation |
@@ -45,7 +46,7 @@ zips to upload.
 | `hcp-single-eic-validation` | full | HCP KubeVirt with PostgreSQL/Redis, EIC, endpoint tests, teardown |
 | `hcp-cloud-connector-validation` | full | as `hcp-single-eic-validation`, plus the SAP Cloud Connector configuration |
 | `aro-edgelm-validation`, `rosa-edgelm-validation` | full | cluster with Quay, ELM only (no databases), edgelm validation |
-| [`aro-hcp-edgelm-validation`](../bicep/aro-hcp.md#edge-lm-validation) | full | Azure hosted control planes, manual Edge LM registration, two pod checks and approved teardown |
+| [`aro-hcp-edgelm-validation`](../bicep/aro-hcp.md#edge-lm-validation) | full | Azure hosted control planes, optional Edge LM registration and two pod checks, approved teardown. The active run skips Edge LM and Jira. |
 | `aro-cluster-only-validation`, `rosa-cluster-only-validation` | - | cluster only, for generic testing |
 | [`aro-hcp-cluster-only-validation`](../bicep/aro-hcp.md) | - | Azure Red Hat OpenShift with hosted control planes, worker readiness and approved teardown |
 | `endpoint-test-pipeline` | - | endpoint tests against an existing EIC |
@@ -53,7 +54,7 @@ zips to upload.
 ## Tasks
 
 ### ARO Tasks
-- `aro-hcp-deploy`, `aro-hcp-edgelm-validate` and `aro-hcp-teardown` use the [Azure HCP setup](../bicep/aro-hcp.md) and a separate `azure-hcp-sp-secret`. The remaining ARO tasks use standard architecture.
+- The `aro-hcp-*` tasks use the [Azure HCP setup](../bicep/aro-hcp.md) with a separate `azure-hcp-sp-secret`. The remaining ARO tasks use standard architecture.
 - `aro-deploy-with-eic-services`: Deploy ARO with PostgreSQL/Redis (Bicep)
 - `aro-deploy-only`: Deploy ARO without external services
 - `aro-validate-task`, `aro-validate-and-create-configmap-task`: Validate deployment
@@ -384,6 +385,7 @@ prepare-restricted-resources-prefix (archiveExisting: "true")
 | `hcp-ossm3-multi-edge-node-validation` | `restricted-resources/<hostedClusterName>/elm-N/`, `edge-icell-N/` | see the topology B notes above |
 | `hcp-ossm3-mixed-edge-node-validation` | `restricted-resources/<hostedClusterName>/elm-1/`, `elm-2/`, `edge-icell-1/` through `edge-icell-3/` | Cells 1 and 2 use Edge Node 1. Cell 3 uses Edge Node 2. |
 | `aro-ossm3-single-eic-validation`, `rosa-ossm3-single-eic-validation` | `restricted-resources/<cluster name>/elm/`, `edge-icell/` | EIC wait after the Quay registry; `skipEicValidation: "true"` skips the second pass and Round 2 watcher |
+| `aro-hcp-ossm3-single-eic-validation` | `restricted-resources/aro-hcp-eic-pr<N>/elm/`, `edge-icell/` | Supply your registry in ELM. The second round has a 20-hour upgrade window. |
 
 Every OSSM3 pipeline archives earlier zips into `<s3Prefix>archive/` at pipeline
 start (`archiveExisting: "true"`) and archives applied EIC zips after Round 1
