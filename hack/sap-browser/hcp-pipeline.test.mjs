@@ -202,6 +202,7 @@ test('cells_follow_cell_count', async () => folderTest(async (directory) => {
   const { cells, waited } = await loadCells(directory, { CELL_COUNT: '1' }, fakeCluster);
   assert.deepEqual(waited, ['cell1-get-all-accesses']);
   assert.deepEqual(cells.map((cell) => cell.deployment), ['pr-7-eic-1']);
+  assert.equal(cells[0].eic.cloudConnectorVirtualHost, undefined);
   assert.ok(!fakeCluster.reads.some((name) => name.endsWith('-eic-2')), fakeCluster.reads.join(', '));
   assert.deepEqual(hcpProfile.handOverFolders(hcpPipelineOptions(environment(directory, { CELL_COUNT: '1' }))), ['elm/', 'edge-icell-1/']);
 
@@ -253,6 +254,7 @@ test('two_cells_names', async () => folderTest(async (directory) => {
         },
         virtualHost: `eic-${n}.d`,
         keyAlias: 'slv-ic',
+        cloudConnectorVirtualHost: `integration-cell-api-${n}:8080`,
         sharedFsStorageClass: 'nfs-rwx',
         servicesDeployment: `pr-7-eic-${n}-services`,
         gatewaysDeployment: `pr-7-eic-${n}-gateways`,
@@ -297,6 +299,7 @@ test('single_eic_plain_names', async () => folderTest(async (directory) => {
     services: 'edge-icell-services', gateways: 'istio-gateways',
   });
   assert.equal(cell.eic.virtualHost, 'eic.d');
+  assert.equal(cell.eic.cloudConnectorVirtualHost, undefined);
   assert.equal(cell.eic.servicesDeployment, 'pr-7-eic-services');
   assert.equal(cell.eic.gatewaysDeployment, 'pr-7-eic-gateways');
   assert.deepEqual(hcpProfile.handOverFolders(options), ['elm/', 'edge-icell/']);
@@ -611,10 +614,10 @@ test('hcp-mixed profile resolves two edge nodes and three cells', () => folderTe
   const waited = [];
   const cells = await profile.loadCells(read, options, { dir, waitForTask: async (name) => { waited.push(name); } });
   assert.deepEqual(waited, ['cell1-get-all-accesses', 'cell2-get-all-accesses', 'cell3-get-all-accesses']);
-  assert.deepEqual(cells.map((c) => [c.component, c.deployment, c.edgeNodeName]), [
-    ['edge-icell-1', 'pr-7-eic-1', 'hcp-c1-1'],
-    ['edge-icell-2', 'pr-7-eic-2', 'hcp-c1-1'],
-    ['edge-icell-3', 'pr-7-eic-3', 'hcp-c1-2'],
+  assert.deepEqual(cells.map((c) => [c.component, c.deployment, c.edgeNodeName, c.eic.cloudConnectorVirtualHost]), [
+    ['edge-icell-1', 'pr-7-eic-1', 'hcp-c1-1', 'integration-cell-api-1:8080'],
+    ['edge-icell-2', 'pr-7-eic-2', 'hcp-c1-1', 'integration-cell-api-2:8080'],
+    ['edge-icell-3', 'pr-7-eic-3', 'hcp-c1-2', 'integration-cell-api-3:8080'],
   ]);
   assert.equal(await profile.loadKubeconfig(read, options, profile.edgeNodes(options)[0]), 'kc-1');
   assert.equal(await profile.loadKubeconfig(read, options, profile.edgeNodes(options)[1]), 'kc-2');
