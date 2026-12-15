@@ -2408,6 +2408,7 @@ test('upgrade_skips_when_auto_spec_has_no_matching_or_higher_version', async () 
 });
 
 test('deploy_ui5_combobox_and_inline_step1_properties', () => deployUi5('Other', 'nfs-rwx'));
+test('deploy_ui5_sets_cloud_connector_virtual_host_when_configured', () => deployUi5('Other', 'nfs-rwx', undefined, 'integration-cell-api-1:8080'));
 test('deploy_rosa_internal_without_shared_storage', () => deployUi5('AWS', ''));
 test('deploy_aro_internal_with_shared_storage', () => deployUi5('Azure', 'azurefile-csi'));
 
@@ -2417,7 +2418,7 @@ test('ROSA retries with keyboard input when UI5 drops bulk input', () => deployU
 test('ROSA refills lost values when Next Step leaves Solution Information open', () => deployUi5('AWS', '', 'reject'));
 test('ROSA stops before advancing if UI5 repeatedly clears the key alias', () => deployUi5('AWS', '', 'clear'));
 
-async function deployUi5(provider, storageClass, resetMode) {
+async function deployUi5(provider, storageClass, resetMode, cloudConnectorVirtualHost = '') {
   const internal = provider !== 'Other';
   const page = await browser.newPage();
   page.setDefaultTimeout(3000);
@@ -2458,6 +2459,8 @@ async function deployUi5(provider, storageClass, resetMode) {
           <label>Default Virtual Host Key Alias<input id="key-alias"></label>
           <div class="sapUiFormResGridLbl"><label><bdi>Enable Default Virtual Host HTTP</bdi></label></div>
           <div class="sapUiFormResGridEl"><div id="http-enable" role="checkbox" aria-checked="false" class="sapMCb"></div></div>
+          <div class="sapUiFormResGridLbl"><label><bdi>Cloud Connector Virtual Host:</bdi></label></div>
+          <div class="sapUiFormResGridEl"><input id="cloud-connector-vhost"></div>
         </div>
         <button id="step1-next">Next Step</button>
       </section>
@@ -2745,6 +2748,7 @@ async function deployUi5(provider, storageClass, resetMode) {
         namespaces: { main: 'edge-icell', secrets: 'edge-icell-secrets', ela: 'edge-icell-ela', services: 'edge-icell-services', gateways: 'istio-gateways' },
         virtualHost: 'eic.apps.rosa.example-pr123.fake.p3.openshiftapps.com',
         keyAlias: 'slv-ic',
+        ...(cloudConnectorVirtualHost && { cloudConnectorVirtualHost }),
         sharedFsStorageClass: storageClass,
         loadBalancerProvider: provider,
         servicesDeployment: 'pr-176-eic-services',
@@ -2768,7 +2772,7 @@ async function deployUi5(provider, storageClass, resetMode) {
     if (resetMode) {
       assert.equal(logs.filter(line => line.includes('Re-entering')).length, resetMode === 'commit' ? 0 : 1);
       assert.equal(await page.locator('#step1-next').getAttribute('data-clicks'), resetMode === 'reject' ? '2' : '1');
-      assert.ok(logs.every(line => !line.includes(cell.eic.virtualHost) && !line.includes(cell.eic.keyAlias)));
+      assert.ok(logs.every(line => !line.includes(cell.eic.virtualHost) && !line.includes(cell.eic.keyAlias) && (!cloudConnectorVirtualHost || !line.includes(cloudConnectorVirtualHost))));
     }
     assert.deepEqual(resolved, { installVersion: '8.49.18', upgradeVersion: '8.49.19' });
     assert.equal(await page.locator('#version-clicked').innerText(), '8.49.18');
@@ -2776,6 +2780,7 @@ async function deployUi5(provider, storageClass, resetMode) {
     assert.equal(await page.locator('#main-ns').inputValue(), 'edge-icell');
     assert.equal(await page.locator('#vhost').inputValue(), cell.eic.virtualHost);
     assert.equal(await page.locator('#key-alias').inputValue(), 'slv-ic');
+    assert.equal(await page.locator('#cloud-connector-vhost').inputValue(), cloudConnectorVirtualHost);
     assert.equal(await page.locator('#shared-fs').getAttribute('aria-checked'), String(Boolean(storageClass)));
     assert.equal(await page.locator('#http-enable').getAttribute('aria-checked'), 'false');
     assert.equal(await page.locator('#storage-class').inputValue(), storageClass);

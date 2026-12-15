@@ -127,6 +127,9 @@ async function advanceSolutionProperties(page, eic, mainNsBox, log) {
   if (fields.some(([, value]) => !value?.trim())) {
     throw new SetupError('Missing Default Virtual Host or Default Virtual Host Key Alias.');
   }
+  if (eic.cloudConnectorVirtualHost?.trim()) {
+    fields.push(['Cloud Connector Virtual Host', eic.cloudConnectorVirtualHost.trim()]);
+  }
   const retained = async (count = fields.length) => {
     for (const [label, value] of fields.slice(0, count)) {
       const current = await virtualHostField(page, label).inputValue();
@@ -178,7 +181,7 @@ async function advanceSolutionProperties(page, eic, mainNsBox, log) {
       }
     }
   }
-  throw new SetupError('ELM did not retain Default Virtual Host and Default Virtual Host Key Alias. Check Solution Information.');
+  throw new SetupError(`ELM did not retain ${fields.map(([label]) => label).join(', ')}. Check Solution Information.`);
 }
 
 export async function resolveComboTrigger(page, arrowSelector, labelName) {

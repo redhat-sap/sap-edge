@@ -274,6 +274,7 @@ async function loadHcpCells(read, options, { waitForTask, dir }) {
         },
         virtualHost: `${host}.${domain}`,
         keyAlias: options.keyAlias,
+        ...(options.cellCount > 1 && { cloudConnectorVirtualHost: `integration-cell-api${suffix}:8080` }),
         ...(internal && { loadBalancerProvider: clusters[options.platform].provider }),
         sharedFsStorageClass: options.sharedFsStorageClass,
         servicesDeployment: `${deployment}-services`,
