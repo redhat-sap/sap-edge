@@ -43,6 +43,10 @@ spec:
       type: string
       description: "Number of EIC cells of the dedicated pipeline (empty: the single-EIC pipeline)"
       default: ""
+    - name: edgeNodeCount
+      type: string
+      description: "Number of Edge Nodes on the hosted cluster (empty: single edgelm; 1-9: edgelm-1..edgelm-N and per-node kubeconfig Secrets)"
+      default: ""
     - name: proxySecretName
       type: string
       description: "Proxy Secret of a proxy run (for example <hubClusterName>-proxy-config); empty (default): no proxy, nothing is checked. A hub's proxy Secret alone does not make a run a proxy run"
@@ -73,6 +77,8 @@ spec:
           value: "$(params.mode)"
         - name: CELL_COUNT
           value: "$(params.cellCount)"
+        - name: EDGE_NODE_COUNT
+          value: "$(params.edgeNodeCount)"
         - name: PROXY_SECRET_NAME
           value: "$(params.proxySecretName)"
       script: |
@@ -112,6 +118,7 @@ spec:
         [[ "${HUB_CLUSTER_NAME}" =~ ${NAME_PATTERN} ]] || fail "Invalid hubClusterName '${HUB_CLUSTER_NAME}': it names the Secret <hubClusterName>-quay-robot"
         [[ -z "${PROXY_SECRET_NAME}" || "${PROXY_SECRET_NAME}" =~ ${NAME_PATTERN} ]] || fail "Invalid proxySecretName '${PROXY_SECRET_NAME}'"
         [[ "${CELL_COUNT}" =~ ^[1-9]?$ ]] || fail "Invalid cellCount '${CELL_COUNT}': empty (single EIC) or 1-9"
+        [[ "${EDGE_NODE_COUNT}" =~ ^[1-9]?$ ]] || fail "Invalid edgeNodeCount '${EDGE_NODE_COUNT}': empty (single Edge Node) or 1-9"
 
         # Install tools (jq, oc)
         echo "📦 Installing required packages..."
@@ -125,7 +132,14 @@ spec:
         echo "✅ Tools installed"
 
         # --- Grant access to this run's Secrets via a per-run Role + RoleBinding ---
-        SECRET_NAMES=("edgelm-kubeconfig-generated-${HOSTED_CLUSTER_NAME}")
+        SECRET_NAMES=()
+        if [[ -z "${EDGE_NODE_COUNT}" ]]; then
+          SECRET_NAMES+=("edgelm-kubeconfig-generated-${HOSTED_CLUSTER_NAME}")
+        else
+          for ((NODE = 1; NODE <= EDGE_NODE_COUNT; NODE++)); do
+            SECRET_NAMES+=("edgelm-kubeconfig-generated-${HOSTED_CLUSTER_NAME}-${NODE}")
+          done
+        fi
         if [[ -z "${CELL_COUNT}" ]]; then
           SECRET_NAMES+=("eic-credentials-hcp-${HOSTED_CLUSTER_NAME}")
         else
@@ -254,12 +268,16 @@ spec:
           EDGE_NODE_ID="unknown"
           echo "⚠️  Could not read the hosted cluster kubeconfig (Secret ${HOSTED_CLUSTER_NAME}-admin-kubeconfig in ${HOSTED_CLUSTER_NAMESPACE}${HUB_KUBECONFIG_SECRET_NAME:+ on the hub of ${HUB_KUBECONFIG_SECRET_NAME}}); Edge Node ID set to 'unknown'"
         else
+          ELM_NAMESPACE="edgelm"
+          if [[ -n "${EDGE_NODE_COUNT}" ]]; then
+            ELM_NAMESPACE="edgelm-1"
+          fi
           NS_ERR="${TMP_DIR}/ns-error.log"
           NS_RC=0
-          NS_OUTPUT=$(oc --kubeconfig "${HOSTED_KUBECONFIG}" get ns edgelm --ignore-not-found -o json 2>"${NS_ERR}") || NS_RC=$?
+          NS_OUTPUT=$(oc --kubeconfig "${HOSTED_KUBECONFIG}" get ns "${ELM_NAMESPACE}" --ignore-not-found -o json 2>"${NS_ERR}") || NS_RC=$?
           if [[ "${NS_RC}" -eq 0 ]]; then
             if [[ -z "${NS_OUTPUT//[[:space:]]/}" ]]; then
-              echo "ℹ️  Namespace edgelm not found"
+              echo "ℹ️  Namespace ${ELM_NAMESPACE} not found"
             elif EDGE_NODE_ID=$(jq -er '.metadata.labels["edgelm.sap.com/edge-node-id"] // ""' <<< "${NS_OUTPUT}" 2>/dev/null); then
               if [[ -n "${EDGE_NODE_ID}" ]]; then
                 echo "✅ Edge Node ID: ${EDGE_NODE_ID}"
@@ -268,14 +286,14 @@ spec:
               fi
             else
               EDGE_NODE_ID="unknown"
-              echo "⚠️  Could not parse namespace edgelm; Edge Node ID set to 'unknown'"
+              echo "⚠️  Could not parse namespace ${ELM_NAMESPACE}; Edge Node ID set to 'unknown'"
             fi
           else
             EDGE_NODE_ID="unknown"
             # Error category only (Unauthorized, Forbidden, connection refused, etc.), never the raw error
             ERROR_CATEGORY=$(grep -m 1 -oE "(Unauthorized|Forbidden|connection refused|unable to connect|timeout)" "${NS_ERR}" || true)
             ERROR_CATEGORY="${ERROR_CATEGORY%%$'\n'*}"
-            echo "⚠️  Could not read namespace edgelm (${ERROR_CATEGORY:-read error}); Edge Node ID set to 'unknown'"
+            echo "⚠️  Could not read namespace ${ELM_NAMESPACE} (${ERROR_CATEGORY:-read error}); Edge Node ID set to 'unknown'"
           fi
         fi
 

@@ -15,8 +15,10 @@ const HCP_FLOW_TIMEOUT_MINUTES = 360;
 const HCP_PHASES = ['deploy', 'upgrade', 'teardown', 'run'];
 const SINGLE_PIPELINE = 'hcp-ossm3-single-eic-validation-pipeline';
 const DEDICATED_PIPELINE = 'hcp-ossm3-multi-eic-validation-pipeline';
+const MIXED_PIPELINE = 'hcp-ossm3-mixed-edge-node-validation-pipeline';
 const clusters = {
   hcp: { param: 'hostedClusterName', pipeline: SINGLE_PIPELINE },
+  'hcp-mixed': { param: 'hostedClusterName', pipeline: MIXED_PIPELINE },
   'aro-hcp': { param: 'aroClusterName', pipeline: 'aro-hcp-ossm3-single-eic-validation-pipeline', provider: 'Azure', runtimePrefix: 'aro' },
   aro: { param: 'aroClusterName', pipeline: 'aro-ossm3-single-eic-validation-pipeline', provider: 'Azure', runtimePrefix: 'aro-classic' },
   rosa: { param: 'clusterName', pipeline: 'rosa-ossm3-single-eic-validation-pipeline', provider: 'AWS', runtimePrefix: 'rosa' },
@@ -50,7 +52,7 @@ export function hcpPipelineOptions(env) {
   if (!/^[1-9]?$/.test(env.CELL_COUNT ?? 'unset')) throw new SetupError('CELL_COUNT must be empty (single EIC) or 1-9.');
   const platform = env.SAP_BROWSER_PLATFORM || 'hcp';
   if (!Object.hasOwn(clusters, platform)) throw new SetupError('Invalid SAP_BROWSER_PLATFORM.');
-  const internal = platform !== 'hcp';
+  const internal = !['hcp', 'hcp-mixed'].includes(platform);
   if (internal) {
     if (env.CELL_COUNT || env.DATASTORE_TYPE !== 'internal' || env.REGISTRY_SECRET) {
       throw new SetupError('ARO and ROSA require a single EIC with internal services and no registry replication.');
@@ -59,6 +61,9 @@ export function hcpPipelineOptions(env) {
       throw new SetupError('Missing or invalid INGRESS_DOMAIN.');
     }
   } else if (!DATASTORE_TYPES.includes(env.DATASTORE_TYPE)) throw new SetupError(`DATASTORE_TYPE must be ${DATASTORE_TYPES.join(', ')}.`);
+  if (platform === 'hcp-mixed' && env.CELL_COUNT !== '3') {
+    throw new SetupError('hcp-mixed requires CELL_COUNT=3.');
+  }
   if (!/^pr-[0-9]+$/.test(env.DEPLOYMENT_NAME_PREFIX ?? '')) throw new SetupError('DEPLOYMENT_NAME_PREFIX must be pr-<number>.');
   const solution = env.SAP_EIC_SOLUTION ?? '';
   if (solution.length > 100 || /[\p{Cc}]/u.test(solution)) throw new SetupError('Invalid SAP_EIC_SOLUTION.');
@@ -120,9 +125,36 @@ function cellNames(options) {
   }));
 }
 
+function mixedEdgeNodes(options) {
+  return [
+    {
+      name: `${options.clusterName}-1`,
+      mainNamespace: 'edgelm-1',
+      elmComponent: 'elm-1',
+      kubeconfigTask: 'stack1-generate-sa-based-kubeconfig',
+      kubeconfigSecret: `edgelm-kubeconfig-generated-${options.clusterName}-1`,
+    },
+    {
+      name: `${options.clusterName}-2`,
+      mainNamespace: 'edgelm-2',
+      elmComponent: 'elm-2',
+      kubeconfigTask: 'stack2-generate-sa-based-kubeconfig',
+      kubeconfigSecret: `edgelm-kubeconfig-generated-${options.clusterName}-2`,
+    },
+  ];
+}
+
 function waitedTasks(options) {
   if (options.platform === 'aro-hcp') {
     return ['deploy-aro-hcp', 'request-elm-access', 'generate-sa-based-kubeconfig', 'request-eic-access', 'configure-mesh-eic'];
+  }
+  if (options.platform === 'hcp-mixed') {
+    return [
+      'stack1-generate-sa-based-kubeconfig',
+      'stack2-generate-sa-based-kubeconfig',
+      ...cellNames(options).map((cell) => cell.task),
+      'prepare-namespaces-multi-stack-eic',
+    ];
   }
   const access = options.platform === 'hcp'
     ? cellNames(options).map((cell) => cell.task)
@@ -139,7 +171,9 @@ async function checkRun(read, options) {
   const cluster = clusters[options.platform];
   const hostedClusterName = run.spec?.params?.find((entry) => entry.name === cluster.param)?.value;
   if (hostedClusterName !== options.clusterName) throw new SetupError('Cluster name does not match this browser task.');
-  const expected = options.cellCount ? DEDICATED_PIPELINE : cluster.pipeline;
+  const expected = options.platform === 'hcp-mixed'
+    ? MIXED_PIPELINE
+    : (options.cellCount ? DEDICATED_PIPELINE : cluster.pipeline);
   const cellCount = options.cellCount ? `cellCount ${options.cellCount}` : 'An empty cellCount';
   const pipeline = run.spec?.pipelineRef?.name;
   if (pipeline !== undefined) {
@@ -188,7 +222,7 @@ async function loadHcpInputs(read, options, { dir }) {
     proxy: options.proxy,
     registry: null,
   };
-  if (options.platform !== 'hcp') return inputs;
+  if (!['hcp', 'hcp-mixed'].includes(options.platform)) return inputs;
   const name = options.registrySecret;
   const data = await readKeys(read, name, REGISTRY_KEYS);
   return {
@@ -206,7 +240,7 @@ async function loadHcpCells(read, options, { waitForTask, dir }) {
   await checkRun(read, options);
   const { datastoreType, deploymentPrefix } = options;
   const cells = [];
-  for (const { suffix, task, secret, host } of cellNames(options)) {
+  for (const [index, { suffix, task, secret, host }] of cellNames(options).entries()) {
     const internal = datastoreType === 'internal';
     if (!internal) await waitForTask(task);
     const data = internal ? null : await readKeys(read, secret, CREDENTIAL_KEYS);
@@ -226,6 +260,7 @@ async function loadHcpCells(read, options, { waitForTask, dir }) {
     cells.push({
       component,
       deployment,
+      ...(options.platform === 'hcp-mixed' && { edgeNodeName: `${options.clusterName}-${index < 2 ? 1 : 2}` }),
       ...(runtimePrefix && { legacyDeployment: `${deploymentPrefix}-eic` }),
       eic: {
         solution: options.solution,
@@ -239,6 +274,7 @@ async function loadHcpCells(read, options, { waitForTask, dir }) {
         },
         virtualHost: `${host}.${domain}`,
         keyAlias: options.keyAlias,
+        ...(options.cellCount > 1 && { cloudConnectorVirtualHost: `integration-cell-api${suffix}:8080` }),
         ...(internal && { loadBalancerProvider: clusters[options.platform].provider }),
         sharedFsStorageClass: options.sharedFsStorageClass,
         servicesDeployment: `${deployment}-services`,
@@ -278,14 +314,25 @@ export const hcpProfile = {
   pipelines: [SINGLE_PIPELINE, DEDICATED_PIPELINE],
   loadInputs: loadHcpInputs,
   loadCells: loadHcpCells,
-  loadKubeconfig: (read, options) => loadRestrictedKubeconfig(read,
-    options.platform === 'aro-hcp' ? options.pipelineRunUID : options.clusterName),
+  loadKubeconfig: (read, options, node) => loadRestrictedKubeconfig(read,
+    options.platform === 'aro-hcp' ? options.pipelineRunUID : (node?.name ?? options.clusterName)),
   leftoverPolicy: 'hand-over',
   meshTask: 'configure-mesh-eic',
   handOverFolders: (options) => ['elm/', ...cellNames(options).map(({ suffix }) => `edge-icell${suffix}/`)],
 };
 
 export function profileForPlatform(platform) {
+  if (platform === 'hcp-mixed') {
+    return {
+      ...hcpProfile,
+      name: 'hcp-mixed',
+      pipelines: [MIXED_PIPELINE],
+      meshTask: 'prepare-namespaces-multi-stack-eic',
+      edgeNodes: mixedEdgeNodes,
+      loadKubeconfig: (read, options, node) => loadRestrictedKubeconfig(read, node?.name ?? `${options.clusterName}-1`),
+      handOverFolders: (options) => ['elm-1/', 'elm-2/', ...cellNames(options).map(({ suffix }) => `edge-icell${suffix}/`)],
+    };
+  }
   if (!['aro', 'aro-hcp', 'rosa'].includes(platform)) return hcpProfile;
   const approvalGates = { ...hcpProfile.approvalGates };
   delete approvalGates.route;

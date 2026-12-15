@@ -76,7 +76,7 @@ SPECS = {
         },
         "run_after": {
             "wait-elm-zip": {"prepare-restricted-resources-prefix"},
-            "apply-elm-resources": {"verify-operators", "wait-elm-zip"},
+            "apply-elm-resources": {"verify-operators", "wait-elm-zip", "sap-browser-access"},
             "configure-multi-stack-mesh": {"apply-elm-resources"},
             "prepare-namespaces-multi-stack": {"configure-multi-stack-mesh"},
             "stack1-generate-sa-based-kubeconfig": {"prepare-namespaces-multi-stack"},
@@ -86,7 +86,7 @@ SPECS = {
             "apply-eic-resources": {"wait-eic-zip"},
             "prepare-namespaces-multi-stack-eic": {"apply-eic-resources"},
             "enable-monitoring": {"prepare-namespaces-multi-stack-eic"},
-            "approval-elm-eic-iflow-deployed": {"prepare-namespaces-multi-stack-eic", "enable-monitoring"},
+            "approval-elm-eic-iflow-deployed": {"prepare-namespaces-multi-stack-eic", "enable-monitoring", "wait-sap-browser-deploy"},
         },
         "task_refs": {"prepare-namespaces-multi-stack-eic": "ossm3-prepare-namespaces-multi-stack"},
         "run_files": {
