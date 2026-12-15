@@ -11,7 +11,7 @@ metadata:
   annotations:
     pipelinesascode.tekton.dev/on-event: "[pull_request]"   # only PRs
     pipelinesascode.tekton.dev/on-target-branch: "[main]"
-    pipelinesascode.tekton.dev/task: "[./.tekton/tasks/git-clone.yaml, ./.tekton/tasks/ossm3-preflight-check-task.yaml, ./.tekton/tasks/ossm3-verify-operators-task.yaml, ./.tekton/tasks/ossm3-download-and-apply-rbac-task.yaml, ./.tekton/tasks/ossm3-prepare-namespaces-task.yaml, ./.tekton/tasks/ossm3-configure-mesh-task.yaml, ./.tekton/tasks/ossm3-generate-sa-based-kubeconfig-task.yaml, ./.tekton/tasks/ossm3-watch-eic-upgrade-resources-task.yaml, ./.tekton/tasks/sap-browser-image-task.yaml, ./.tekton/tasks/sap-browser-cluster-access-task.yaml, ./.tekton/tasks/hcp-sap-browser-task.yaml, ./.tekton/tasks/hcp-wait-sap-browser-deploy-task.yaml, ./.tekton/tasks/rosa-validate-and-get-access-task.yaml, ./.tekton/tasks/rosa-upgrade-cluster-task.yaml]"
+    pipelinesascode.tekton.dev/task: "[./.tekton/tasks/git-clone.yaml, ./.tekton/tasks/ossm3-preflight-check-task.yaml, ./.tekton/tasks/ossm3-verify-operators-task.yaml, ./.tekton/tasks/ossm3-download-and-apply-rbac-task.yaml, ./.tekton/tasks/ossm3-prepare-namespaces-task.yaml, ./.tekton/tasks/ossm3-configure-mesh-task.yaml, ./.tekton/tasks/ossm3-generate-sa-based-kubeconfig-task.yaml, ./.tekton/tasks/ossm3-watch-eic-upgrade-resources-task.yaml, ./.tekton/tasks/sap-browser-image-task.yaml, ./.tekton/tasks/sap-browser-cluster-access-task.yaml, ./.tekton/tasks/hcp-sap-browser-task.yaml, ./.tekton/tasks/hcp-wait-sap-browser-deploy-task.yaml, ./.tekton/tasks/notify-cluster-teardown-task.yaml, ./.tekton/tasks/rosa-validate-and-get-access-task.yaml, ./.tekton/tasks/rosa-upgrade-cluster-task.yaml]"
     pipelinesascode.tekton.dev/max-keep-runs: "1"
     pipelinesascode.tekton.dev/cancel-in-progress: "true"
 spec:
@@ -20,6 +20,8 @@ spec:
   # Apply hack/sap-browser/hcp-runner-rbac.yaml in the pipeline namespace first.
   taskRunSpecs:
     - pipelineTaskName: sap-browser-session
+      serviceAccountName: hcp-sap-browser-runner
+    - pipelineTaskName: notify-cluster-teardown
       serviceAccountName: hcp-sap-browser-runner
   timeouts:
     pipeline: "336h"      # Total pipeline timeout (14 days)
@@ -67,7 +69,7 @@ spec:
     - name: sapBrowserHA
       value: "false"  # Register the test Edge Node in non-HA mode.
     - name: sapBrowserSlackNotify
-      value: "false"  # Set to "true" only after checking the destination of slack-webhook.
+      value: "true"  # Set to "true" only after checking the destination of slack-webhook.
     - name: sapBrowserAutoApprove
       value: "true"  # Deployment and Round 2 only. Teardown remains manual.
     # - name: sapBrowserImage
@@ -75,20 +77,20 @@ spec:
     # Leave both versions empty for ELM defaults, or pin both to exact versions.
     # Set only the install version to "auto" to install the previous release and upgrade to the newest.
     - name: sapEicInstallVersion
-      value: ""
+      value: "8.49.18"
     - name: sapEicUpgradeVersion
-      value: ""
+      value: "8.49.19"
     # Optional platform upgrade and extra endpoint tests before the EIC upgrade.
     - name: platformUpgradeMode
-      value: "disabled"  # disabled, auto (request updates), manual (observe only)
+      value: "auto"  # disabled, auto (request updates), manual (observe only)
     - name: platformUpgradeVersion
-      value: ""  # Required for auto/manual. Use X.Y or X.Y.Z.
+      value: "5.0"  # Required for auto/manual. Use X.Y or X.Y.Z.
     - name: platformUpgradeTimeout
       value: "12h"
     - name: skipEicValidation
-      value: "false"  # true checks only the cluster and workers before manual teardown approval.
+      value: "true"
     - name: skipAutomatedTests
-      value: "false"
+      value: "true"
     - name: jiraSecretName
       value: "jira-secret-mj"
     - name: jiraIssueKey

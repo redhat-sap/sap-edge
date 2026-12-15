@@ -1,105 +1,90 @@
-# SPDX-FileCopyrightText: 2025 SAP edge team
-# SPDX-FileContributor: Manjun Jiao (@mjiao)
-#
+# SPDX-FileCopyrightText: 2026 SAP edge team
 # SPDX-License-Identifier: Apache-2.0
 
 apiVersion: tekton.dev/v1
 kind: Task
 metadata:
-  name: aro-upgrade-cluster
+  name: aro-hcp-upgrade-cluster
 spec:
-  description: >-
-    Monitor or upgrade standard ARO using the cluster's recommended updates.
-    On a blocker, allow manual intervention until upgradeTimeout.
+  description: Verify schedulable workers, then upgrade or observe the ARO HCP control plane and workers pool.
   params:
-    - name: aroClusterName
-      type: string
-      description: "ARO cluster name"
-    - name: azureSecretName
-      type: string
-      description: "Name of the Kubernetes Secret containing Azure service principal credentials and ARO resource group"
-      default: "azure-sp-secret"
-    - name: targetVersionPrefix
-      type: string
-      description: "Target OpenShift stream X.Y or exact version X.Y.Z"
-    - name: upgradeChannel
-      type: string
-      description: "Upgrade channel override (e.g. 'fast-4.22'). If empty, defaults to stable-X.Y."
-      default: ""
-    - name: mode
-      type: string
-      default: "auto"
-      description: auto submits recommended updates, manual only monitors
-    - name: upgradeTimeout
-      type: string
-      default: "12h"
-      description: Maximum wait for updates and intervention, in hours or minutes
-    - name: verifyMesh
-      type: string
-      default: "false"
-      description: Require OSSM3 and ingress readiness during EIC validation
+    - { name: runId, type: string }
+    - { name: aroClusterName, type: string }
+    - { name: azureSecretName, type: string }
+    - { name: aroLocation, type: string }
+    - { name: mode, type: string }
+    - { name: targetVersionPrefix, type: string }
+    - { name: upgradeTimeout, type: string }
   results:
     - name: upgrade-version
-      description: "Verified platform version"
+      description: Verified active workers patch
   workspaces:
     - name: source
+  volumes:
+    - name: baseline
+      emptyDir:
+        medium: Memory
   steps:
-    - name: upgrade-cluster
-      image: registry.access.redhat.com/ubi9/ubi
-      timeout: "335h"
-      workingDir: $(workspaces.source.path)
+    - name: check-workers
+      image: registry.redhat.io/openshift4/ose-cli-rhel9:v4.22
       env:
-        - name: MODE
-          value: "$(params.mode)"
-        - name: UPGRADE_TIMEOUT
-          value: "$(params.upgradeTimeout)"
-        - name: VERIFY_MESH
-          value: "$(params.verifyMesh)"
-        - name: PLATFORM
-          value: aro
-        - name: ARO_CLUSTER_NAME
-          value: "$(params.aroClusterName)"
-        - name: TARGET_VERSION_PREFIX
-          value: "$(params.targetVersionPrefix)"
-        - name: UPGRADE_CHANNEL
-          value: "$(params.upgradeChannel)"
-      envFrom:
-        - secretRef:
-            name: $(params.azureSecretName)
+        - name: RUN_ID
+          value: $(params.runId)
+        - name: BASELINE_CONFIG
+          value: /baseline/kubeconfig
+      volumeMounts:
+        - name: baseline
+          mountPath: /baseline
       script: |
         #!/usr/bin/env bash
         set -euo pipefail
-
-        echo "=========================================="
-        echo "ARO Cluster Upgrade Task"
-        echo "=========================================="
-        echo "Cluster: ${ARO_CLUSTER_NAME}"
-        echo "Target Version Prefix: ${TARGET_VERSION_PREFIX}"
-        echo "=========================================="
-
-        # Install required tools
-        echo "📦 Installing dependencies..."
-        rpm --import https://packages.microsoft.com/keys/microsoft.asc
-        dnf install -y https://packages.microsoft.com/config/rhel/9.0/packages-microsoft-prod.rpm
-        dnf clean all
-        dnf install -y azure-cli tar jq make libicu python3
-
-        echo "📦 Installing OpenShift CLI..."
-        curl -fsSL https://mirror.openshift.com/pub/openshift-v4/clients/ocp/latest/openshift-client-linux.tar.gz | tar -xz -C /usr/local/bin oc
-
-        # Azure login and get cluster credentials
-        echo "🔐 Logging into Azure..."
-        make azure-login
-        make azure-set-subscription
-
-        CLUSTER_URL=$(make --no-print-directory aro-cluster-url | tail -1)
-        CREDENTIALS_JSON=$(make --no-print-directory aro-credentials | grep -v "Variable is not defined" | grep -v "Not all required variables are defined" | grep -v "az aro list-credentials")
-        USERNAME=$(echo "$CREDENTIALS_JSON" | jq -r '.kubeadminUsername')
-        PASSWORD=$(echo "$CREDENTIALS_JSON" | jq -r '.kubeadminPassword')
-
-        echo "🔗 Logging into cluster..."
-        export KUBECONFIG=/tmp/aro-upgrade-kubeconfig
-        oc login "$CLUSTER_URL" -u "$USERNAME" -p "$PASSWORD" --insecure-skip-tls-verify=true
-
-        [[ "$UPGRADE_TIMEOUT" =~ ^[1-9][0-9]*[hm]$ ]] || { echo "Invalid upgrade timeout" >&2; exit 1; }
-        timeout --kill-after=30s "$UPGRADE_TIMEOUT" python3 -I -u hack/platform_upgrade.py "$(results.upgrade-version.path)"
+        unset KUBECONFIG
+        [[ $RUN_ID =~ ^[0-9a-f-]{36}$ ]] || exit 1
+        umask 077
+        trap 'rm -f "$BASELINE_CONFIG"' EXIT
+        oc get secret "aro-$RUN_ID-admin-kubeconfig" -o jsonpath='{.data.kubeconfig}' | base64 -d > "$BASELINE_CONFIG"
+        [[ -s $BASELINE_CONFIG ]] || exit 1
+        # The Azure service requires at least one ready, schedulable worker.
+        nodes=$(oc --kubeconfig="$BASELINE_CONFIG" get nodes -l node-role.kubernetes.io/worker \
+          -o 'jsonpath={range .items[*]}{.metadata.name}{" "}{.status.conditions[?(@.type=="Ready")].status}{" "}{.spec.unschedulable}{" "}{.spec.taints[*].effect}{"\n"}{end}')
+        if ! awk '$2 == "True" && $3 != "true" && $0 !~ /(^| )(NoSchedule|NoExecute)( |$)/ {ok=1} END {exit !ok}' <<< "$nodes"; then
+          echo "No Ready schedulable HCP worker. Check node conditions and taints." >&2
+          exit 1
+        fi
+        # The watcher must use fresh credentials and the current gateway after the rollout.
+        oc delete secret "aro-$RUN_ID-admin-kubeconfig" --ignore-not-found
+        oc delete configmap "cluster-info-$RUN_ID" --ignore-not-found
+    - name: upgrade-cluster
+      image: mcr.microsoft.com/azure-cli:2.93.0-azurelinux3.0
+      workingDir: $(workspaces.source.path)
+      env:
+        - name: RUN_ID
+          value: $(params.runId)
+        - name: ARO_CLUSTER_NAME
+          value: $(params.aroClusterName)
+        - name: CLIENT_ID
+          valueFrom:
+            secretKeyRef: { name: "$(params.azureSecretName)", key: CLIENT_ID }
+        - name: CLIENT_SECRET
+          valueFrom:
+            secretKeyRef: { name: "$(params.azureSecretName)", key: CLIENT_SECRET }
+        - name: TENANT_ID
+          valueFrom:
+            secretKeyRef: { name: "$(params.azureSecretName)", key: TENANT_ID }
+        - name: SUBSCRIPTION_ID
+          valueFrom:
+            secretKeyRef: { name: "$(params.azureSecretName)", key: SUBSCRIPTION_ID }
+        - name: ARO_RESOURCE_GROUP
+          valueFrom:
+            secretKeyRef: { name: "$(params.azureSecretName)", key: ARO_RESOURCE_GROUP }
+        - name: ARO_LOCATION
+          value: $(params.aroLocation)
+        - name: UPGRADE_MODE
+          value: $(params.mode)
+        - name: UPGRADE_TARGET
+          value: $(params.targetVersionPrefix)
+        - name: UPGRADE_TIMEOUT
+          value: $(params.upgradeTimeout)
+        - name: VERSION_RESULT
+          value: $(results.upgrade-version.path)
+      command: [bash, hack/aro/hcp.sh, upgrade]

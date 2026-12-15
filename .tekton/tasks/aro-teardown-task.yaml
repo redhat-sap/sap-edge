@@ -1,126 +1,44 @@
-# SPDX-FileCopyrightText: 2025 SAP edge team
-# SPDX-FileContributor: Manjun Jiao (@mjiao)
-#
+# SPDX-FileCopyrightText: 2026 SAP edge team
 # SPDX-License-Identifier: Apache-2.0
 
 apiVersion: tekton.dev/v1
 kind: Task
 metadata:
-  name: aro-teardown
+  name: aro-hcp-teardown
 spec:
+  description: Remove the HCP cluster and its original dependencies only if the approved run still owns it.
   params:
     - name: aroClusterName
       type: string
-      description: "ARO cluster name"
     - name: azureSecretName
       type: string
-      description: "Name of the Kubernetes Secret containing Azure service principal credentials and ARO resource group"
-      default: "azure-sp-secret"
-    - name: hubKubeconfigSecretName
+      default: azure-hcp-sp-secret
+    - name: runId
       type: string
-      description: "Name of the Secret containing kubeconfig for hub cluster"
-      default: ""
   workspaces:
     - name: source
   steps:
-    - name: teardown-aro
-      image: registry.access.redhat.com/ubi9/ubi
-      timeout: "336h"      # Extended timeout for validation periods
+    - name: teardown
+      image: mcr.microsoft.com/azure-cli:2.93.0-azurelinux3.0
       workingDir: $(workspaces.source.path)
       env:
+        - name: RUN_ID
+          value: $(params.runId)
         - name: ARO_CLUSTER_NAME
-          value: "$(params.aroClusterName)"
-        - name: HUB_KUBECONFIG_SECRET
-          value: "$(params.hubKubeconfigSecretName)"
-      envFrom:
-        - secretRef:
-            name: $(params.azureSecretName)
-      script: |
-        #!/usr/bin/env bash
-        set -euo pipefail
-        
-        # Configure hub cluster kubeconfig if provided
-        HUB_KUBECONFIG=""
-        if [[ -n "${HUB_KUBECONFIG_SECRET}" ]]; then
-          echo "🔐 Extracting hub cluster kubeconfig from secret: ${HUB_KUBECONFIG_SECRET}..."
-          HUB_KUBECONFIG="/tmp/hub-kubeconfig"
-          if kubectl get secret "${HUB_KUBECONFIG_SECRET}" -o jsonpath='{.data.kubeconfig}' 2>/dev/null | base64 -d > "${HUB_KUBECONFIG}" 2>/dev/null && [[ -s "${HUB_KUBECONFIG}" ]]; then
-            echo "✅ Kubeconfig extracted (key: kubeconfig)"
-          elif kubectl get secret "${HUB_KUBECONFIG_SECRET}" -o jsonpath='{.data.config}' 2>/dev/null | base64 -d > "${HUB_KUBECONFIG}" 2>/dev/null && [[ -s "${HUB_KUBECONFIG}" ]]; then
-            echo "✅ Kubeconfig extracted (key: config)"
-          elif kubectl get secret "${HUB_KUBECONFIG_SECRET}" -o jsonpath='{.data.value}' 2>/dev/null | base64 -d > "${HUB_KUBECONFIG}" 2>/dev/null && [[ -s "${HUB_KUBECONFIG}" ]]; then
-            echo "✅ Kubeconfig extracted (key: value)"
-          else
-            echo "⚠️ Failed to extract kubeconfig from secret '${HUB_KUBECONFIG_SECRET}', cleanup of hub artifacts may fail"
-            HUB_KUBECONFIG=""
-          fi
-          if [[ -n "${HUB_KUBECONFIG}" ]]; then
-            chmod 600 "${HUB_KUBECONFIG}"
-          fi
-        fi
-
-        echo "📦 Installing required packages..."
-        # Install make, libicu, and jq first (needed for makefile operations)
-        dnf install -y make libicu jq
-        
-        echo "📦 Installing Azure CLI..."
-        # Install Azure CLI using the official Microsoft repository
-        rpm --import https://packages.microsoft.com/keys/microsoft.asc
-        dnf install -y https://packages.microsoft.com/config/rhel/9.0/packages-microsoft-prod.rpm
-        dnf clean all
-        dnf install -y azure-cli
-
-        # Environment variables are now directly available from secrets (no conversion needed)
-        
-        echo "🔐 Logging into Azure..."
-        make azure-login
-
-
-        echo "📋 Setting subscription..."
-        make azure-set-subscription
-        
-        # Check if resource group exists
-        if ! make aro-resource-group-exists >/dev/null 2>&1; then
-          echo "✅ Resource group $ARO_RESOURCE_GROUP does not exist - nothing to clean up"
-          exit 0
-        fi
-        
-        echo "🗑️ Starting ARO cluster teardown..."
-        
-        # Check if cluster exists and delete it
-        CLUSTER_EXISTS_RESULT=$(make aro-cluster-exists | tail -1)
-        if [[ "$CLUSTER_EXISTS_RESULT" == "true" ]]; then
-          echo "🗑️ Deleting ARO cluster..."
-          az aro delete --name "$ARO_CLUSTER_NAME" --resource-group "$ARO_RESOURCE_GROUP" --yes --no-wait
-          
-          echo "⏳ Waiting for cluster deletion to complete..."
-          while true; do
-            CLUSTER_EXISTS_RESULT=$(make aro-cluster-exists | tail -1)
-            if [[ "$CLUSTER_EXISTS_RESULT" == "false" ]]; then
-              echo "✅ ARO cluster deleted successfully!"
-              break
-            else
-              echo "⏳ Cluster still being deleted... waiting 60 seconds"
-              sleep 60
-            fi
-          done
-        else
-          echo "ℹ️ ARO cluster $ARO_CLUSTER_NAME does not exist"
-        fi
-        
-        # Clean up ARO-related resources only (keeping resource group)
-        make aro-cleanup-all-services
-        
-        # Clean up ConfigMap and credentials Secret from hub/management cluster
-        echo "🧹 Cleaning up pipeline artifacts (ConfigMap and credentials Secret)..."
-        CONFIGMAP_NAME="cluster-info-aro-${ARO_CLUSTER_NAME}"
-        CREDS_SECRET_NAME="eic-credentials-aro-${ARO_CLUSTER_NAME}"
-        if [[ -n "${HUB_KUBECONFIG}" ]]; then
-          KUBECONFIG="${HUB_KUBECONFIG}" oc delete configmap "${CONFIGMAP_NAME}" --ignore-not-found=true && echo "   Deleted configmap: ${CONFIGMAP_NAME}" || true
-          KUBECONFIG="${HUB_KUBECONFIG}" oc delete secret "${CREDS_SECRET_NAME}" --ignore-not-found=true && echo "   Deleted secret: ${CREDS_SECRET_NAME}" || true
-        else
-          echo "⚠️ No hub kubeconfig available, skipping hub artifact cleanup"
-        fi
-
-        echo "✅ ARO cluster teardown completed successfully!"
-        echo "ℹ️ Resource group '$ARO_RESOURCE_GROUP' has been preserved"
+          value: $(params.aroClusterName)
+        - name: CLIENT_ID
+          valueFrom:
+            secretKeyRef: { name: "$(params.azureSecretName)", key: CLIENT_ID }
+        - name: CLIENT_SECRET
+          valueFrom:
+            secretKeyRef: { name: "$(params.azureSecretName)", key: CLIENT_SECRET }
+        - name: TENANT_ID
+          valueFrom:
+            secretKeyRef: { name: "$(params.azureSecretName)", key: TENANT_ID }
+        - name: SUBSCRIPTION_ID
+          valueFrom:
+            secretKeyRef: { name: "$(params.azureSecretName)", key: SUBSCRIPTION_ID }
+        - name: ARO_RESOURCE_GROUP
+          valueFrom:
+            secretKeyRef: { name: "$(params.azureSecretName)", key: ARO_RESOURCE_GROUP }
+      command: [bash, hack/aro/hcp.sh, teardown]

@@ -14,6 +14,18 @@ CI/CD pipelines for deploying and testing SAP Edge Integration Cell on ARO, ROSA
 example `-proxy`), and the run's `generateName` is `<name>-pr<N>-`. To run a
 pipeline on pull requests, copy its example run into `.tekton/`.
 
+**ARO filenames** use `aro-*` for hosted control planes and `aro-classic-*`
+for standard architecture. The table below lists installed resource names.
+The file rename preserves these names, PipelineRun prefixes, cluster names and S3 paths.
+
+| Tekton file prefix | Architecture | Existing resource prefix |
+|---|---|---|
+| `aro-` | ARO with hosted control planes | `aro-hcp-` |
+| `aro-classic-` | ARO Classic | `aro-` |
+
+When copying an older run, update its Pipelines as Code task paths from the
+matching example. Leave `pipelineRef.name` and `taskRef.name` unchanged.
+
 **HCP cluster names** are `hcp-<hubClusterName>-<variant>-pr<N>` (for example
 `hcp-eli-multi-pr<N>`; `eic` is also a hub name, so the hub always comes right
 after `hcp-`), at most 30 characters with a 4-digit PR number: on the hub, the
@@ -35,7 +47,7 @@ zips to upload.
 
 | Pipeline | ELM access | What it does |
 |----------|------------|--------------|
-| `aro-ossm3-single-eic-validation` | restricted | ARO with optional SAP browser automation, internal EIC services, endpoint tests, teardown |
+| `aro-ossm3-single-eic-validation` | restricted | ARO Classic with optional SAP browser automation, internal EIC services, endpoint tests, teardown |
 | [`aro-hcp-ossm3-single-eic-validation`](../bicep/aro-hcp.md#ossm3-single-eic-validation) | restricted | Azure hosted control planes, SAP browser, internal services, optional platform and EIC upgrade rounds, approved teardown |
 | `rosa-ossm3-single-eic-validation` | restricted | ROSA HCP with optional SAP browser automation, internal EIC services, endpoint tests, teardown |
 | `roks-ossm3-single-eic-validation` | restricted | ROKS with IBM Cloud Databases and Container Registry, optional ELM browser automation, EIC, endpoint tests, teardown |
@@ -46,7 +58,7 @@ zips to upload.
 | `hcp-single-eic-validation` | full | HCP KubeVirt with PostgreSQL/Redis, EIC, endpoint tests, teardown |
 | `hcp-cloud-connector-validation` | full | as `hcp-single-eic-validation`, plus the SAP Cloud Connector configuration |
 | `aro-edgelm-validation`, `rosa-edgelm-validation` | full | cluster with Quay, ELM only (no databases), edgelm validation |
-| [`aro-hcp-edgelm-validation`](../bicep/aro-hcp.md#edge-lm-validation) | full | Azure hosted control planes, optional Edge LM registration and two pod checks, approved teardown. The active run skips Edge LM and Jira. |
+| [`aro-hcp-edgelm-validation`](../bicep/aro-hcp.md#edge-lm-validation) | full | Azure hosted control planes, optional Edge LM registration and two pod checks, approved teardown. |
 | `aro-cluster-only-validation`, `rosa-cluster-only-validation` | - | cluster only, for generic testing |
 | [`aro-hcp-cluster-only-validation`](../bicep/aro-hcp.md) | - | Azure Red Hat OpenShift with hosted control planes, worker readiness and approved teardown |
 | `endpoint-test-pipeline` | - | endpoint tests against an existing EIC |
@@ -54,14 +66,14 @@ zips to upload.
 ## Tasks
 
 ### ARO Tasks
-- The `aro-hcp-*` tasks use the [Azure HCP setup](../bicep/aro-hcp.md) with a separate `azure-hcp-sp-secret`. The remaining ARO tasks use standard architecture.
+- Tasks named `aro-hcp-*` use the [Azure HCP setup](../bicep/aro-hcp.md) with a separate `azure-hcp-sp-secret`. The following ARO Classic tasks use standard architecture.
 - `aro-deploy-with-eic-services`: Deploy ARO with PostgreSQL/Redis (Bicep)
 - `aro-deploy-only`: Deploy ARO without external services
-- `aro-validate-task`, `aro-validate-and-create-configmap-task`: Validate deployment
-- `aro-quay-deploy-task`: Deploy Quay registry
-- `aro-deployment-status-report-task`: Generate deployment reports
+- `aro-validate-and-get-access`, `aro-validate-and-create-configmap`: Validate deployment
+- `aro-quay-deploy`: Deploy Quay registry
+- `aro-deployment-status-report`: Generate deployment reports
 - `aro-upgrade-cluster` monitors or upgrades standard ARO through OpenShift recommended updates.
-- `aro-teardown-task`: Clean up resources
+- `aro-teardown`: Clean up resources
 
 ### ROSA Tasks
 - `rosa-deploy-with-eic-services`: Deploy ROSA with PostgreSQL/Redis
@@ -401,6 +413,10 @@ prerequisites still apply. The image task returns an empty result without a
 build. No optional EIC services, OSSM3, SAP session, ZIP handling, upgrades,
 tests or Jira updates run. Check for existing SAP registrations and workloads
 before approving deletion of a reused cluster. This mode does no SAP cleanup.
+To receive one [Slack reminder](../hack/sap-browser/PIPELINE.md#slack-reminders-for-sap-browser-sessions)
+when `approval-teardown` is pending, set `sapBrowserSlackNotify` to `"true"`.
+The ARO HCP and ROSA examples enable it and set both skip flags to `"true"`. For a
+full validation run, set both skip flags to `"false"` and check the Slack and Jira destinations.
 
 During full validation, each OSSM3 pipeline archives earlier zips into `<s3Prefix>archive/` at pipeline
 start (`archiveExisting: "true"`) and archives applied EIC zips after Round 1
@@ -485,12 +501,15 @@ The secrets namespaces are in the mesh's discovery scope but get no sidecars
 
 ### Optional platform upgrade and endpoint tests
 
-The [standard ARO](../.tekton-examples/aro-ossm3-single-eic-validation-run.yaml),
-[ARO HCP](../.tekton-examples/aro-hcp-ossm3-single-eic-validation-run.yaml)
+The [ARO Classic](../.tekton-examples/aro-classic-ossm3-single-eic-validation-run.yaml),
+[ARO HCP](../.tekton-examples/aro-ossm3-single-eic-validation-run.yaml)
 and [ROSA](../.tekton-examples/rosa-ossm3-single-eic-validation-run.yaml) OSSM3
-single-EIC examples leave platform upgrades disabled. To enable the extra
-round, choose a target your provider offers. For example, on a cluster running
-an earlier release you can request the 4.22 stream.
+single-EIC examples support an optional platform upgrade. Both ARO examples leave
+it disabled. ROSA sets `platformUpgradeMode` to `"auto"` and targets 5.0, which
+only takes effect when `skipEicValidation` is `"false"`. Set the mode to
+`"disabled"` before full ROSA validation if you want to keep the current version.
+For a provider offering the 4.22 stream, a run on an earlier release can use
+the following settings.
 
 ```yaml
 - name: platformUpgradeMode
@@ -511,7 +530,7 @@ Use `X.Y.Z` to request a specific patch. A healthy cluster already on `X.Y`
 satisfies a stream target, so the task verifies it and runs the extra tests
 without installing a newer patch. Downgrades fail. A major change such as
 `4.22` to `5.0` requires a provider-recommended path for that cluster.
-The examples do not enable or force any particular path.
+The upgrade task does not force an unavailable path.
 
 - [ARO HCP](../bicep/aro-hcp.md#sap-browser-and-platform-upgrades) uses
   `aro-hcp-upgrade-cluster` to update the Azure control plane and `workers`

@@ -142,10 +142,11 @@ export async function waitForApprovalGate(read, {
       if (condition?.status === 'False') {
         return 'rejected';
       }
-      if (waitForPending) {
+      if (runFinished) return 'run-finished';
+      if (waitForPending && condition?.status === 'Unknown') {
         return 'pending';
       }
-      if (!pendingReported && onPending && !runFinished && condition?.status === 'Unknown') {
+      if (!pendingReported && onPending && condition?.status === 'Unknown') {
         pendingReported = true;
         await onPending();
       }

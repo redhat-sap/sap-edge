@@ -34,8 +34,9 @@ common = {
     "platformUpgradeVersion": "",
     "platformUpgradeTimeout": "12h",
 }
-for platform in ("aro", "aro-hcp", "rosa"):
-    base = f"{platform}-ossm3-single-eic-validation"
+file_prefix = {"aro": "aro-classic", "aro-hcp": "aro", "rosa": "rosa"}
+for platform in file_prefix:
+    base = f"{file_prefix[platform]}-ossm3-single-eic-validation"
     pipeline = spec(f".tekton/pipelines/{base}-pipeline.yaml")
     defaults = {p["name"]: p.get("default") for p in pipeline["params"]}
     assert {key: defaults[key] for key in common} == {**common, "sapBrowserMode": "disabled"}
@@ -60,6 +61,17 @@ for platform in ("aro", "aro-hcp", "rosa"):
     readiness = "deploy-aro-hcp" if platform == "aro-hcp" else "validate-and-get-access"
     assert values(tasks[readiness])["clusterOnly"] == gate["input"]
     assert values(tasks["sap-browser-image"])["skip"] == gate["input"]
+    reminder = tasks["notify-cluster-teardown"]
+    assert reminder["runAfter"] == tasks["approval-teardown"]["runAfter"]
+    assert reminder["onError"] == "continue"
+    assert reminder["taskRef"]["name"] == "notify-cluster-teardown"
+    assert reminder["when"] == [
+        {"input": "$(params.skipEicValidation)", "operator": "in", "values": ["true"]},
+        {"input": "$(params.sapBrowserSlackNotify)", "operator": "in", "values": ["true"]},
+    ]
+    assert values(reminder)["platform"] == platform
+    assert values(reminder)["clusterName"] == session["hostedClusterName"]
+    assert values(reminder)["pipelineRunUID"] == "$(context.pipelineRun.uid)"
     assert readiness in tasks["approval-teardown"]["runAfter"]
     assert "approval-teardown" in tasks[f"teardown-{platform}"]["runAfter"]
     always = {"fetch-repository", "preflight-check", "sap-browser-image", f"deploy-{platform}",
@@ -71,7 +83,7 @@ for platform in ("aro", "aro-hcp", "rosa"):
         elif name.startswith("approval-"):
             assert "when" not in task
             assert "$(tasks.verify-operators.results.operator-version)" in values(task)["description"]
-        elif name != f"teardown-{platform}":
+        elif name not in (f"teardown-{platform}", "notify-cluster-teardown"):
             assert gate in task["when"], (platform, name)
     if platform != "aro-hcp":
         for key in ("deployPostgres", "deployRedis", "deployQuay"):
@@ -84,6 +96,12 @@ for platform in ("aro", "aro-hcp", "rosa"):
         if folder == ".tekton" and not path.exists():
             continue
         run = spec(path)
+        assert run["taskRunSpecs"] == [
+            {"pipelineTaskName": name, "serviceAccountName": runner}
+            for name in ("sap-browser-session", "notify-cluster-teardown")
+        ], path
+        annotation = yaml.safe_load(path.read_text())["metadata"]["annotations"]["pipelinesascode.tekton.dev/task"]
+        assert "./.tekton/tasks/notify-cluster-teardown-task.yaml" in yaml.safe_load(annotation), path
         params = values(run)
         if platform in ("aro-hcp", "rosa"):
             assert params["sapBrowserHA"] == "false", path
@@ -91,7 +109,13 @@ for platform in ("aro", "aro-hcp", "rosa"):
             assert (params["workerVmSize"], params["workerCount"]) == ("Standard_D8s_v6", "2"), path
         assert [p["name"] for p in run["params"] if p["name"] in common] == list(common), path
         if folder == ".tekton-examples":
-            assert {key: params[key] for key in common} == common, path
+            expected = common
+            if platform in ("aro-hcp", "rosa"):
+                assert params["skipEicValidation"] == params["skipAutomatedTests"] == "true", path
+                expected = {**common, "platformUpgradeMode": "auto" if platform == "rosa" else "disabled",
+                            "sapBrowserSlackNotify": "true", "sapEicInstallVersion": "8.49.18",
+                            "sapEicUpgradeVersion": "8.49.19", "platformUpgradeVersion": "5.0"}
+            assert {key: params[key] for key in common} == expected, path
         if platform == "rosa":
             assert "sapSharedFsStorageClass" not in params, path
         else:
@@ -102,7 +126,7 @@ for platform in ("aro", "aro-hcp", "rosa"):
             assert re.fullmatch(r"[1-9][0-9]*[hm]", params["platformUpgradeTimeout"]), path
 
 for platform, cluster in (("aro", "aroClusterName"), ("rosa", "clusterName")):
-    base = f"{platform}-ossm3-single-eic-validation"
+    base = f"{file_prefix[platform]}-ossm3-single-eic-validation"
     run = spec(f".tekton-examples/{base}-run.yaml")
     pipeline = spec(f".tekton/pipelines/{base}-pipeline.yaml")
     defaults = {p["name"]: p.get("default") for p in pipeline["params"]}
@@ -110,7 +134,6 @@ for platform, cluster in (("aro", "aroClusterName"), ("rosa", "clusterName")):
     assert defaults["sapBrowserMode"] == "disabled"
     assert values(run)["sapBrowserMode"] == "auto"
     assert all(values(run)[key] == "false" for key in ("deployPostgres", "deployRedis", "deployQuay"))
-    assert run["taskRunSpecs"] == [{"pipelineTaskName": "sap-browser-session", "serviceAccountName": runner}]
     assert "preflight-check" in tasks[f"deploy-{platform}"]["runAfter"]
     for key in ("sapBrowserMode", "skipEicValidation", "deployPostgres", "deployRedis", "deployQuay"):
         assert values(tasks["preflight-check"])[key] == f"$(params.{key})"
@@ -244,7 +267,7 @@ for state, pools, rc in [
     result = run_script(rosa, stub, CLUSTER_NAME="demo", REDHAT_OCM_TOKEN="mock", STATE=state, POOLS=pools)
     assert result.returncode == rc, (pools, result.stderr)
 
-aro = spec(".tekton/tasks/aro-validate-task.yaml")["steps"][0]["script"]
+aro = spec(".tekton/tasks/aro-classic-validate-task.yaml")["steps"][0]["script"]
 aro = aro[aro.index("# Configure hub cluster kubeconfig"):aro.index("# Generate kubeconfig")]
 stub = r'''
 make() {

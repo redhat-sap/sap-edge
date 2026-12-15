@@ -185,7 +185,7 @@ spec:
     - name: sapBrowserSlackNotify
       type: string
       default: "false"
-      description: Send SAP browser reminders to the namespace Slack webhook only when set to "true".
+      description: Send SAP browser reminders or a cluster-only teardown reminder to Slack when set to "true".
 
     - name: sapBrowserAutoApprove
       type: string
@@ -1314,6 +1314,30 @@ spec:
             * When skipAutomatedTests is false, every round also includes test-httpbinipfilter, test-slvredis and test-ratelimit-slvredis.
 
             Ready for manual teardown approval. The complete EIC infrastructure will be destroyed once approved.
+
+    # No SAP browser runs in cluster-only mode. Check the actual approval in parallel.
+    - name: notify-cluster-teardown
+      runAfter:
+        - validate-and-get-access
+        - update-jira-ticket
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["true"]
+        - input: $(params.sapBrowserSlackNotify)
+          operator: in
+          values: ["true"]
+      onError: continue
+      timeout: "5m"
+      taskRef: { name: notify-cluster-teardown }
+      params:
+        - { name: platform, value: "rosa" }
+        - { name: clusterName, value: "$(params.clusterName)" }
+        - { name: pipelineRun, value: "$(context.pipelineRun.name)" }
+        - { name: pipelineRunUID, value: "$(context.pipelineRun.uid)" }
+        - { name: pullRequestNumber, value: "$(params.pullRequestNumber)" }
+      workspaces:
+        - { name: source, workspace: source, subPath: hack/sap-browser }
 
     # Manual approval step before teardown - this will pause the pipeline
     - name: approval-teardown

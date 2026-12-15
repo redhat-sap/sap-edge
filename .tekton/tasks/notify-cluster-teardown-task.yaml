@@ -1,0 +1,54 @@
+# SPDX-FileCopyrightText: 2026 SAP edge team
+# SPDX-License-Identifier: Apache-2.0
+
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: notify-cluster-teardown
+spec:
+  description: Send one Slack reminder when a cluster-only run reaches manual teardown approval.
+  params:
+    - name: platform
+      type: string
+    - name: clusterName
+      type: string
+    - name: pipelineRun
+      type: string
+    - name: pipelineRunUID
+      type: string
+    - name: pullRequestNumber
+      type: string
+  workspaces:
+    - name: source
+      readOnly: true
+  steps:
+    - name: notify
+      image: docker.io/library/node:24-bookworm-slim
+      workingDir: $(workspaces.source.path)
+      command: [node, notify-cluster-teardown.mjs]
+      env:
+        - name: PLATFORM
+          value: $(params.platform)
+        - name: CLUSTER_NAME
+          value: $(params.clusterName)
+        - name: PIPELINE_RUN
+          value: $(params.pipelineRun)
+        - name: PIPELINE_RUN_UID
+          value: $(params.pipelineRunUID)
+        - name: PIPELINE_NAMESPACE
+          value: $(context.taskRun.namespace)
+        - name: PR_NUMBER
+          value: $(params.pullRequestNumber)
+        - name: SAP_BROWSER_SLACK_WEBHOOK
+          valueFrom:
+            secretKeyRef:
+              name: slack-webhook
+              key: webhook-url
+              optional: true
+        - name: SAP_BROWSER_SLACK_MEMBER_ID
+          valueFrom:
+            configMapKeyRef:
+              name: sap-browser-config
+              key: slackMemberId
+              optional: true

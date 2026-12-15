@@ -202,7 +202,7 @@ SPECS = {
             "teardown-aro-hcp": "aro-hcp-teardown",
         },
         "run_files": {
-            "aro-hcp-ossm3-single-eic-validation-run.yaml": {
+            "aro-ossm3-single-eic-validation-run.yaml": {
                 "aroClusterName": "aro-hcp-eic-pr{{ pull_request_number }}",
                 "s3Prefix": "restricted-resources/aro-hcp-eic-pr{{ pull_request_number }}/",
             },
@@ -236,7 +236,7 @@ SPECS = {
         # must be gated itself (a skipped parent does not block its dependents)
         "eic_pass_gate": ("skipEicValidation", "false"),
         "run_files": {
-            "aro-ossm3-single-eic-validation-run.yaml": {"s3Prefix": "restricted-resources/eic-on-ocp-demo/"},
+            "aro-classic-ossm3-single-eic-validation-run.yaml": {"s3Prefix": "restricted-resources/eic-on-ocp-demo/"},
         },
     },
     "rosa-ossm3-single-eic-validation-pipeline": {

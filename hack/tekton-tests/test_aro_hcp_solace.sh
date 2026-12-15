@@ -106,7 +106,10 @@ for step in ("validate-and-get-access", "upgrade-platform"):
     task = tasks[step]
     filename = ".tekton/tasks/" + task["taskRef"]["name"] + "-task.yaml"
     for folder in (".tekton", ".tekton-examples"):
-        run = yaml.safe_load((root / folder / (name + "-run.yaml")).read_text())
+        path = root / folder / (name + "-run.yaml")
+        if folder == ".tekton" and not path.exists():
+            continue
+        run = yaml.safe_load(path.read_text())
         assert filename in run["metadata"]["annotations"]["pipelinesascode.tekton.dev/task"]
     assert {p["name"]: p["value"] for p in task["params"]}["skipEicValidation"] == "$(params.skipEicValidation)"
     spec = yaml.safe_load((root / filename).read_text())["spec"]
