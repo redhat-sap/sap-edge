@@ -17,9 +17,9 @@ const SINGLE_PIPELINE = 'hcp-ossm3-single-eic-validation-pipeline';
 const DEDICATED_PIPELINE = 'hcp-ossm3-multi-eic-validation-pipeline';
 const clusters = {
   hcp: { param: 'hostedClusterName', pipeline: SINGLE_PIPELINE },
-  'aro-hcp': { param: 'aroClusterName', pipeline: 'aro-hcp-ossm3-single-eic-validation-pipeline', provider: 'Azure' },
-  aro: { param: 'aroClusterName', pipeline: 'aro-ossm3-single-eic-validation-pipeline', provider: 'Azure' },
-  rosa: { param: 'clusterName', pipeline: 'rosa-ossm3-single-eic-validation-pipeline', provider: 'AWS' },
+  'aro-hcp': { param: 'aroClusterName', pipeline: 'aro-hcp-ossm3-single-eic-validation-pipeline', provider: 'Azure', runtimePrefix: 'aro' },
+  aro: { param: 'aroClusterName', pipeline: 'aro-ossm3-single-eic-validation-pipeline', provider: 'Azure', runtimePrefix: 'aro-classic' },
+  rosa: { param: 'clusterName', pipeline: 'rosa-ossm3-single-eic-validation-pipeline', provider: 'AWS', runtimePrefix: 'rosa' },
 };
 const DATASTORE_TYPES = ['redis', 'valkey-standalone', 'valkey-cluster'];
 const kubernetesName = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/;
@@ -216,11 +216,17 @@ async function loadHcpCells(read, options, { waitForTask, dir }) {
       throw new SetupError(`Secret ${secret} has an invalid ingress-domain.`);
     }
     const component = `edge-icell${suffix}`;
-    const deployment = `${deploymentPrefix}-eic${suffix}`;
+    // Integration Suite strips hyphens from the runtime ID and does not include
+    // the Edge Node. Keep the original PR prefix for Tekton and Slack.
+    const runtimePrefix = clusters[options.platform].runtimePrefix;
+    const deployment = runtimePrefix
+      ? `${runtimePrefix}-${deploymentPrefix.replace('-', '')}-eic`
+      : `${deploymentPrefix}-eic${suffix}`;
     const datastoreCA = datastoreType === 'redis' ? 'redis-tls-cert' : 'valkey-tls-cert';
     cells.push({
       component,
       deployment,
+      ...(runtimePrefix && { legacyDeployment: `${deploymentPrefix}-eic` }),
       eic: {
         solution: options.solution,
         version: options.installVersion,

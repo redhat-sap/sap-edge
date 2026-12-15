@@ -4069,6 +4069,39 @@ test('successful_eic_reuses_archived_eic_bundle_when_s3_supports_list_and_get', 
   }
 });
 
+test('a cloud rerun only restores the bundle for its own runtime and installed version', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'elm-flow-test-'));
+  try {
+    const calls = [];
+    const cell = { component: 'edge-icell', deployment: 'rosa-pr7-eic', legacyDeployment: 'pr-7-eic', eic: {} };
+    const s3 = makeMemoryS3([
+      ['test/elm/restricted-resources-Edge_Lifecycle_Management-1.66.0.zip', { content: 'elm' }],
+      ['test/archive/restricted-resources-pr-7-eic-8.49.18.zip', { content: 'legacy' }],
+      ['test/archive/restricted-resources-aro-pr7-eic-8.49.18.zip', { content: 'other' }],
+      ['test/archive/restricted-resources-rosa-pr7-eic-8.49.19.zip', { content: 'upgrade' }],
+    ], calls);
+    const run = () => runDeployFlow({
+      page: makeFakePage(), inputs: { clusterName: 'rosa-test' }, dir, s3, s3Prefix: 'test/',
+      leftoverPolicy: 'hand-over', readNodeRecord: async () => ({ elmId: '12345' }),
+      steps: makeFakeSteps({
+        async edgeNodeState() { return 'initialized'; },
+        async eicDeploymentStatus(page, options) {
+          assert.equal(options.legacyDeployment, cell.legacyDeployment);
+          return { operation: 'Successful', version: '8.49.18' };
+        },
+      }),
+      loadCells: async () => [cell], meshTask: 'configure-mesh-eic',
+      waitForTask: async name => { if (name === 'configure-mesh-eic') throw new Error('mesh reached'); },
+    });
+    await assert.rejects(run(), /No archived restricted-resources-rosa-pr7-eic-8.49.18.zip/);
+    assert.deepEqual(calls, []);
+    const file = 'restricted-resources-rosa-pr7-eic-8.49.18.zip';
+    s3.objects.set('test/archive/' + file, { content: 'correct' });
+    await assert.rejects(run(), /mesh reached/);
+    assert.equal(s3.objects.get('test/edge-icell/' + file).content, 'correct');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
 test('teardown validates every shared cell before deletion and checks ownership again', async () => {
   for (const scenario of ['success', 'diagnostic failure', 'changed owner', 'missing deployment', 'remove failed']) {
     const calls = [];

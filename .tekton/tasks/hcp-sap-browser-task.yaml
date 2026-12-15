@@ -82,7 +82,7 @@ spec:
       description: true registers the Edge Node as highly available
     - name: deploymentNamePrefix
       type: string
-      description: Prefix of the ELM deployment names (pr-<number>)
+      description: Pull request identifier (pr-<number>) used to derive platform-specific ELM deployment names
     - name: eicSolution
       type: string
       description: Solution offered by ELM for the EIC deployment

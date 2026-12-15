@@ -242,8 +242,17 @@ async function ensureElmBundleForInitializedNode(s3, { s3Prefix, dir, clusterNam
   log?.(`Reused archived ELM bundle ${filename} for initialized Edge Node ${clusterName}.`);
 }
 
-async function ensureEicBundleForDeployedCell(s3, { s3Prefix, dir, cell, cellCount, log }) {
+function deploymentRef(clusterName, { deployment, legacyDeployment }) {
+  return { clusterName, deployment, legacyDeployment };
+}
+
+async function ensureEicBundleForDeployedCell(s3, { s3Prefix, dir, cell, cellCount, version, log }) {
+  // A reused cloud cluster can still have bundles from its old shared PR runtime.
+  const expected = cell.legacyDeployment ? `restricted-resources-${cell.deployment}-${version}.zip` : null;
   const existing = await s3.list(`${s3Prefix}${cell.component}/`);
+  if (expected && existing.some(entry => /[.]zip$/i.test(entry.key) && basename(entry.key) !== expected)) {
+    throw new SetupError(`Unexpected EIC bundle in ${s3Prefix}${cell.component}/. Expected ${expected}.`);
+  }
   if (existing.some((entry) => /\/restricted-resources-[^/]+\.zip$/i.test(entry.key))) {
     log?.(`EIC bundle already present in ${s3Prefix}${cell.component}/; skipping archive reuse.`);
     return;
@@ -253,12 +262,14 @@ async function ensureEicBundleForDeployedCell(s3, { s3Prefix, dir, cell, cellCou
     .filter((entry) => /\/restricted-resources-[^/]+\.zip$/i.test(entry.key) && !/Edge_Lifecycle_Management/i.test(entry.key));
   const escapedDeployment = cell.deployment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const deploymentPattern = new RegExp(`(?<![\\w-])${escapedDeployment}(?![\\w-])`);
-  const matching = nonElmArchived.filter((entry) => deploymentPattern.test(basename(entry.key)));
+  const matching = nonElmArchived.filter((entry) => expected
+    ? basename(entry.key) === expected : deploymentPattern.test(basename(entry.key)));
   const candidates = sortEntriesNewestFirst(
-    matching.length > 0 ? matching : (cellCount === 1 ? nonElmArchived : []),
+    !expected && cellCount === 1 && !matching.length ? nonElmArchived : matching,
   );
 
   if (candidates.length === 0) {
+    if (expected) throw new SetupError(`No archived ${expected}. Upload the matching bundle to ${s3Prefix}${cell.component}/.`);
     log?.(`No archived EIC bundle found in ${s3Prefix}archive/ for deployed cell ${cell.deployment}; continuing without uploading to ${s3Prefix}${cell.component}/.`);
     return;
   }
@@ -406,7 +417,7 @@ export async function runDeployFlow(ctx) {
 
     // R5: Check deployment status for idempotency
     const status = await withLogin(page, steps, () => steps.eicDeploymentStatus(page, {
-      clusterName, deployment: cell.deployment, beforeDeploy: true, nodeUrl, log,
+      ...deploymentRef(clusterName, cell), beforeDeploy: true, nodeUrl, log,
     }), { waitForLogin, reopen: reopenNode });
     log?.(
       status
@@ -432,14 +443,14 @@ export async function runDeployFlow(ctx) {
 
   // Step 11: Download EIC zip and upload to S3 for each cell (skip if Successful)
   for (const cell of cells) {
-    const status = await withLogin(page, steps, () => steps.eicDeploymentStatus(page, { clusterName, deployment: cell.deployment }), { waitForLogin, reopen: reopenNode });
+    const status = await withLogin(page, steps, () => steps.eicDeploymentStatus(page, deploymentRef(clusterName, cell)), { waitForLogin, reopen: reopenNode });
 
     if (!status || status.operation !== 'Successful') {
       const eicZipPath = await withLogin(page, steps, () => steps.downloadEicZip(page, { clusterName, deployment: cell.deployment, dir }), { waitForLogin, reopen: reopenNode });
       await uploadBundle(s3, { file: eicZipPath, s3Prefix, component: cell.component });
       log?.(`Uploaded EIC bundle ${basename(eicZipPath)} for ${cell.deployment}.`);
     } else if (typeof s3?.list === 'function' && typeof s3?.get === 'function') {
-      await ensureEicBundleForDeployedCell(s3, { s3Prefix, dir, cell, cellCount: cells.length, log });
+      await ensureEicBundleForDeployedCell(s3, { s3Prefix, dir, cell, cellCount: cells.length, version: status.version, log });
     }
   }
 
@@ -448,7 +459,7 @@ export async function runDeployFlow(ctx) {
 
   // Step 13: Resume EIC deployment for each cell (skip if Successful)
   for (const cell of cells) {
-    const status = await withLogin(page, steps, () => steps.eicDeploymentStatus(page, { clusterName, deployment: cell.deployment }), { waitForLogin, reopen: reopenNode });
+    const status = await withLogin(page, steps, () => steps.eicDeploymentStatus(page, deploymentRef(clusterName, cell)), { waitForLogin, reopen: reopenNode });
 
     if (!status || status.operation !== 'Successful') {
       log?.(`Resuming EIC deployment ${cell.deployment}.`);
@@ -462,7 +473,7 @@ export async function runDeployFlow(ctx) {
     steps,
     cells,
     clusterName,
-    statusReader: (cell) => steps.eicDeploymentStatus(page, { clusterName, deployment: cell.deployment }),
+    statusReader: (cell) => steps.eicDeploymentStatus(page, deploymentRef(clusterName, cell)),
     isComplete: (cells, statuses, i) => statuses && statuses[i] && statuses[i].operation === 'Successful',
     isPending: (cells, statuses, i) => !statuses || !statuses[i] || statuses[i].operation !== 'Successful',
     waitForLogin,
@@ -512,7 +523,9 @@ export async function runUpgradeFlow({ page, steps, inputs, cells, version, s3, 
 
   // For each cell: upgrade EIC on the node page (null means already at/above target or nothing offered)
   for (const cell of cells) {
-    const resolved = await withLogin(page, steps, () => steps.upgradeEic(page, { clusterName, deployment: cell.deployment, version: targetVersion, log }), { waitForLogin, reopen: reopenNode });
+    const resolved = await withLogin(page, steps, () => steps.upgradeEic(page, {
+      ...deploymentRef(clusterName, cell), version: targetVersion, log,
+    }), { waitForLogin, reopen: reopenNode });
     if (resolved === null) {
       continue;
     }
@@ -535,7 +548,7 @@ export async function runUpgradeFlow({ page, steps, inputs, cells, version, s3, 
     steps,
     cells: upgradedCells,
     clusterName,
-    statusReader: (cell) => steps.eicDeploymentStatus(page, { clusterName, deployment: cell.deployment }),
+    statusReader: (cell) => steps.eicDeploymentStatus(page, deploymentRef(clusterName, cell)),
     isComplete: null, // Using onRound callback instead
     isPending: (cellsToCheck, statuses, i) => !statuses || !statuses[i] || statuses[i].operation !== 'Successful' || statuses[i].version !== targetVersion,
     waitForLogin,
@@ -639,7 +652,7 @@ export async function runTeardownFlow({ page, steps, isSteps, diagnosticSeconds,
   for (const cell of cells) {
     if (!cell.eic?.sharedFsStorageClass) continue;
     const { deployment } = cell;
-    const status = await withLogin(page, steps, () => steps.eicDeploymentStatus(page, { clusterName, deployment }), { waitForLogin, reopen: reopenNode });
+    const status = await withLogin(page, steps, () => steps.eicDeploymentStatus(page, deploymentRef(clusterName, cell)), { waitForLogin, reopen: reopenNode });
     if (status?.operation !== 'Successful') {
       throw new SetupError(`Cannot run MPL diagnostics for ${deployment} without a successful EIC deployment.`);
     }
@@ -650,7 +663,7 @@ export async function runTeardownFlow({ page, steps, isSteps, diagnosticSeconds,
 
   // Delete each cell's deployment (skip if absent)
   for (const cell of cells) {
-    const status = await withLogin(page, steps, () => steps.eicDeploymentStatus(page, { clusterName, deployment: cell.deployment }), { waitForLogin, reopen: reopenNode });
+    const status = await withLogin(page, steps, () => steps.eicDeploymentStatus(page, deploymentRef(clusterName, cell)), { waitForLogin, reopen: reopenNode });
 
     if (status) {
       await withLogin(page, steps, () => steps.deleteEicDeployment(page, { clusterName, deployment: cell.deployment }), { waitForLogin, reopen: reopenNode });
@@ -663,7 +676,7 @@ export async function runTeardownFlow({ page, steps, isSteps, diagnosticSeconds,
     steps,
     cells,
     clusterName,
-    statusReader: (cell) => steps.eicDeploymentStatus(page, { clusterName, deployment: cell.deployment }),
+    statusReader: (cell) => steps.eicDeploymentStatus(page, deploymentRef(clusterName, cell)),
     isComplete: (cells, statuses, i) => statuses && statuses[i] === null,
     isPending: (cells, statuses, i) => !statuses || statuses[i] !== null,
     waitForLogin,

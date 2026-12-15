@@ -453,10 +453,15 @@ async function waitForEdgeNodesTableLoaded(
   throw new SetupError('ELM "All Edge Nodes" table did not finish loading within timeout.');
 }
 
+async function deploymentsLoaded(table) {
+  return await table.isVisible() && await table.getAttribute('aria-busy') !== 'true'
+    && await table.getByText(/\d+\.\d+\.\d+/).first().isVisible();
+}
+
 // ELM can still be reconciling the node after the CLI has finished. Only
 // return "absent" on a loaded node with an actionable Deploy Solution button.
 async function waitForDeploymentAction(page, table, {
-  deployment, nodeUrl, log, timeoutMs = 300000, refreshMs = 15000, pollMs = 1000,
+  deployment, legacyDeployment, nodeUrl, log, timeoutMs = 300000, refreshMs = 15000, pollMs = 1000,
 }) {
   const target = nodeUrl || page.url();
   const id = target.match(NODE_PAGE_URL)?.[1];
@@ -476,10 +481,8 @@ async function waitForDeploymentAction(page, table, {
       if (!await table.isVisible() && await tab.isVisible() && await tab.getAttribute('aria-selected') === 'false') {
         await tab.click({ timeout: 5000 });
       }
-      const loaded = await table.isVisible() && await table.getAttribute('aria-busy') !== 'true'
-        && await table.getByText(/\d+\.\d+\.\d+/).first().isVisible();
-      if (loaded) {
-        const status = await elmPages.readDeploymentRow(table, deployment);
+      if (await deploymentsLoaded(table)) {
+        const status = await elmPages.readDeploymentRow(table, deployment, legacyDeployment);
         if (status) return status;
         // A refresh can briefly leave only the ELM row and an enabled Deploy button.
         if (status === undefined) sawDeployment = true;
@@ -855,7 +858,7 @@ export const elmPages = {
   },
 
   async eicDeploymentStatus(page, options) {
-    const { deployment, beforeDeploy } = options;
+    const { deployment, legacyDeployment, beforeDeploy } = options;
     const table = page.getByRole('grid', { name: 'All Deployments', exact: true });
     if (beforeDeploy) return waitForDeploymentAction(page, table, options);
     if (!page.url().startsWith('about:')) {
@@ -865,19 +868,20 @@ export const elmPages = {
     // UI5 can render the operation separately from the version on every reload,
     // including the checks before bundle reuse, Resume, upgrade and removal.
     const deadline = Date.now() + (options.timeoutMs ?? 15000);
-    let status = await elmPages.readDeploymentRow(table, deployment);
-    if (status === null) return null;
-    while (!status) {
+    for (;;) {
+      // Teardown uses null as proof that the deployment has been removed.
+      if (!legacyDeployment || await deploymentsLoaded(table)) {
+        const status = await elmPages.readDeploymentRow(table, deployment, legacyDeployment);
+        if (status !== undefined) return status;
+      }
       if (Date.now() >= deadline) {
         throw new SetupError(`ELM did not show Last Operation Status for ${deployment}. Check the deployment before continuing.`);
       }
       await page.waitForTimeout(options.pollMs ?? 250);
-      status = await elmPages.readDeploymentRow(table, deployment);
     }
-    return status;
   },
 
-  async readDeploymentRow(table, deployment) {
+  async readDeploymentRow(table, deployment, legacyDeployment) {
     const trLocator = table.locator('tr');
     const allRows = (await trLocator.count()) > 0
       ? await trLocator.evaluateAll((rows) => {
@@ -896,6 +900,13 @@ export const elmPages = {
           return groups;
         })
       : await table.locator('div').allInnerTexts();
+
+    // Both names use the same namespaces. Never create a second deployment,
+    // operate on the old shared runtime, or remove its Edge Node on a rerun.
+    if (legacyDeployment && allRows.some(row => row.split(/\s+/).some(name =>
+      name === legacyDeployment || name === `${legacyDeployment}-services` || name === `${legacyDeployment}-gateways`))) {
+      throw new SetupError(`Found legacy EIC ${legacyDeployment} on this Edge Node. Resolve it in ELM before using ${deployment}.`);
+    }
 
     for (const rowText of allRows) {
       // Match deployment name exactly - use hyphen-aware boundaries to prevent pr-1-eic-1 matching pr-1-eic-1-services or pr-1-eic-10
@@ -929,8 +940,8 @@ export const elmPages = {
     return null;
   },
 
-  async upgradeEic(page, { clusterName, deployment, version, log }) {
-    const currentStatus = await elmPages.eicDeploymentStatus(page, { clusterName, deployment });
+  async upgradeEic(page, { clusterName, deployment, legacyDeployment, version, log }) {
+    const currentStatus = await elmPages.eicDeploymentStatus(page, { clusterName, deployment, legacyDeployment });
     if (!isAutoVersionSpec(version) && currentStatus?.operation === 'Successful' && currentStatus?.version) {
       const cmp = compareReleaseVersions(currentStatus.version, version);
       if (cmp !== null && cmp >= 0) {
