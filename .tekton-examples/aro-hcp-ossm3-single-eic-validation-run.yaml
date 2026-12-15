@@ -9,6 +9,7 @@ metadata:
   annotations:
     pipelinesascode.tekton.dev/on-event: "[pull_request]"
     pipelinesascode.tekton.dev/on-target-branch: "[main]"
+    pipelinesascode.tekton.dev/cancel-in-progress: "true"
     pipelinesascode.tekton.dev/task: "[./.tekton/tasks/git-clone.yaml, ./.tekton/tasks/aro-hcp-deploy-task.yaml, ./.tekton/tasks/aro-hcp-ossm3-access-task.yaml, ./.tekton/tasks/ossm3-verify-operators-task.yaml, ./.tekton/tasks/sap-browser-image-task.yaml, ./.tekton/tasks/sap-browser-cluster-access-task.yaml, ./.tekton/tasks/hcp-sap-browser-task.yaml, ./.tekton/tasks/hcp-wait-sap-browser-deploy-task.yaml, ./.tekton/tasks/aro-hcp-upgrade-cluster-task.yaml]"
 spec:
   pipelineRef:

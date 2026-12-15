@@ -77,16 +77,23 @@ dependencies retain their original tags. Each run requests fresh temporary acces
 reports the actual worker version and waits for Ready workers. Existing workloads
 and data remain in place. The selected validation steps run again.
 
+The ARO HCP PR templates enable
+[`cancel-in-progress`](https://pipelinesascode.com/docs/guides/running-pipelines/#cancelling-in-progress-pipelineruns).
+On a new push, Pipelines as Code starts the replacement and then cancels the
+previous matching run for that PR. The runs can briefly overlap. Manually
+created PipelineRuns still need to be stopped separately.
+
 **Only approve teardown on the latest owner.** A prior run can no longer request
 access or delete the cluster after handoff. A handoff does not revoke previously issued
-credentials or stop tasks already running. Stop superseded validation runs, and
+credentials or stop tasks already running. Check that superseded runs stop, and
 never approve an older teardown during handoff, especially one using the old script.
 If the new run fails after handoff, rerun it with the same cluster name.
 
 The script serializes deployment, upgrade checks, credential requests and teardown through a temporary
-`sap-edge-hcp-<cluster name>` ConfigMap in the pipeline namespace. A conflicting
-operation fails and can be retried after the current operation finishes. No lock is
-held during manual approvals. After a forced cancellation, inspect the ConfigMap's
+`sap-edge-hcp-<cluster name>` ConfigMap in the pipeline namespace. On HTTP 409
+the script retries creation up to 12 times at 10-second intervals. Other errors
+fail immediately. The script never removes another operation's lock and holds
+no lock during manual approvals. After a forced cancellation, inspect the ConfigMap's
 `data.runId` and confirm that the owning task and its Azure operation have stopped
 before removing a stale lock.
 
