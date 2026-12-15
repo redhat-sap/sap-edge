@@ -180,12 +180,16 @@ if set(env) != expected_names:
 
 # Every variable roks-pipeline.mjs (and the shared session code) reads must be
 # set by the task, except the session dir (entrypoint.sh) and the debug
-# switches it refuses.
+# switches it refuses. Only the HCP browser task opts into Slack reminders.
 read_by_entry = set(re.findall(r"\benv\.([A-Z][A-Z0-9_]*)", entry_source))
 for line in entry_source.splitlines():
     if re.search(r"for \(const key of \[", line):
         read_by_entry.update(re.findall(r"'([A-Z][A-Z0-9_]*)'", line))
 not_from_task = {"SAP_BROWSER_SESSION_DIR", "PWDEBUG", "DEBUG"}
+slack = {"SAP_BROWSER_SLACK_NOTIFY", "SAP_BROWSER_SLACK_WEBHOOK", "SAP_BROWSER_SLACK_MEMBER_ID"}
+if slack & set(env) or not slack <= {e["name"] for e in hcp_step["env"]}:
+    errors.append("Slack settings must stay on the HCP browser task and out of ROKS")
+not_from_task.update(slack)
 missing = sorted(read_by_entry - not_from_task - set(env))
 if missing:
     errors.append(f"roks-pipeline.mjs reads env the task does not set: {missing}")
