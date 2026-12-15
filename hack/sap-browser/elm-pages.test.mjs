@@ -1371,7 +1371,7 @@ test('upgrade_selects_exact_version', async () => {
   try {
     await page.setContent(`
       <div role="grid" aria-label="All Deployments">
-        <div id="row"><span>pr-1-eic-1</span> <span>8.48.16</span></div>
+        <div id="row"><span>pr-1-eic-1</span> <span>8.48.16</span> Successful</div>
       </div>
       <button id="operations-label" aria-label="Operations" style="display: none">Operations</button>
       <dialog id="operations-menu" style="display: none">
@@ -1438,7 +1438,7 @@ test('upgrade_version_not_offered_hands_over', async () => {
   try {
     await page.setContent(`
       <div role="grid" aria-label="All Deployments">
-        <div id="row"><span>pr-1-eic-1</span> <span>8.48.16</span></div>
+        <div id="row"><span>pr-1-eic-1</span> <span>8.48.16</span> Successful</div>
       </div>
       <button id="operations-label" aria-label="Operations" style="display: none">Operations</button>
       <dialog id="operations-menu" style="display: none">
@@ -2072,7 +2072,7 @@ test('upgrade_auto_minor_selects_highest_and_returns_resolved_version', async ()
         div, button { min-height: 20px; padding: 4px; }
       </style>
       <div role="grid" aria-label="All Deployments">
-        <div id="row"><span>pr-1-eic-1</span> <span>8.49.18</span></div>
+        <div id="row"><span>pr-1-eic-1</span> <span>8.49.18</span> Successful</div>
       </div>
       <button id="operations-label" aria-label="Operations" style="display: none">Operations</button>
       <dialog id="operations-menu" style="display: none">
@@ -2149,7 +2149,7 @@ test('upgrade_live_ui5_combobox_with_dates_and_five_step_tabs', async () => {
     await page.setContent(`
       <table role="grid" aria-label="All Deployments">
         <tr>
-          <td>pr-176-eic</td>
+          <td>pr-176-eic</td><td>8.49.18</td><td>Successful</td>
           <td><button aria-label="Operations">...</button></td>
         </tr>
       </table>
@@ -2294,7 +2294,7 @@ test('upgrade_skips_when_upgrade_menu_item_absent_or_disabled', async () => {
     await page.setContent(`
       <table role="grid" aria-label="All Deployments">
         <tr>
-          <td>pr-176-eic</td>
+          <td>pr-176-eic</td><td>8.49.18</td><td>Successful</td>
           <td><button aria-label="Operations" onclick="document.getElementById('op-menu').style.display='block'">...</button></td>
         </tr>
       </table>
@@ -2314,7 +2314,7 @@ test('upgrade_skips_when_upgrade_menu_item_absent_or_disabled', async () => {
     await page.setContent(`
       <table role="grid" aria-label="All Deployments">
         <tr>
-          <td>pr-176-eic</td>
+          <td>pr-176-eic</td><td>8.49.18</td><td>Successful</td>
           <td><button aria-label="Operations" onclick="document.getElementById('op-menu').style.display='block'">...</button></td>
         </tr>
       </table>
@@ -3060,6 +3060,72 @@ function deploymentGrid(row = '') {
     <div>Edge Lifecycle Management 1.66.0</div>${row}
   </div>`;
 }
+
+test('Running is the object status, even with an inline last operation column', async () => {
+  const page = await browser.newPage();
+  try {
+    for (const operation of ['Successful', 'Failed', 'In Progress', 'Prepared']) {
+      await page.setContent(`
+        <table role="grid" aria-label="All Deployments">
+          <tr><td>Running Object Status Entry successfully validated</td>
+              <td>sample-eic</td><td>8.49.18</td><td>${operation}</td></tr>
+          <tr><td>sample-eic-services</td><td>1.44.1</td><td>Successful</td></tr>
+        </table>`);
+      assert.deepEqual(await elmPages.eicDeploymentStatus(page, { deployment: 'sample-eic' }),
+        { operation, status: 'Running', version: '8.49.18' });
+    }
+  } finally { await page.close(); }
+});
+
+test('before deploy waits for a delayed UI5 operation row on an existing Running EIC', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto('about:blank#/clusters/42');
+    await page.setContent(`
+      <button>Deploy Solution</button>
+      <table role="grid" aria-label="All Deployments"><tbody>
+        <tr><td>Edge Lifecycle Management</td><td>1.66.0</td></tr>
+        <tr class="sapMListTblSubRow"><td>Last Operation Status: Successful</td></tr>
+        <tr id="cell"><td>Running Object Status</td><td>sample-eic</td><td>8.49.18</td></tr>
+        <tr><td>sample-eic-gateways</td><td>1.15.0</td></tr>
+        <tr class="sapMListTblSubRow"><td>Last Operation Status: Failed</td></tr>
+      </tbody></table>`);
+    const table = page.getByRole('grid');
+    assert.equal(await elmPages.readDeploymentRow(table, 'sample-eic'), undefined);
+    await page.evaluate(() => {
+      setTimeout(() => document.getElementById('cell').insertAdjacentHTML('afterend',
+        '<tr class="sapMListTblSubRow"><td><div>Last Operation Status:</div><a>Successful</a></td></tr>'), 150);
+    });
+    assert.deepEqual(await elmPages.eicDeploymentStatus(page, { ...beforeDeploy, refreshMs: 3000 }),
+      { operation: 'Successful', status: 'Running', version: '8.49.18' });
+  } finally { await page.close(); }
+});
+
+test('a Running row cannot become a new deployment when the table refreshes', async () => {
+  const page = await browser.newPage();
+  try {
+    let loads = 0;
+    await page.route('https://elm.example.test/**', route => {
+      const row = ++loads === 1 ? '<div>Running Object Status sample-eic 8.49.18</div>' :
+        loads === 2 ? '' : '<div>Running Object Status sample-eic 8.49.18 Last Operation Status: Failed</div>';
+      return route.fulfill({ contentType: 'text/html', body: deploymentGrid(row) + '<button>Deploy Solution</button>' });
+    });
+    await page.goto(beforeDeploy.nodeUrl);
+    const status = await elmPages.eicDeploymentStatus(page, beforeDeploy);
+    assert.equal(status.operation, 'Failed');
+    assert.ok(loads >= 3);
+  } finally { await page.close(); }
+});
+
+test('later status checks never treat Running alone as successful or absent', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.setContent(deploymentGrid('<div>Running Object Status sample-eic 8.49.18</div>'));
+    await assert.rejects(elmPages.eicDeploymentStatus(page, {
+      deployment: 'sample-eic', timeoutMs: 200, pollMs: 20,
+    }), /Last Operation Status/);
+  } finally { await page.close(); }
+});
 
 test('before deploy waits for ELM after init even when the init marker is gone', async () => {
   const page = await browser.newPage();

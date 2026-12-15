@@ -466,6 +466,7 @@ async function waitForDeploymentAction(page, table, {
   const deadline = Date.now() + timeoutMs;
   let refreshAt = Date.now() + refreshMs;
   let reason = 'waiting for All Deployments';
+  let sawDeployment = false;
 
   while (Date.now() < deadline) {
     if (await elmPages.isSessionExpired(page)) throw new SetupError('ELM session expired.');
@@ -480,7 +481,9 @@ async function waitForDeploymentAction(page, table, {
       if (loaded) {
         const status = await elmPages.readDeploymentRow(table, deployment);
         if (status) return status;
-        if (status === undefined) {
+        // A refresh can briefly leave only the ELM row and an enabled Deploy button.
+        if (status === undefined) sawDeployment = true;
+        if (sawDeployment) {
           reason = 'existing EIC status is incomplete';
         } else if (await button.isVisible() && await button.isEnabled()) {
           return null;
@@ -859,7 +862,19 @@ export const elmPages = {
       await table.waitFor({ state: 'visible', timeout: 15000 }).catch(() => {});
       await table.getByText(/\d+\.\d+\.\d+/).first().waitFor({ state: 'visible', timeout: 10000 }).catch(() => {});
     }
-    return (await elmPages.readDeploymentRow(table, deployment)) ?? null;
+    // UI5 can render the operation separately from the version on every reload,
+    // including the checks before bundle reuse, Resume, upgrade and removal.
+    const deadline = Date.now() + (options.timeoutMs ?? 15000);
+    let status = await elmPages.readDeploymentRow(table, deployment);
+    if (status === null) return null;
+    while (!status) {
+      if (Date.now() >= deadline) {
+        throw new SetupError(`ELM did not show Last Operation Status for ${deployment}. Check the deployment before continuing.`);
+      }
+      await page.waitForTimeout(options.pollMs ?? 250);
+      status = await elmPages.readDeploymentRow(table, deployment);
+    }
+    return status;
   },
 
   async readDeploymentRow(table, deployment) {
@@ -870,7 +885,7 @@ export const elmPages = {
           for (const tr of rows) {
             const text = (tr.innerText || '').trim();
             if (!text) continue;
-            const isPopin = (tr.classList.contains('sapMListTblSubRow') || /Last Operation Status/i.test(text))
+            const isPopin = (tr.classList.contains('sapMListTblSubRow') || /Last\s+Operation\s+Status/i.test(text))
               && !/\d+\.\d+\.\d+/.test(text);
             if (isPopin && groups.length > 0) {
               groups[groups.length - 1] += `\n${text}`;
@@ -892,25 +907,22 @@ export const elmPages = {
         // or: "Initial Object Status pr-1-eic-1 8.48.16 ..."
         // or UI5 sap.m.Table + .sapMListTblSubRow popin: "pr-176-eic\t8.49.18\nLast Operation Status\nPrepared"
         const versionMatch = rowText.match(/(\d+\.\d+\.\d+)/);
-        const statusMatch = rowText.match(/^(\w+)\s+Object Status/);
-        const operationMatch = rowText.match(/Last Operation Status\s*:?\s*([^\r\n]+)/i);
-        const columnOpMatch = !operationMatch && !statusMatch
-          ? rowText.match(/\b(Initial|Prepared|Successful|In Progress|Failed)\b/i)
-          : null;
-        const operation = operationMatch
-          ? operationMatch[1].trim()
-          : (statusMatch?.[1] ?? columnOpMatch?.[1]);
-        const status = statusMatch ? statusMatch[1] : operation;
-
-        if (versionMatch && operation) {
-          return {
-            operation,
-            status,
-            version: versionMatch[1],
-          };
+        if (!versionMatch) return undefined;
+        const runtime = rowText.match(/^(\w+)\s+Object Status/)?.[1];
+        // Object Status describes the runtime. In particular a Running EIC
+        // can have a failed operation. Prefer the popin label, then the
+        // operation column after the version, never a word in the name/icon.
+        const labeled = rowText.match(/Last\s+Operation\s+Status\s*:?\s*([^\t\r\n]*)/i);
+        let operation = labeled?.[1].trim();
+        if (!labeled) {
+          const columns = rowText.slice(versionMatch.index + versionMatch[0].length);
+          operation = columns.match(/\b(Initial|Prepared|Successful|In Progress|Failed)\b/i)?.[1];
+          // Older ELM layouts expose only the initial preparation state.
+          if (!operation && (runtime === 'Initial' || runtime === 'Prepared')) operation = runtime;
         }
         // A matching row with no operation yet must never trigger a second deployment.
-        return undefined;
+        if (!operation || operation === 'Running') return undefined;
+        return { operation, status: runtime ?? operation, version: versionMatch[1] };
       }
     }
 
@@ -918,7 +930,7 @@ export const elmPages = {
   },
 
   async upgradeEic(page, { clusterName, deployment, version, log }) {
-    const currentStatus = await elmPages.eicDeploymentStatus(page, { clusterName, deployment }).catch(() => null);
+    const currentStatus = await elmPages.eicDeploymentStatus(page, { clusterName, deployment });
     if (!isAutoVersionSpec(version) && currentStatus?.operation === 'Successful' && currentStatus?.version) {
       const cmp = compareReleaseVersions(currentStatus.version, version);
       if (cmp !== null && cmp >= 0) {

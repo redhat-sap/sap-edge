@@ -71,7 +71,7 @@ spec:
       value: "8.49.19"
     # Optional platform upgrade and extra endpoint tests before the EIC upgrade.
     - name: platformUpgradeMode
-      value: "auto"  # disabled, auto (request updates), manual (observe only)
+      value: "disabled"  # disabled, auto (request updates), manual (observe only)
     - name: platformUpgradeVersion
       value: "5.0"  # Required for auto/manual. Use X.Y or X.Y.Z.
     - name: platformUpgradeTimeout
