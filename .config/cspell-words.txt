@@ -147,6 +147,7 @@ multizone
 mycluster
 nocase
 nofile
+noheadings
 northeurope
 notin
 nproc
@@ -173,6 +174,7 @@ postgresclusters
 postgresoperator
 prestop
 privatelink
+prlimit
 psql
 pvcs
 quayadmin

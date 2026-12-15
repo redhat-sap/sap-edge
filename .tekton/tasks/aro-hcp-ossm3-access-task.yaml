@@ -25,6 +25,10 @@ spec:
       type: string
       default: ""
       description: Expected worker count for post-platform readiness checks
+    - name: solaceWorkerVersion
+      type: string
+      default: ""
+      description: Actual worker patch for the temporary pre-5.1 Solace workaround. Empty skips it.
   workspaces:
     - name: source
   volumes:
@@ -63,6 +67,7 @@ spec:
       command: [bash, hack/aro/hcp.sh, access]
     - name: publish-access
       image: registry.redhat.io/openshift4/ose-cli-rhel9:v4.22
+      workingDir: $(workspaces.source.path)
       env:
         - name: RUN_ID
           value: $(params.runId)
@@ -72,6 +77,8 @@ spec:
           value: $(params.publicDNS)
         - name: VERIFY_WORKERS
           value: $(params.verifyWorkers)
+        - name: SOLACE_WORKER_VERSION
+          value: $(params.solaceWorkerVersion)
         - name: TARGET_CONFIG
           value: /hcp-access/config
       volumeMounts:
@@ -83,7 +90,7 @@ spec:
         trap 'rm -f "$TARGET_CONFIG"' EXIT
         [[ -s $TARGET_CONFIG ]] || { echo "Missing HCP kubeconfig" >&2; exit 1; }
 
-        # Only reads with --kubeconfig target Azure. Keep the Secret and test
+        # Always target Azure explicitly. Keep the Secret and test
         # ConfigMap in the PipelineRun namespace on the management cluster.
         unset KUBECONFIG
         if [[ -n ${VERIFY_WORKERS:-} ]]; then
@@ -98,6 +105,9 @@ spec:
           "${target[@]}" wait istio/default -n istio-system --for=condition=Ready --timeout=10m
           "${target[@]}" wait --for=condition=Available clusterversion/version --timeout=10m
           "${target[@]}" wait --for=condition=Progressing=false clusterversion/version --timeout=10m
+        fi
+        if [[ -n ${SOLACE_WORKER_VERSION:-} ]]; then
+          bash hack/aro/hcp-solace-nofile.sh "$SOLACE_WORKER_VERSION"
         fi
         if [[ $DISCOVER_INGRESS == true ]]; then
           domain=$(oc --kubeconfig="$TARGET_CONFIG" get ingress.config.openshift.io cluster -o jsonpath='{.spec.domain}')
