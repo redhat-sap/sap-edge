@@ -33,14 +33,27 @@ lock_request() {
 }
 
 acquire_lock() {
-  local body code
+  local body code retry max_retries=12
   [[ -s $sa_dir/token && -s $sa_dir/namespace ]] || fail "Missing Tekton service account for HCP lock"
   body=$(jq -nc --arg name "$lock_name" --arg run "$RUN_ID" \
     '{apiVersion:"v1",kind:"ConfigMap",metadata:{name:$name},data:{runId:$run}}')
-  code=$(lock_request POST "$body" "")
-  [[ $code != 409 ]] || fail "Another HCP operation holds $lock_name. Check the owning run before retrying."
-  [[ $code == 201 ]] || fail "Cannot acquire HCP lock $lock_name (HTTP $code)"
-  lock_uid=$(jq -er '.metadata.uid | select(length > 0)' "$HOME/lock.json")
+  # PaC can start the replacement before the previous task releases its lock.
+  # Retry only an explicit conflict. Never take over or delete another lock.
+  for ((retry = 0; retry <= max_retries; retry++)); do
+    code=$(lock_request POST "$body" "")
+    case "$code" in
+      201)
+        lock_uid=$(jq -er '.metadata.uid | select(length > 0)' "$HOME/lock.json")
+        return ;;
+      409)
+        if (( retry == max_retries )); then
+          fail "Another HCP operation holds $lock_name after $max_retries retries. Check the ConfigMap data.runId and owning task before retrying."
+        fi
+        echo "Waiting for HCP lock $lock_name. Retrying in 10s ($((retry + 1))/$max_retries)."
+        sleep 10 ;;
+      *) fail "Cannot acquire HCP lock $lock_name (HTTP $code)" ;;
+    esac
+  done
 }
 
 release_lock() {

@@ -42,6 +42,7 @@ name=sap-edge-hcp-test-hcp
 case "$method $1" in
   "POST $url")
     [[ $(jq -r '.metadata.name' <<< "$body") == "$name" && $(jq -r '.data.runId' <<< "$body") == "$RUN_ID" ]]
+    if [[ -n ${LOCK_ERROR:-} ]]; then echo "$LOCK_ERROR"; exit 0; fi
     if [[ -e $STATE_DIR/lock ]]; then echo 409; exit 0; fi
     echo "$RUN_ID" > "$STATE_DIR/lock"
     echo '{"metadata":{"uid":"lock-uid"}}' > "$output"
@@ -291,7 +292,14 @@ done
 # Check both modes without putting a when on an ApprovalTask. Each optional
 # approval consumes a result from a regular task gated by the skip switch.
 python3 -I - <<'PY'
+from glob import glob
 import yaml
+
+for directory in ("../../.tekton-examples", "../../.tekton"):
+    for path in glob(f"{directory}/aro-hcp-*-validation-run.yaml"):
+        with open(path, encoding="utf-8") as f:
+            run = yaml.safe_load(f)
+        assert run["metadata"]["annotations"]["pipelinesascode.tekton.dev/cancel-in-progress"] == "true", path
 
 with open("../../.tekton/pipelines/aro-hcp-edgelm-validation-pipeline.yaml", encoding="utf-8") as f:
     spec = yaml.safe_load(f)["spec"]
@@ -365,21 +373,44 @@ for setting in OWNER= OWNER=foreign TAG_NAME=other SUBNET=/foreign CLUSTER_STATE
   )
 done
 
+# Simulate PaC overlap without actually sleeping. Only the holder releases its lock.
+cat > "$work/sleep" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+[[ $1 == 10 && $(cat "$STATE_DIR/lock") == another ]] || exit 98
+echo wait >> "$LOG"
+count=$(grep -c '^wait$' "$LOG")
+[[ $count -le 12 ]] || exit 97
+if [[ $count == "${RELEASE_AFTER:-never}" ]]; then rm "$STATE_DIR/lock"; fi
+STUB
+chmod +x "$work/sleep"
 echo another > "$STATE_DIR/lock"
 for action in deploy teardown; do
   run_hcp "$action"
   assert_rc 1
   assert_file_contains "$work/output" 'Another HCP operation'
+  [[ $(grep -c '^wait$' "$LOG") == 12 ]] || fail "wrong lock retry budget"
   [[ $(cat "$STATE_DIR/lock") == another ]] || fail "removed another operation's lock"
   if grep -Eq 'cluster |tag update| delete ' "$LOG"; then fail "lock conflict ignored"; fi
 done
-rm "$STATE_DIR/lock"
+LOCK_ERROR=403 run_hcp access
+assert_rc 1
+assert_file_contains "$work/output" 'HTTP 403'
+if grep -q '^wait$' "$LOG"; then fail "retried a permission error"; fi
+RELEASE_AFTER=2 run_hcp access
+assert_rc 1
+assert_file_contains "$work/output" 'does not belong to this PipelineRun'
+if grep -q request-credential "$LOG"; then fail "issued access after ownership changed"; fi
+[[ ! -e $STATE_DIR/lock ]] || fail "failed access retained lock"
 TAG_FAILURE=1 run_hcp deploy
 assert_rc 1
 if grep -q request-credential "$LOG"; then fail "issued access despite failed handoff"; fi
 
-run_hcp deploy
+echo another > "$STATE_DIR/lock"
+RELEASE_AFTER=2 run_hcp deploy
 assert_rc 0
+[[ $(grep -c '^wait$' "$LOG") == 2 && ! -e $STATE_DIR/lock ]] || fail "lock handoff failed"
+rm "$work/sleep"
 assert_file_contains "$LOG" "tag update .*--operation Merge .*sapEdgeDeployment=$ORIGINAL_UID sapEdgeRun=$RUN_ID"
 assert_file_contains "$LOG" 'aro hcp cluster request-credential'
 [[ $(cat "$VERSION_RESULT") == 4.22.9 && $(cat "$API_RESULT") == https://api.example &&
