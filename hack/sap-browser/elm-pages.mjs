@@ -121,29 +121,47 @@ function virtualHostField(page, label) {
 
 async function advanceSolutionProperties(page, eic, mainNsBox, log) {
   const fields = [
-    [virtualHostField(page, 'Default Virtual Host'), eic.virtualHost],
-    [virtualHostField(page, 'Default Virtual Host Key Alias'), eic.keyAlias],
+    ['Default Virtual Host', eic.virtualHost],
+    ['Default Virtual Host Key Alias', eic.keyAlias],
   ];
   if (fields.some(([, value]) => !value?.trim())) {
     throw new SetupError('Missing Default Virtual Host or Default Virtual Host Key Alias.');
   }
-  const retained = async () => {
-    for (const [box, value] of fields) {
-      if (await box.inputValue() !== value) return false;
+  const retained = async (count = fields.length) => {
+    for (const [label, value] of fields.slice(0, count)) {
+      const current = await virtualHostField(page, label).inputValue();
+      if (current !== value) {
+        // Never log tenant hostnames, key aliases or raw validation messages.
+        log?.(`ELM ${label} is ${current ? 'different from the expected value' : 'empty'} after entry.`);
+        return false;
+      }
     }
     return true;
   };
 
   for (let attempt = 1; attempt <= 3; attempt++) {
-    if (attempt > 1) log?.('ELM cleared a virtual host field. Re-entering Solution Properties.');
-    for (const [box, value] of fields) {
+    if (attempt > 1) log?.(`Re-entering Solution Properties with keyboard input (attempt ${attempt}/3).`);
+    let committed = true;
+    for (const [index, [label, value]] of fields.entries()) {
+      const box = virtualHostField(page, label);
       if (await box.inputValue() === value) continue;
-      await box.fill(value);
-      // UI5 commits on focus loss and can redraw both inputs asynchronously.
+      await box.click();
+      if (attempt === 1) {
+        await box.fill(value);
+      } else {
+        await box.press('ControlOrMeta+a');
+        await box.pressSequentially(value, { delay: 25 });
+      }
       await box.press('Tab');
+      // UI5 commits on blur. Let that edit settle before touching the next
+      // control, then resolve both inputs again in case the form was replaced.
+      await page.waitForTimeout(600 * attempt);
+      if (!await retained(index + 1)) {
+        committed = false;
+        break;
+      }
     }
-    await page.waitForTimeout(300);
-    if (!await retained()) continue;
+    if (!committed || !await retained()) continue;
 
     await page.getByRole('button', { name: 'Next Step', exact: true }).click();
     try {

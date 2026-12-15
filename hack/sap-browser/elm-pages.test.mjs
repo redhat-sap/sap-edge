@@ -2412,6 +2412,8 @@ test('deploy_rosa_internal_without_shared_storage', () => deployUi5('AWS', ''));
 test('deploy_aro_internal_with_shared_storage', () => deployUi5('Azure', 'azurefile-csi'));
 
 test('ROSA waits for inline properties and restores cleared host fields after UI5 redraw', () => deployUi5('AWS', '', 'redraw'));
+test('ROSA waits for the host commit before entering the alias', () => deployUi5('AWS', '', 'commit'));
+test('ROSA retries with keyboard input when UI5 drops bulk input', () => deployUi5('AWS', '', 'keyboard'));
 test('ROSA refills lost values when Next Step leaves Solution Information open', () => deployUi5('AWS', '', 'reject'));
 test('ROSA stops before advancing if UI5 repeatedly clears the key alias', () => deployUi5('AWS', '', 'clear'));
 
@@ -2698,6 +2700,26 @@ async function deployUi5(provider, storageClass, resetMode) {
         next.addEventListener('click', () => {
           next.dataset.clicks = String(Number(next.dataset.clicks) + 1);
         });
+        if (mode === 'commit') {
+          // A pending host change redraws both fields if another edit races it.
+          const input = document.querySelector('#vhost');
+          let pending;
+          input.onblur = () => {
+            pending = setTimeout(() => { pending = null; }, 400);
+          };
+          alias.oninput = () => {
+            if (pending) input.value = alias.value = '';
+          };
+          return;
+        }
+        if (mode === 'keyboard') {
+          for (const input of [document.querySelector('#vhost'), alias]) {
+            let typed = false;
+            input.onkeydown = event => { if (event.key.length === 1 && !event.ctrlKey && !event.metaKey) typed = true; };
+            input.onblur = () => { if (!typed) input.value = ''; };
+          }
+          return;
+        }
         if (mode === 'reject') {
           next.addEventListener('click', () => {
             document.querySelector('#vhost').value = '';
@@ -2721,7 +2743,7 @@ async function deployUi5(provider, storageClass, resetMode) {
         solution: 'Edge Integration Cell (dev)',
         version: '8.49',
         namespaces: { main: 'edge-icell', secrets: 'edge-icell-secrets', ela: 'edge-icell-ela', services: 'edge-icell-services', gateways: 'istio-gateways' },
-        virtualHost: 'eic.apps.x',
+        virtualHost: 'eic.apps.rosa.example-pr123.fake.p3.openshiftapps.com',
         keyAlias: 'slv-ic',
         sharedFsStorageClass: storageClass,
         loadBalancerProvider: provider,
@@ -2744,14 +2766,15 @@ async function deployUi5(provider, storageClass, resetMode) {
     }
     const resolved = await deploy();
     if (resetMode) {
-      assert.equal(logs.filter(line => line.includes('Re-entering')).length, 1);
-      assert.equal(await page.locator('#step1-next').getAttribute('data-clicks'), resetMode === 'redraw' ? '1' : '2');
+      assert.equal(logs.filter(line => line.includes('Re-entering')).length, resetMode === 'commit' ? 0 : 1);
+      assert.equal(await page.locator('#step1-next').getAttribute('data-clicks'), resetMode === 'reject' ? '2' : '1');
+      assert.ok(logs.every(line => !line.includes(cell.eic.virtualHost) && !line.includes(cell.eic.keyAlias)));
     }
     assert.deepEqual(resolved, { installVersion: '8.49.18', upgradeVersion: '8.49.19' });
     assert.equal(await page.locator('#version-clicked').innerText(), '8.49.18');
     assert.equal(await page.locator('#deployment-name').inputValue(), 'pr-176-eic');
     assert.equal(await page.locator('#main-ns').inputValue(), 'edge-icell');
-    assert.equal(await page.locator('#vhost').inputValue(), 'eic.apps.x');
+    assert.equal(await page.locator('#vhost').inputValue(), cell.eic.virtualHost);
     assert.equal(await page.locator('#key-alias').inputValue(), 'slv-ic');
     assert.equal(await page.locator('#shared-fs').getAttribute('aria-checked'), String(Boolean(storageClass)));
     assert.equal(await page.locator('#http-enable').getAttribute('aria-checked'), 'false');
