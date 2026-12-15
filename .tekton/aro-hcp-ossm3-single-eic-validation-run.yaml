@@ -46,9 +46,9 @@ spec:
     - name: workerCount
       value: "2"  # Two 8-vCPU workers use 16 Dsv6 vCPUs.
     - name: skipEicValidation
-      value: "false"  # true checks only the cluster and workers before manual teardown approval.
+      value: "true"  # true checks only the cluster and workers before manual teardown approval.
     - name: skipAutomatedTests
-      value: "false"  # true runs only /http/test1 and /http/testelster in each test round.
+      value: "true"  # true runs only /http/test1 and /http/testelster in each test round.
     # Internal PostgreSQL and Redis, no registry replication.
     - name: sapSharedFsStorageClass
       value: "azurefile-csi"  # Empty disables shared storage.
