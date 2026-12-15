@@ -906,3 +906,87 @@ test('ROSA and ARO HCP login notifications use the correct platform without a co
     assert.doesNotMatch(messages[0], /<@/);
   }
 }));
+
+test('hcp_mixed_chained_session_records_per_node_ownership_and_auto_approves_test_gates', async () => folderTest(async (directory) => {
+  const cluster = createFakeCluster({
+    'approval-elm-eic-iflow-deployed': null,
+    'approval-second-test-round': null,
+    'approval-route-test-round': null,
+    'approval-teardown': 'True',
+  });
+  const run = cluster.resources.get('pipelinerun/hcp-run-1');
+  run.spec.pipelineRef.name = 'hcp-ossm3-mixed-edge-node-validation-pipeline';
+  cluster.resources.delete('secret/edgelm-kubeconfig-generated-hcp-c1');
+  cluster.resources.set('secret/edgelm-kubeconfig-generated-hcp-c1-1', secret({ kubeconfig: 'kc-1' }));
+  cluster.resources.set('secret/edgelm-kubeconfig-generated-hcp-c1-2', secret({ kubeconfig: 'kc-2' }));
+  for (const suffix of ['-eic-1', '-eic-2', '-eic-3']) {
+    cluster.resources.set(`secret/eic-credentials-hcp-hcp-c1${suffix}`, cluster.resources.get('secret/eic-credentials-hcp-hcp-c1'));
+  }
+
+  const approverName = 'system:serviceaccount:sap-edge-ci:hcp-sap-browser-runner';
+  for (const gate of ['approval-elm-eic-iflow-deployed', 'approval-second-test-round', 'approval-route-test-round']) {
+    cluster.resources.set(`approvaltask/cr-${gate}`, {
+      spec: { approvers: [{ name: 'mjiao', input: 'pending' }, { name: approverName, input: 'pending' }] },
+    });
+  }
+
+  const approvedGates = [];
+  let seenDeployNodes;
+  let seenTeardownRead = {};
+  const h = harness({
+    cluster,
+    flows: {
+      async deploy(ctx) {
+        seenDeployNodes = ctx.nodes.map((n) => [n.name, n.mainNamespace, n.elmComponent]);
+        await ctx.loadCells();
+        for (const n of ctx.nodes) {
+          await ctx.recordNode({ name: n.name, elmId: n.name.endsWith('-1') ? '101' : '102' });
+        }
+        return 'deployed';
+      },
+      async teardown(ctx) {
+        for (const n of ctx.nodes) {
+          seenTeardownRead[n.name] = await ctx.readNodeRecord(n.name);
+        }
+        return 'edge-node-deleted';
+      },
+    },
+  });
+  h.deps.client.patch = async (kind, name) => {
+    assert.equal(kind, 'approvaltask');
+    const gate = name.replace(/^cr-/, '');
+    approvedGates.push(gate);
+    cluster.setGate(gate, 'True');
+    return {};
+  };
+
+  const outcome = await main(environment(directory, {
+    SAP_BROWSER_PLATFORM: 'hcp-mixed',
+    CELL_COUNT: '3',
+    SAP_EIC_UPGRADE_VERSION: '8.49.1',
+    SAP_BROWSER_AUTO_APPROVE: 'true',
+  }), h.deps);
+
+  assert.equal(outcome, 'edge-node-deleted');
+  assert.deepEqual(seenDeployNodes, [
+    ['hcp-c1-1', 'edgelm-1', 'elm-1'],
+    ['hcp-c1-2', 'edgelm-2', 'elm-2'],
+  ]);
+  assert.deepEqual(
+    JSON.parse(h.s3.objects.get('restricted-resources/hcp-c1/.browser/edge-node-hcp-c1-1.json')),
+    { name: 'hcp-c1-1', elmId: '101' },
+  );
+  assert.deepEqual(
+    JSON.parse(h.s3.objects.get('restricted-resources/hcp-c1/.browser/edge-node-hcp-c1-2.json')),
+    { name: 'hcp-c1-2', elmId: '102' },
+  );
+  assert.deepEqual(seenTeardownRead, {
+    'hcp-c1-1': { name: 'hcp-c1-1', elmId: '101' },
+    'hcp-c1-2': { name: 'hcp-c1-2', elmId: '102' },
+  });
+  assert.deepEqual(approvedGates, [
+    'approval-elm-eic-iflow-deployed',
+    'approval-second-test-round',
+    'approval-route-test-round',
+  ]);
+}));

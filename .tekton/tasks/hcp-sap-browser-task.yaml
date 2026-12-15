@@ -54,7 +54,7 @@ spec:
     - name: platform
       type: string
       default: hcp
-      description: hcp, aro, aro-hcp or rosa
+      description: hcp, hcp-mixed, aro, aro-hcp or rosa
     - name: ingressDomain
       type: string
       default: ""

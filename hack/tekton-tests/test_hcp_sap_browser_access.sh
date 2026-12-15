@@ -35,6 +35,7 @@ setup() {
   RESULTS_DIR=$(tmp_dir)
   MODE=auto
   CELL_COUNT=""
+  EDGE_NODE_COUNT=""
   PROXY_SECRET_NAME=""
   HUB_SECRET="${HUB}-kubeconfig"
 }
@@ -58,7 +59,7 @@ write_rules() {
 run_access() {
   export HOSTED_CLUSTER_NAME="${CLUSTER}" HOSTED_CLUSTER_NAMESPACE=clusters \
     HUB_KUBECONFIG_SECRET_NAME="${HUB_SECRET}" HUB_CLUSTER_NAME="${HUB}" \
-    SAP_BROWSER_MODE="${MODE}" CELL_COUNT PROXY_SECRET_NAME
+    SAP_BROWSER_MODE="${MODE}" CELL_COUNT EDGE_NODE_COUNT PROXY_SECRET_NAME
   TASK_CWD="${WS}" run_task "${TASK}" \
     --param hostedClusterName="${CLUSTER}" \
     --param hostedClusterNamespace=clusters \
@@ -66,6 +67,7 @@ run_access() {
     --param hubClusterName="${HUB}" \
     --param mode="${MODE}" \
     --param cellCount="${CELL_COUNT}" \
+    --param edgeNodeCount="${EDGE_NODE_COUNT}" \
     --param proxySecretName="${PROXY_SECRET_NAME}" \
     --workspace-dir source="${WS}" \
     --results-dir "${RESULTS_DIR}" \
@@ -243,6 +245,20 @@ write_rules "{\"metadata\":{\"labels\":{\"edgelm.sap.com/edge-node-id\":\"${EDGE
 run_access_no_tools
 expect_success
 check_role "edgelm-kubeconfig-generated-${CLUSTER}" "eic-credentials-hcp-${CLUSTER}-eic-1" "eic-credentials-hcp-${CLUSTER}-eic-2" "${HUB}-quay-robot"
+# Mixed edge node with 2 Edge Nodes and 3 cells: per-node kubeconfig Secrets
+setup
+CELL_COUNT=3
+EDGE_NODE_COUNT=2
+printf '%s\t%s\t%s\n' \
+  "get secret ${HUB}-kubeconfig -o jsonpath={.data.kubeconfig}" 0 "${HUB_KUBECONFIG_B64}" \
+  "--kubeconfig */hub-kubeconfig get secret ${CLUSTER}-admin-kubeconfig -n clusters -o jsonpath={.data.kubeconfig}" 0 "${HOSTED_KUBECONFIG_B64}" \
+  "get secret ${CLUSTER}-admin-kubeconfig -n clusters -o jsonpath={.data.kubeconfig}" 0 "${HOSTED_KUBECONFIG_B64}" \
+  "--kubeconfig */hosted-kubeconfig get ns edgelm-1 --ignore-not-found -o json" 0 "{\"metadata\":{\"labels\":{\"edgelm.sap.com/edge-node-id\":\"${EDGE_NODE_ID}\"}}}" \
+  > "${FAKE_OC_RULES}"
+run_access_no_tools
+expect_success
+check_role "edgelm-kubeconfig-generated-${CLUSTER}-1" "edgelm-kubeconfig-generated-${CLUSTER}-2" \
+  "eic-credentials-hcp-${CLUSTER}-eic-1" "eic-credentials-hcp-${CLUSTER}-eic-2" "eic-credentials-hcp-${CLUSTER}-eic-3" "${HUB}-quay-robot"
 # RBAC calls go to the pipeline cluster (in-cluster ServiceAccount), not the hub
 assert_called "^apply -f -$"
 assert_not_called "^--kubeconfig .* apply"

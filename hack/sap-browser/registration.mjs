@@ -42,10 +42,10 @@ async function advance(page, buttonName, next, { attempts = 3, waitMs = 5000 } =
 
 // Fills the registration wizard up to the visible "Add Edge Node" button. The wizard only moves
 // forward: Configuration Review has Edit links, not the step buttons.
-export async function fillRegistration(page, { clusterName, highAvailability = false, registry = null }) {
+export async function fillRegistration(page, { clusterName, mainNamespace = 'edgelm', highAvailability = false, registry = null }) {
   await page.getByRole('button', { name: 'Add', exact: true }).click();
   await page.getByRole('textbox', { name: 'Edge Node Name', exact: true }).fill(clusterName);
-  await page.getByRole('textbox', { name: 'Main Namespace', exact: true }).fill('edgelm');
+  await page.getByRole('textbox', { name: 'Main Namespace', exact: true }).fill(mainNamespace);
   await setCheckbox(page, 'Restricted Access to Kubernetes Cluster', true);
   await setCheckbox(page, 'High Availability Mode', highAvailability);
   await setCheckbox(page, 'External Cloud Connector', false);

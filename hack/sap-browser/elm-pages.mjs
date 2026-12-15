@@ -598,8 +598,8 @@ export const elmPages = {
     await table.getByText(clusterName, { exact: true }).first().click();
   },
 
-  async addEdgeNode(page, { clusterName, registry, highAvailability = false, nodePageTimeoutMs = 120000 }) {
-    await fillRegistration(page, { clusterName, highAvailability, registry });
+  async addEdgeNode(page, { clusterName, mainNamespace = 'edgelm', registry, highAvailability = false, nodePageTimeoutMs = 120000 }) {
+    await fillRegistration(page, { clusterName, mainNamespace, highAvailability, registry });
     await page.getByRole('button', { name: 'Add Edge Node', exact: true }).click();
     // ELM saves the node first and only then opens its page (#/clusters/<id>); the flow reads
     // the id from that URL

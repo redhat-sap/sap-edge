@@ -4149,3 +4149,294 @@ test('teardown validates every shared cell before deletion and checks ownership 
     }
   }
 });
+
+test('deploy_mixed_two_edge_nodes_three_cells', async () => {
+  const calls = [];
+  const uploaded = [];
+  const recordedNodes = [];
+  const resumed = [];
+  const dir = await mkdtemp(join(tmpdir(), 'elm-flow-mixed-deploy-'));
+  try {
+    let currentUrl = 'https://example.com/#/clusters';
+    let currentNode = null;
+    const nodeUrls = {
+      'hcp-c1-1': 'https://example.com/#/clusters/101',
+      'hcp-c1-2': 'https://example.com/#/clusters/102',
+    };
+    const nodes = [
+      { name: 'hcp-c1-1', mainNamespace: 'edgelm-1', elmComponent: 'elm-1', kubeconfigTask: 'stack1-generate-sa-based-kubeconfig', kubeconfigSecret: 'edgelm-kubeconfig-generated-hcp-c1-1' },
+      { name: 'hcp-c1-2', mainNamespace: 'edgelm-2', elmComponent: 'elm-2', kubeconfigTask: 'stack2-generate-sa-based-kubeconfig', kubeconfigSecret: 'edgelm-kubeconfig-generated-hcp-c1-2' },
+    ];
+    const cells = [1, 2, 3].map((n) => ({
+      component: `edge-icell-${n}`,
+      deployment: `pr-7-eic-${n}`,
+      edgeNodeName: n <= 2 ? 'hcp-c1-1' : 'hcp-c1-2',
+      eic: {
+        solution: 'Edge Integration Cell (dev)',
+        version: '8.49',
+        namespaces: {
+          main: `edge-icell-${n}`,
+          secrets: `edge-icell-secrets-${n}`,
+          ela: `edge-icell-ela-${n}`,
+          services: `edge-icell-services-${n}`,
+          gateways: `istio-gateways-${n}`,
+        },
+        virtualHost: `eic-${n}.apps.example.com`,
+        keyAlias: 'slv-ic',
+        sharedFsStorageClass: 'nfs-rwx',
+      },
+    }));
+
+    const deployedSet = new Set();
+    const page = {
+      url() { return currentUrl; },
+      async goto(url) {
+        currentUrl = url;
+        calls.push({ goto: url });
+        if (url === nodeUrls['hcp-c1-1']) currentNode = 'hcp-c1-1';
+        if (url === nodeUrls['hcp-c1-2']) currentNode = 'hcp-c1-2';
+      },
+      async reload() { calls.push({ reload: currentUrl }); },
+    };
+
+    const fakeSteps = makeFakeSteps({
+      async edgeNodeState(p, name) {
+        currentNode = name;
+        calls.push({ edgeNodeState: name });
+        return 'absent';
+      },
+      async addEdgeNode(p, opts) {
+        calls.push({ addEdgeNode: opts });
+        currentNode = opts.clusterName;
+        currentUrl = nodeUrls[opts.clusterName];
+      },
+      async edgeNodeElmId() {
+        return currentNode === 'hcp-c1-1' ? '101' : '102';
+      },
+      async downloadElmZip(p, { clusterName, dir: d }) {
+        const zip = join(d, `restricted-resources-Edge_Lifecycle_Management-${clusterName}.zip`);
+        await writeFile(zip, 'elm');
+        calls.push({ downloadElmZip: clusterName });
+        return zip;
+      },
+      async setUpCloudConnector(p, { clusterName, kubeconfigFile }) {
+        calls.push({ setUpCloudConnector: clusterName, kubeconfigContent: await readFile(kubeconfigFile, 'utf8') });
+        return join(dir, `${clusterName}-context.cfg`);
+      },
+      async eicDeploymentStatus(p, { clusterName, deployment }) {
+        if (!deployedSet.has(deployment)) return null;
+        return { operation: resumed.includes(deployment) ? 'Successful' : 'Prepared', status: 'Ready', version: '8.49.18' };
+      },
+      async deployEic(p, { clusterName, cell }) {
+        calls.push({ deployEic: { clusterName, deployment: cell.deployment, version: cell.eic.version } });
+        deployedSet.add(cell.deployment);
+        return { installVersion: '8.49.18', upgradeVersion: '8.49.19' };
+      },
+      async downloadEicZip(p, { clusterName, deployment, dir: d }) {
+        const zip = join(d, `restricted-resources-${deployment}-8.49.18.zip`);
+        await writeFile(zip, 'eic');
+        return zip;
+      },
+      async resumeEicDeployment(p, { clusterName, deployment }) {
+        resumed.push(deployment);
+        calls.push({ resumeEicDeployment: { clusterName, deployment } });
+      },
+    });
+
+    const isSteps = {
+      async deployKeystore(p, { runtimes }) { calls.push({ deployKeystore: runtimes }); },
+      async runtimeReady(p, { deployment }) { calls.push({ runtimeReady: deployment }); return true; },
+      async artifactStates() {
+        return { filterApi: 'Started', sampleApi: 'Started', sampleFlow: 'Started', dataFlow: 'Started' };
+      },
+    };
+
+    const resolvedUpgrades = [];
+    const result = await runDeployFlow({
+      page,
+      steps: fakeSteps,
+      isSteps,
+      inputs: { clusterName: 'hcp-c1', highAvailability: false, proxy: false, registry: { url: 'r', username: 'u', password: 'p', caCertificateFile: 'c' } },
+      nodes,
+      clusterEdgeNodeId: '',
+      leftoverPolicy: 'hand-over',
+      loadCells: async () => cells,
+      s3: { async put(file, key) { uploaded.push(key); } },
+      s3Prefix: 'restricted-resources/hcp-c1/',
+      dir,
+      waitForTask: async (task) => { calls.push({ waitForTask: task }); },
+      meshTask: 'prepare-namespaces-multi-stack-eic',
+      loadKubeconfig: async (node) => `kubeconfig-for-${node.name}`,
+      fetchElm: async () => '/usr/local/bin/elm',
+      elmInit: async () => { calls.push({ elmInit: true }); },
+      password: 'pw',
+      recordNode: async (rec) => { recordedNodes.push(rec); },
+      readNodeRecord: async () => null,
+      onResolvedUpgradeVersion: (v) => { resolvedUpgrades.push(v); },
+      waitForLogin: async () => {},
+      log: () => {},
+      pollMs: 1,
+      timeoutMs: 200,
+    });
+
+    assert.equal(result, 'deployed');
+    assert.deepEqual(recordedNodes, [{ name: 'hcp-c1-1', elmId: '101' }, { name: 'hcp-c1-2', elmId: '102' }]);
+    assert.deepEqual(
+      calls.filter((c) => c.addEdgeNode).map((c) => [c.addEdgeNode.clusterName, c.addEdgeNode.mainNamespace]),
+      [['hcp-c1-1', 'edgelm-1'], ['hcp-c1-2', 'edgelm-2']],
+    );
+    assert.deepEqual(uploaded, [
+      'restricted-resources/hcp-c1/elm-1/restricted-resources-Edge_Lifecycle_Management-hcp-c1-1.zip',
+      'restricted-resources/hcp-c1/elm-2/restricted-resources-Edge_Lifecycle_Management-hcp-c1-2.zip',
+      'restricted-resources/hcp-c1/edge-icell-1/restricted-resources-pr-7-eic-1-8.49.18.zip',
+      'restricted-resources/hcp-c1/edge-icell-2/restricted-resources-pr-7-eic-2-8.49.18.zip',
+      'restricted-resources/hcp-c1/edge-icell-3/restricted-resources-pr-7-eic-3-8.49.18.zip',
+    ]);
+    // Both ELM zips upload BEFORE stack1/2 kubeconfig waits; all 3 EIC zips upload BEFORE meshTask.
+    assert.deepEqual(
+      calls.filter((c) => c.waitForTask).map((c) => c.waitForTask),
+      ['stack1-generate-sa-based-kubeconfig', 'stack2-generate-sa-based-kubeconfig', 'prepare-namespaces-multi-stack-eic'],
+    );
+    assert.deepEqual(
+      calls.filter((c) => c.deployEic).map((c) => [c.deployEic.clusterName, c.deployEic.deployment, c.deployEic.version]),
+      [
+        ['hcp-c1-1', 'pr-7-eic-1', '8.49'],
+        ['hcp-c1-1', 'pr-7-eic-2', '8.49.18'],
+        ['hcp-c1-2', 'pr-7-eic-3', '8.49.18'],
+      ],
+    );
+    assert.deepEqual(resumed, ['pr-7-eic-1', 'pr-7-eic-2', 'pr-7-eic-3']);
+    assert.deepEqual(resolvedUpgrades, ['8.49.19', '8.49.19', '8.49.19']);
+    const keystoreCall = calls.find((c) => c.deployKeystore);
+    assert.deepEqual(keystoreCall.deployKeystore, ['pr-7-eic-1', 'pr-7-eic-2', 'pr-7-eic-3']);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('upgrade_mixed_two_edge_nodes_three_cells', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'elm-flow-mixed-upgrade-'));
+  try {
+    let currentUrl = 'https://example.com/#/clusters';
+    const calls = [];
+    const cells = [
+      { component: 'edge-icell-1', deployment: 'pr-7-eic-1', edgeNodeName: 'hcp-c1-1' },
+      { component: 'edge-icell-2', deployment: 'pr-7-eic-2', edgeNodeName: 'hcp-c1-1' },
+      { component: 'edge-icell-3', deployment: 'pr-7-eic-3', edgeNodeName: 'hcp-c1-2' },
+    ];
+    const page = {
+      url() { return currentUrl; },
+      async goto(url) { currentUrl = url; calls.push({ goto: url }); },
+      async reload() { calls.push({ reload: currentUrl }); },
+    };
+    const steps = makeFakeSteps({
+      async openEdgeNode(p, name) {
+        currentUrl = `https://example.com/#/clusters/${name === 'hcp-c1-1' ? '101' : '102'}`;
+        calls.push({ openEdgeNode: name });
+      },
+      async upgradeEic(p, { clusterName, deployment, version }) {
+        calls.push({ upgradeEic: [clusterName, deployment, version] });
+        return '8.49.19';
+      },
+      async eicDeploymentStatus(p, { clusterName, deployment }) {
+        calls.push({ status: [clusterName, deployment] });
+        return { operation: 'Successful', status: 'Ready', version: '8.49.19' };
+      },
+    });
+    const res = await runUpgradeFlow({
+      page,
+      steps,
+      inputs: { clusterName: 'hcp-c1' },
+      cells,
+      version: '8.49',
+      s3: {},
+      s3Prefix: 'restricted-resources/hcp-c1/',
+      dir,
+      waitForMarker: async () => {},
+      waitForLogin: async () => {},
+      log: () => {},
+      pollMs: 1,
+      timeoutMs: 100,
+    });
+    assert.equal(res, 'upgraded');
+    assert.deepEqual(
+      calls.filter((c) => c.upgradeEic).map((c) => c.upgradeEic),
+      [
+        ['hcp-c1-1', 'pr-7-eic-1', '8.49'],
+        ['hcp-c1-1', 'pr-7-eic-2', '8.49.19'],
+        ['hcp-c1-2', 'pr-7-eic-3', '8.49.19'],
+      ],
+    );
+    assert.deepEqual(
+      calls.filter((c) => c.openEdgeNode).map((c) => c.openEdgeNode),
+      ['hcp-c1-1', 'hcp-c1-2'],
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('teardown_mixed_two_edge_nodes_three_cells', async () => {
+  const calls = [];
+  const deleted = new Set();
+  let currentUrl = 'https://example.com/#/clusters';
+  let currentNode = null;
+  const page = {
+    url() { return currentUrl; },
+    async goto(url) {
+      currentUrl = url;
+      if (url.endsWith('/101')) currentNode = 'hcp-c1-1';
+      if (url.endsWith('/102')) currentNode = 'hcp-c1-2';
+    },
+    async reload() {},
+  };
+  const nodes = [{ name: 'hcp-c1-1' }, { name: 'hcp-c1-2' }];
+  const cells = [
+    { deployment: 'pr-7-eic-1', edgeNodeName: 'hcp-c1-1', eic: { sharedFsStorageClass: 'nfs-rwx' } },
+    { deployment: 'pr-7-eic-2', edgeNodeName: 'hcp-c1-1', eic: { sharedFsStorageClass: 'nfs-rwx' } },
+    { deployment: 'pr-7-eic-3', edgeNodeName: 'hcp-c1-2', eic: { sharedFsStorageClass: 'nfs-rwx' } },
+  ];
+  const res = await runTeardownFlow({
+    page,
+    inputs: { clusterName: 'hcp-c1' },
+    nodes,
+    cells,
+    diagnosticSeconds: 5,
+    readNodeRecord: async (name) => ({ name, elmId: name === 'hcp-c1-1' ? '101' : '102' }),
+    steps: makeFakeSteps({
+      async edgeNodeState(p, name) {
+        currentNode = name;
+        currentUrl = `https://example.com/#/clusters/${name === 'hcp-c1-1' ? '101' : '102'}`;
+        return 'initialized';
+      },
+      async edgeNodeElmId() { return currentNode === 'hcp-c1-1' ? '101' : '102'; },
+      async eicDeploymentStatus(p, { deployment }) {
+        return deleted.has(deployment) ? null : { operation: 'Successful' };
+      },
+      async deleteEicDeployment(p, { clusterName, deployment }) {
+        calls.push(['delete', clusterName, deployment]);
+        deleted.add(deployment);
+      },
+      async removeEdgeNode(p, { clusterName }) {
+        calls.push(['remove', clusterName]);
+      },
+    }),
+    isSteps: {
+      async runMplDiagnostic(p, { deployment }) { calls.push(['mpl', deployment]); },
+    },
+    pollMs: 1,
+    timeoutMs: 100,
+    log: () => {},
+  });
+  assert.equal(res, 'edge-node-deleted');
+  assert.deepEqual(calls, [
+    ['mpl', 'pr-7-eic-1'],
+    ['mpl', 'pr-7-eic-2'],
+    ['mpl', 'pr-7-eic-3'],
+    ['delete', 'hcp-c1-1', 'pr-7-eic-1'],
+    ['delete', 'hcp-c1-1', 'pr-7-eic-2'],
+    ['remove', 'hcp-c1-1'],
+    ['delete', 'hcp-c1-2', 'pr-7-eic-3'],
+    ['remove', 'hcp-c1-2'],
+  ]);
+});

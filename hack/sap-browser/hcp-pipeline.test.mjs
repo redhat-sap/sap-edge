@@ -582,3 +582,40 @@ for (const [platform, param, provider] of [['aro', 'aroClusterName', 'Azure'], [
     assert.throws(() => profile.options({ ...env, INGRESS_DOMAIN: '' }), /INGRESS_DOMAIN/);
   }));
 }
+
+test('hcp-mixed profile resolves two edge nodes and three cells', () => folderTest(async (dir) => {
+  const profile = profileForPlatform('hcp-mixed');
+  const env = environment(dir, { SAP_BROWSER_PLATFORM: 'hcp-mixed', CELL_COUNT: '3' });
+  const options = profile.options(env);
+  assert.equal(options.platform, 'hcp-mixed');
+  assert.equal(options.cellCount, 3);
+  assert.equal(profile.meshTask, 'prepare-namespaces-multi-stack-eic');
+  assert.deepEqual(profile.handOverFolders(options), ['elm-1/', 'elm-2/', 'edge-icell-1/', 'edge-icell-2/', 'edge-icell-3/']);
+  assert.deepEqual(
+    profile.edgeNodes(options).map((n) => [n.name, n.mainNamespace, n.elmComponent, n.kubeconfigTask]),
+    [
+      ['hcp-c1-1', 'edgelm-1', 'elm-1', 'stack1-generate-sa-based-kubeconfig'],
+      ['hcp-c1-2', 'edgelm-2', 'elm-2', 'stack2-generate-sa-based-kubeconfig'],
+    ],
+  );
+  assert.throws(() => profile.options(environment(dir, { SAP_BROWSER_PLATFORM: 'hcp-mixed', CELL_COUNT: '2' })), /CELL_COUNT=3/);
+
+  const { read, resources } = cluster({
+    pipeline: 'hcp-ossm3-mixed-edge-node-validation-pipeline',
+    cells: ['-eic-1', '-eic-2', '-eic-3'],
+  });
+  resources.delete('secret/edgelm-kubeconfig-generated-hcp-c1');
+  resources.set('secret/edgelm-kubeconfig-generated-hcp-c1-1', secret({ kubeconfig: 'kc-1' }));
+  resources.set('secret/edgelm-kubeconfig-generated-hcp-c1-2', secret({ kubeconfig: 'kc-2' }));
+
+  const waited = [];
+  const cells = await profile.loadCells(read, options, { dir, waitForTask: async (name) => { waited.push(name); } });
+  assert.deepEqual(waited, ['cell1-get-all-accesses', 'cell2-get-all-accesses', 'cell3-get-all-accesses']);
+  assert.deepEqual(cells.map((c) => [c.component, c.deployment, c.edgeNodeName]), [
+    ['edge-icell-1', 'pr-7-eic-1', 'hcp-c1-1'],
+    ['edge-icell-2', 'pr-7-eic-2', 'hcp-c1-1'],
+    ['edge-icell-3', 'pr-7-eic-3', 'hcp-c1-2'],
+  ]);
+  assert.equal(await profile.loadKubeconfig(read, options, profile.edgeNodes(options)[0]), 'kc-1');
+  assert.equal(await profile.loadKubeconfig(read, options, profile.edgeNodes(options)[1]), 'kc-2');
+}));

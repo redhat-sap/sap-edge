@@ -18,6 +18,11 @@
 # Upload the ELM bundles to elm-1/ and elm-2/ first. After registering both
 # Edge Nodes, deploy the three EICs using their cell numbers as namespace suffixes
 # and upload their bundles to edge-icell-1/, edge-icell-2/, and edge-icell-3/.
+#
+# For optional browser automation (sapBrowserMode below), once per pipeline
+# namespace: apply hack/sap-browser/hcp-runner-rbac.yaml, create the Secrets
+# eic-quay-robot and <hubClusterName>-quay-robot, and configure sap-browser-config
+# (hack/sap-browser/PIPELINE.md).
 
 ---
 apiVersion: tekton.dev/v1
@@ -33,6 +38,11 @@ metadata:
 spec:
   pipelineRef:
     name: hcp-ossm3-mixed-edge-node-validation-pipeline
+  # When enabling sapBrowserMode, uncomment (the browser session runs as the
+  # ServiceAccount from hack/sap-browser/hcp-runner-rbac.yaml):
+  # taskRunSpecs:
+  #   - pipelineTaskName: sap-browser-session
+  #     serviceAccountName: hcp-sap-browser-runner
   timeouts:
     pipeline: "336h"      # Total pipeline timeout (14 days)
     tasks: "335h"         # Individual task timeout (tasks + finally must be <= pipeline)
@@ -121,6 +131,28 @@ spec:
       value: "jira-secret-mj"
     - name: jiraIssueKey
       value: "SAPOCP-2288"
+
+    # --- SAP browser automation (optional) ---
+    # disabled, inspect or auto (hack/sap-browser/PIPELINE.md). With inspect or
+    # auto, uncomment taskRunSpecs above.
+    # - name: sapMplDiagnosticSeconds
+    #   value: "5"
+    - name: sapBrowserMode
+      value: "disabled"
+    - name: sapBrowserSlackNotify
+      value: "false"  # Set to "true" only after checking the destination of slack-webhook.
+    # - name: sapElmUrl
+    #   value: "https://YOUR-TENANT/comsapclmedgelm.comsapclmedgelm/index.html"
+    # - name: sapBrowserImage
+    #   value: "quay.example.com/example-team/sap-browser:YOUR_TAG"
+    # - name: sapEicInstallVersion
+    #   value: ""
+    # - name: sapEicUpgradeVersion
+    #   value: ""
+    # - name: sapBrowserKeepAliveMinutes
+    #   value: "10"
+    # - name: sapBrowserAutoApprove
+    #   value: "true"
 
     # --- Pipeline control ---
     - name: skipTeardown
