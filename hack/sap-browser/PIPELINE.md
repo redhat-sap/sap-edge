@@ -163,7 +163,9 @@ the target cluster. The per-run Role grants `get` only on the generated
 `edgelm-kubeconfig-generated-<cluster>` Secret in the pipeline namespace.
 The browser workspace exposes only `hack/sap-browser`. A final task removes the
 Role and binding. Both have a PipelineRun owner reference for garbage collection.
-With `skipEicValidation: "true"` the ELM bundle step remains manual.
+On ARO HCP, ARO Classic and ROSA, `skipEicValidation: "true"` checks only
+the cluster and workers before manual teardown approval. No browser session,
+SAP login, ELM or EIC ZIP upload, or automatic SAP cleanup runs in this mode.
 
 ## HCP workflow
 

@@ -10,6 +10,10 @@ metadata:
 spec:
   description: Validate ROSA cluster and retrieve AWS services information from Terraform outputs
   params:
+    - name: clusterOnly
+      type: string
+      default: "false"
+      description: Check cluster readiness without SAP setup or credential publication.
     - name: clusterName
       type: string
       description: "ROSA cluster name"
@@ -56,6 +60,8 @@ spec:
       image: registry.access.redhat.com/ubi9/ubi
       workingDir: $(workspaces.source.path)
       env:
+        - name: CLUSTER_ONLY
+          value: "$(params.clusterOnly)"
         - name: SKIP_EIC_VALIDATION
           value: "$(params.skipEicValidation)"
         - name: CLUSTER_NAME
@@ -130,6 +136,31 @@ spec:
           rm -rf /tmp/rosa-install rosa-linux.tar.gz
         else
           echo "✅ ROSA CLI already installed"
+        fi
+
+        # Check ROSA through OCM without creating or replacing the cluster admin.
+        if [[ "$CLUSTER_ONLY" == true ]]; then
+          rosa login --token="$REDHAT_OCM_TOKEN"
+          for attempt in {1..60}; do
+            if rosa describe cluster -c "$CLUSTER_NAME" -o json | jq -e '.state == "ready"' >/dev/null &&
+               rosa list machinepools -c "$CLUSTER_NAME" -o json | jq -e '
+                 length > 0 and
+                 all(.[];
+                   (.status.current_replicas | type) == "number" and
+                   (.status.ready_replicas // .status.current_replicas) == .status.current_replicas and
+                   (if .autoscaling then
+                      .status.current_replicas >= .autoscaling.min_replicas and
+                      .status.current_replicas <= .autoscaling.max_replicas
+                    else .status.current_replicas == .replicas end)) and
+                 (map(.status.current_replicas) | add) > 0' >/dev/null; then
+              echo "ROSA is ready and machine pool counts match."
+              exit 0
+            fi
+            echo "Waiting for ROSA and machine pools ($attempt/60)"
+            sleep 30
+          done
+          echo "Timed out waiting for ROSA workers" >&2
+          exit 1
         fi
 
         # Install OpenShift CLI

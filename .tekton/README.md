@@ -389,10 +389,20 @@ prepare-restricted-resources-prefix (archiveExisting: "true")
 | `hcp-ossm3-multi-eic-validation` | `restricted-resources/<hostedClusterName>/elm/`, `edge-icell-N/` | see the topology A notes above |
 | `hcp-ossm3-multi-edge-node-validation` | `restricted-resources/<hostedClusterName>/elm-N/`, `edge-icell-N/` | see the topology B notes above |
 | `hcp-ossm3-mixed-edge-node-validation` | `restricted-resources/<hostedClusterName>/elm-1/`, `elm-2/`, `edge-icell-1/` through `edge-icell-3/` | Cells 1 and 2 use Edge Node 1. Cell 3 uses Edge Node 2. |
-| `aro-ossm3-single-eic-validation`, `rosa-ossm3-single-eic-validation` | `restricted-resources/<cluster name>/elm/`, `edge-icell/` | [Single browser session](../hack/sap-browser/PIPELINE.md#rosa-and-standard-aro) with internal PostgreSQL and Redis and image replication off. `skipEicValidation: "true"` skips browser automation, the second pass and Round 2 watcher. |
+| `aro-ossm3-single-eic-validation`, `rosa-ossm3-single-eic-validation` | `restricted-resources/<cluster name>/elm/`, `edge-icell/` | [Single browser session](../hack/sap-browser/PIPELINE.md#rosa-and-standard-aro) with internal PostgreSQL and Redis and image replication off. |
 | `aro-hcp-ossm3-single-eic-validation` | `restricted-resources/aro-hcp-eic-pr<N>/elm/`, `edge-icell/` | [SAP browser](../bicep/aro-hcp.md#sap-browser-and-platform-upgrades) with internal services and a 20-hour EIC upgrade window. |
 
-Every OSSM3 pipeline archives earlier zips into `<s3Prefix>archive/` at pipeline
+For cluster-only checks on **ROSA, ARO Classic and ARO HCP**, set
+`skipEicValidation: "true"` in the single-EIC PipelineRun. The run creates or
+reuses the cluster and waits for manual teardown approval after checking workers.
+ARO checks the OpenShift worker Ready condition. ROSA checks the OCM cluster
+state and machine pool replica counts. Cloud credentials and provisioning
+prerequisites still apply. The image task returns an empty result without a
+build. No optional EIC services, OSSM3, SAP session, ZIP handling, upgrades,
+tests or Jira updates run. Check for existing SAP registrations and workloads
+before approving deletion of a reused cluster. This mode does no SAP cleanup.
+
+During full validation, each OSSM3 pipeline archives earlier zips into `<s3Prefix>archive/` at pipeline
 start (`archiveExisting: "true"`) and archives applied EIC zips after Round 1
 (`archiveAfterApply: "true"`), keeping the EIC folders empty for any optional EIC
 upgrade before Round 2. During `approval-second-test-round`,
@@ -528,7 +538,7 @@ The examples do not enable or force any particular path.
   not cancel an upgrade already accepted by the provider.
 - The platform round checks node and mesh readiness, refreshes the endpoint
   ConfigMap and runs the same endpoint and rate-limit tests as the baseline.
-  On standard ARO and ROSA, `skipAutomatedTests` applies to each round and
+  On ARO HCP, standard ARO and ROSA, `skipAutomatedTests` applies to each round and
   `skipEicValidation` skips the entire stage. The EIC watcher and its approval gate
   wait for the extra tests. The browser session can stay open throughout,
   so allow enough time if setting `sapBrowserSessionMinutes`. Teardown

@@ -293,7 +293,7 @@ def load(path):
 
 
 def cloud_run_template(path):
-    # Live cloud runs pin their test versions and reporting target. Compare
+    # Live cloud runs choose test coverage, versions and reporting targets. Compare
     # everything else, including parameter presence, order and task references.
     doc = load(path)
     for param in doc["spec"]["params"]:
@@ -301,6 +301,11 @@ def cloud_run_template(path):
             seconds = param.get("value")
             check(isinstance(seconds, str) and seconds.isdecimal() and 1 <= int(seconds) <= 600,
                   f"{path}: sapMplDiagnosticSeconds must be a string from 1 to 600")
+            param["value"] = ""
+        elif param["name"] in {"skipEicValidation", "skipAutomatedTests", "sapBrowserSlackNotify"}:
+            check(param.get("value") in ("true", "false"), f"{path}: {param['name']} must be a boolean string")
+            if os.path.dirname(path) == EXAMPLES:
+                check(param.get("value") == "false", f"{path}: {param['name']} must default to false")
             param["value"] = ""
         elif param["name"] in {
             "sapEicInstallVersion", "sapEicUpgradeVersion", "platformUpgradeMode",

@@ -153,6 +153,7 @@ settled_version() {
 }
 
 deploy() {
+  if [[ ${CLUSTER_ONLY:-false} == true ]]; then UPGRADE_MODE=disabled; fi
   local location names state api console workers patch existing=false
   [[ $ARO_VERSION =~ ^[0-9]+\.[0-9]+$ ]] || fail "Use major.minor for aroVersion"
   [[ $WORKER_COUNT =~ ^[1-9][0-9]*$ && $WORKER_COUNT -ge 2 ]] || fail "At least two workers required"

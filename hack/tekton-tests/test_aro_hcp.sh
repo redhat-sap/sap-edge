@@ -9,7 +9,7 @@ source lib.sh
 
 work=$(tmp_dir)
 export PATH="$work:$PATH" LOG="$work/calls"
-export BROWSER_MODE=disabled DOMAIN_RESULT="$work/domain" NODE_RESULT="$work/node"
+export CLUSTER_ONLY=false BROWSER_MODE=disabled DOMAIN_RESULT="$work/domain" NODE_RESULT="$work/node"
 export CLIENT_ID=test CLIENT_SECRET=private-value TENANT_ID=tenant SUBSCRIPTION_ID=sub
 export ARO_RESOURCE_GROUP=test-group ARO_CLUSTER_NAME=test-hcp ARO_LOCATION=westeurope
 export RUN_ID=12345678-9abc-4def-8123-456789abcdef
@@ -162,6 +162,9 @@ assert_file_contains "$LOG" 'wait node .*--for=condition=Ready'
 [[ ! -e $KUBECONFIG ]] || fail "temporary access retained"
 
 [[ ! -s $DOMAIN_RESULT && ! -s $NODE_RESULT ]] || fail "unexpected browser data"
+echo private-config > "$KUBECONFIG"
+CLUSTER_ONLY=true BROWSER_MODE=auto bash "$work/check"
+[[ ! -s $DOMAIN_RESULT && ! -s $NODE_RESULT ]] || fail "queried SAP metadata for cluster-only run"
 echo private-config > "$KUBECONFIG"
 BROWSER_MODE=auto NAMESPACE_RC=1 bash "$work/check"
 [[ $(cat "$DOMAIN_RESULT") == apps.hcp.example && $(cat "$NODE_RESULT") == unknown ]] || fail "missing browser metadata"
