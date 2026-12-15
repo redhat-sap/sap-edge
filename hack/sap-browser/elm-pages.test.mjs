@@ -3127,6 +3127,35 @@ test('later status checks never treat Running alone as successful or absent', as
   } finally { await page.close(); }
 });
 
+test('cloud EIC cleanup cannot infer absence from a missing or busy deployments grid', async () => {
+  const page = await browser.newPage();
+  const options = { deployment: 'rosa-pr7-eic', legacyDeployment: 'pr-7-eic', timeoutMs: 0 };
+  try {
+    await assert.rejects(elmPages.eicDeploymentStatus(page, options), /Last Operation Status/);
+    await page.setContent(deploymentGrid().replace('role="grid"', 'role="grid" aria-busy="true"'));
+    await assert.rejects(elmPages.eicDeploymentStatus(page, options), /Last Operation Status/);
+    await page.setContent(deploymentGrid());
+    assert.equal(await elmPages.eicDeploymentStatus(page, options), null);
+  } finally { await page.close(); }
+});
+
+test('cloud EIC refuses the legacy PR deployment and its remaining dependencies', async () => {
+  const page = await browser.newPage();
+  const options = { deployment: 'aro-pr7-eic', legacyDeployment: 'pr-7-eic' };
+  try {
+    await page.goto('about:blank#/clusters/42');
+    for (const suffix of ['', '-services', '-gateways']) {
+      await page.setContent(deploymentGrid(`<div>pr-7-eic${suffix} 8.49.18 Successful</div>`) +
+        '<button>Deploy Solution</button>');
+      await assert.rejects(elmPages.eicDeploymentStatus(page, { ...beforeDeploy, ...options }), /legacy EIC pr-7-eic/);
+      await assert.rejects(elmPages.upgradeEic(page, { ...options, version: '8.49.19' }), /legacy EIC pr-7-eic/);
+      await assert.rejects(elmPages.eicDeploymentStatus(page, options), /legacy EIC pr-7-eic/);
+    }
+    await page.setContent(deploymentGrid('<div>aro-pr7-eic 8.49.18 Successful</div>'));
+    assert.equal((await elmPages.eicDeploymentStatus(page, { ...beforeDeploy, ...options })).operation, 'Successful');
+  } finally { await page.close(); }
+});
+
 test('before deploy waits for ELM after init even when the init marker is gone', async () => {
   const page = await browser.newPage();
   try {

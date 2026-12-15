@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { runBrowserTask } from './browser-session.mjs';
 import { hcpPipelineOptions, hcpProfile, main, profileForPlatform } from './hcp-pipeline.mjs';
+import { runtimeLocationId } from './is-pages.mjs';
 import { SetupError } from './inputs.mjs';
 
 const ELM = 'https://elm.example.com/';
@@ -560,6 +561,15 @@ for (const [platform, param, provider] of [['aro', 'aroClusterName', 'Azure'], [
       : [`deploy-${platform}`, 'validate-and-get-access', 'configure-mesh-eic', 'generate-sa-based-kubeconfig'];
     run.spec.pipelineSpec = { tasks: tasks.map((name) => ({ name })) };
     const [cell] = await profile.loadCells(read, options, { dir, waitForTask: assert.fail });
+    const deployment = { 'aro-hcp': 'aro-pr7-eic', aro: 'aro-classic-pr7-eic', rosa: 'rosa-pr7-eic' }[platform];
+    assert.equal(cell.deployment, deployment);
+    assert.equal(runtimeLocationId(cell.deployment), deployment.replaceAll('-', ''));
+    assert.equal(cell.legacyDeployment, 'pr-7-eic');
+    assert.equal(cell.eic.servicesDeployment, `${deployment}-services`);
+    assert.equal(cell.eic.gatewaysDeployment, `${deployment}-gateways`);
+    assert.equal(cell.component, 'edge-icell');
+    assert.equal(cell.eic.namespaces.main, 'edge-icell');
+    assert.equal(options.deploymentPrefix, 'pr-7');
     assert.equal(cell.eic.virtualHost, 'eic.apps.cluster.example.com');
     assert.equal(cell.eic.sharedFsStorageClass, platform === 'rosa' ? '' : 'azurefile-csi');
     assert.equal(cell.eic.loadBalancerProvider, provider);

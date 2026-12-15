@@ -100,10 +100,31 @@ Without the Secret, notifications are disabled. Delivery failures only log a
 warning. If you receive no message, check `sap-browser-session` for the Route and
 verify the Secret key and outbound HTTPS access to `hooks.slack.com`.
 
+## SAP runtime names
+
+Tekton passes `pr-<number>` as `deploymentNamePrefix`. The browser derives the
+ELM deployment name from the platform so parallel runs in one Integration Suite
+tenant can select distinct runtimes. The runtime location ID is the deployment
+name without hyphens. Cluster names, Edge Nodes and Kubernetes namespaces stay
+unchanged.
+
+| Single-EIC pipeline | ELM deployment for PR 177 |
+|---|---|
+| ARO with hosted control planes | `aro-pr177-eic` |
+| ARO Classic | `aro-classic-pr177-eic` |
+| ROSA | `rosa-pr177-eic` |
+| HCP | `pr-177-eic` |
+
+Services and gateways use the deployment name with `-services` and `-gateways`.
+On ARO and ROSA, the browser hands over if the old `pr-<number>-eic` deployment
+or either dependency remains on the target Edge Node. Resolve the old deployment
+in ELM before rerunning. The browser does not rename or delete it automatically.
+Bundle reuse requires a ZIP matching the new deployment name and installed version.
+
 ## ROSA and standard ARO
 
 The [ROSA example](../../.tekton-examples/rosa-ossm3-single-eic-validation-run.yaml)
-and [standard ARO example](../../.tekton-examples/aro-ossm3-single-eic-validation-run.yaml)
+and [ARO Classic example](../../.tekton-examples/aro-ossm3-single-eic-validation-run.yaml)
 enable `sapBrowserMode: "auto"`. Both pipeline definitions default to
 `disabled` for existing manual runs. The [ARO HCP example](../../.tekton-examples/aro-hcp-ossm3-single-eic-validation-run.yaml)
 also enables SAP browser automation, internal services and the Azure load
