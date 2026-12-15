@@ -135,7 +135,19 @@ is opt-in. To start it manually, use the [manual run command](#run-and-connect) 
 `.tekton-examples/aro-hcp-ossm3-single-eic-validation-run.yaml`. For PR testing, enable
 only the desired run in `.tekton/` to avoid paying for both clusters.
 
-For OSSM3, set `pullSecretName` to an existing Secret in the PipelineRun namespace
+Both validation switches default to `"false"` in the Pipeline and run templates.
+
+- Set `skipEicValidation: "true"` to create or reuse the cluster, verify worker
+  readiness and wait for manual teardown approval. This requires Azure access.
+  The run skips operator installation, all SAP prerequisites, both ZIP uploads,
+  browser automation, upgrades, endpoint tests and Jira. A reused cluster may
+  still have workloads and an Edge Node. Review them before approving deletion.
+- Set `skipAutomatedTests: "true"` to keep EIC validation and run only
+  `/http/test1` and `/http/testelster` in the baseline, optional platform and
+  final rounds. This skips IP filtering, Redis and rate limiting. If both
+  switches are true, `skipEicValidation` takes precedence.
+
+For full validation, set `pullSecretName` to an existing Secret in the PipelineRun namespace
 (`mj-pull-secret` in the examples). Use Docker config JSON in `PULL_SECRET` or
 `.dockerconfigjson` with a valid `auths["registry.redhat.io"].auth` entry.
 Before installing the operator, `verify-operators` merges only this registry into
@@ -146,8 +158,9 @@ cluster. This is independent of SAP image replication. For a reused cluster with
 a failed bundle unpack, check the Subscription and marketplace jobs for a retry.
 
 Complete the Azure setup above. In the pipeline namespace, check that the OBC
-`sap-eic-restricted-cluster-config-resources` has its Secret and ConfigMap and that
-`eic-auth-secret` contains the Basic authentication value in `authKey`. Restrict access
+`sap-eic-restricted-cluster-config-resources` has its Secret and ConfigMap. When
+running endpoint tests, check that `eic-auth-secret` contains the Basic
+authentication value in `authKey`. Restrict access
 to the namespace, workspace and bucket. Uploaded SAP bundles run with cluster admin
 rights. The runner needs to manage Secrets and ConfigMaps and read PipelineRuns and
 approval status. Install the additional tasks and pipeline from a reviewed revision.

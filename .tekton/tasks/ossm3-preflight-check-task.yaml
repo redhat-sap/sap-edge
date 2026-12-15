@@ -53,6 +53,11 @@ spec:
       type: string
       default: "12h"
       description: "Time allowed for platform upgrade and manual intervention, e.g. 12h or 90m"
+  results:
+    - name: deployPostgres
+    - name: deployRedis
+    - name: deployQuay
+    - name: hubSecret
   steps:
     - name: preflight-check
       image: registry.access.redhat.com/ubi9/ubi
@@ -62,6 +67,8 @@ spec:
           value: $(params.sapBrowserMode)
         - name: SKIP_EIC
           value: $(params.skipEicValidation)
+        - name: HUB_KUBECONFIG_SECRET
+          value: "$(params.hubKubeconfigSecretName)"
         - name: EXTERNAL
           value: "$(params.deployPostgres)/$(params.deployRedis)/$(params.deployQuay)"
         - name: UPGRADE_MODE
@@ -74,6 +81,7 @@ spec:
         #!/usr/bin/env bash
         set -euo pipefail
 
+        [[ "$SKIP_EIC" =~ ^(true|false)$ ]] || { echo "Invalid skipEicValidation" >&2; exit 1; }
         if [[ "$SAP_BROWSER_MODE" == auto && "$SKIP_EIC" == false && "$EXTERNAL" != false/false/false ]]; then
           echo "Auto mode requires deployPostgres, deployRedis and deployQuay set to false" >&2
           exit 1
@@ -81,7 +89,18 @@ spec:
 
         OBC_NAME="$(params.obcName)"
         PULL_SECRET="$(params.pullSecretName)"
-        HUB_KUBECONFIG_SECRET="$(params.hubKubeconfigSecretName)"
+        # Do not provision optional services or clean up another run's ELM credentials
+        # on the hub when the caller only wants a cluster.
+        if [[ "$SKIP_EIC" == true ]]; then
+          EXTERNAL=false/false/false
+          HUB_KUBECONFIG_SECRET=""
+          UPGRADE_MODE=disabled
+        fi
+        IFS=/ read -r postgres redis quay <<< "$EXTERNAL"
+        printf '%s' "$postgres" > "$(results.deployPostgres.path)"
+        printf '%s' "$redis" > "$(results.deployRedis.path)"
+        printf '%s' "$quay" > "$(results.deployQuay.path)"
+        printf '%s' "$HUB_KUBECONFIG_SECRET" > "$(results.hubSecret.path)"
 
         echo "=========================================="
         case "$UPGRADE_MODE" in
@@ -105,26 +124,28 @@ spec:
         cp /usr/local/bin/oc /usr/local/bin/kubectl
         rm -f /tmp/oc.tar.gz
 
-        # Check OBC Secret (S3 credentials)
-        echo ""
-        echo "🔍 Checking OBC Secret: ${OBC_NAME}..."
-        if kubectl get secret "${OBC_NAME}" > /dev/null 2>&1; then
-          echo "   ✅ OBC Secret '${OBC_NAME}' exists (S3 credentials)"
-        else
-          echo "   ❌ OBC Secret '${OBC_NAME}' not found"
-          echo "      Ensure the ObjectBucketClaim '${OBC_NAME}' is created and bound"
-          ERRORS=$((ERRORS + 1))
-        fi
+        if [[ "$SKIP_EIC" == false ]]; then
+          # Check OBC Secret (S3 credentials)
+          echo ""
+          echo "🔍 Checking OBC Secret: ${OBC_NAME}..."
+          if kubectl get secret "${OBC_NAME}" > /dev/null 2>&1; then
+            echo "   ✅ OBC Secret '${OBC_NAME}' exists (S3 credentials)"
+          else
+            echo "   ❌ OBC Secret '${OBC_NAME}' not found"
+            echo "      Ensure the ObjectBucketClaim '${OBC_NAME}' is created and bound"
+            ERRORS=$((ERRORS + 1))
+          fi
 
-        # Check OBC ConfigMap (S3 endpoint info)
-        echo ""
-        echo "🔍 Checking OBC ConfigMap: ${OBC_NAME}..."
-        if kubectl get configmap "${OBC_NAME}" > /dev/null 2>&1; then
-          echo "   ✅ OBC ConfigMap '${OBC_NAME}' exists (S3 endpoint info)"
-        else
-          echo "   ❌ OBC ConfigMap '${OBC_NAME}' not found"
-          echo "      Ensure the ObjectBucketClaim '${OBC_NAME}' is created and bound"
-          ERRORS=$((ERRORS + 1))
+          # Check OBC ConfigMap (S3 endpoint info)
+          echo ""
+          echo "🔍 Checking OBC ConfigMap: ${OBC_NAME}..."
+          if kubectl get configmap "${OBC_NAME}" > /dev/null 2>&1; then
+            echo "   ✅ OBC ConfigMap '${OBC_NAME}' exists (S3 endpoint info)"
+          else
+            echo "   ❌ OBC ConfigMap '${OBC_NAME}' not found"
+            echo "      Ensure the ObjectBucketClaim '${OBC_NAME}' is created and bound"
+            ERRORS=$((ERRORS + 1))
+          fi
         fi
 
         # Check pull secret

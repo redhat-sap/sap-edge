@@ -11,7 +11,7 @@ metadata:
   annotations:
     pipelinesascode.tekton.dev/on-event: "[pull_request]"   # only PRs
     pipelinesascode.tekton.dev/on-target-branch: "[main]"
-    pipelinesascode.tekton.dev/task: "[./.tekton/tasks/git-clone.yaml, ./.tekton/tasks/ossm3-preflight-check-task.yaml, ./.tekton/tasks/ossm3-verify-operators-task.yaml, ./.tekton/tasks/ossm3-download-and-apply-rbac-task.yaml, ./.tekton/tasks/ossm3-prepare-namespaces-task.yaml, ./.tekton/tasks/ossm3-configure-mesh-task.yaml, ./.tekton/tasks/ossm3-generate-sa-based-kubeconfig-task.yaml, ./.tekton/tasks/ossm3-watch-eic-upgrade-resources-task.yaml, ./.tekton/tasks/sap-browser-image-task.yaml, ./.tekton/tasks/sap-browser-cluster-access-task.yaml, ./.tekton/tasks/hcp-sap-browser-task.yaml, ./.tekton/tasks/hcp-wait-sap-browser-deploy-task.yaml, ./.tekton/tasks/rosa-validate-and-get-access-task.yaml, ./.tekton/tasks/rosa-upgrade-cluster-task.yaml]"
+    pipelinesascode.tekton.dev/task: "[./.tekton/tasks/git-clone.yaml, ./.tekton/tasks/ossm3-preflight-check-task.yaml, ./.tekton/tasks/rosa-validate-and-get-access-task.yaml, ./.tekton/tasks/ossm3-verify-operators-task.yaml, ./.tekton/tasks/ossm3-download-and-apply-rbac-task.yaml, ./.tekton/tasks/ossm3-prepare-namespaces-task.yaml, ./.tekton/tasks/ossm3-configure-mesh-task.yaml, ./.tekton/tasks/ossm3-generate-sa-based-kubeconfig-task.yaml, ./.tekton/tasks/ossm3-watch-eic-upgrade-resources-task.yaml, ./.tekton/tasks/sap-browser-image-task.yaml, ./.tekton/tasks/sap-browser-cluster-access-task.yaml, ./.tekton/tasks/hcp-sap-browser-task.yaml, ./.tekton/tasks/hcp-wait-sap-browser-deploy-task.yaml, ./.tekton/tasks/rosa-validate-and-get-access-task.yaml, ./.tekton/tasks/rosa-upgrade-cluster-task.yaml]"
     pipelinesascode.tekton.dev/max-keep-runs: "1"
     pipelinesascode.tekton.dev/cancel-in-progress: "true"
 spec:
@@ -86,7 +86,7 @@ spec:
     - name: platformUpgradeTimeout
       value: "12h"
     - name: skipEicValidation
-      value: "false"
+      value: "false"  # true checks only the cluster and workers before manual teardown approval.
     - name: skipAutomatedTests
       value: "false"
     - name: jiraSecretName

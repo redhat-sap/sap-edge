@@ -56,6 +56,7 @@ with open("../../.tekton/pipelines/aro-hcp-ossm3-single-eic-validation-pipeline.
 task = next(t for t in tasks if t["name"] == "preflight-check")
 print(task["taskSpec"]["steps"][0]["script"])
 PY
+export SKIP_EIC=false SKIP_AUTOMATED_TESTS=false
 export PULL_SECRET_NAME=pull OBC=bucket AUTH_SECRET=auth CLUSTER=test-hcp PREFIX=restricted-resources/test-hcp/
 bash "$work/preflight" > "$work/output"
 if grep -q private-value "$work/output"; then fail "preflight exposed a credential"; fi
@@ -70,6 +71,15 @@ if PREFIX=restricted-resources/ bash "$work/preflight" > "$work/output" 2>&1; th
 BROWSER_MODE=auto RUN_NUMBER=177 UPGRADE_MODE=auto UPGRADE_TARGET=5.0 UPGRADE_TIMEOUT=12h bash "$work/preflight"
 if UPGRADE_MODE=manual UPGRADE_TIMEOUT=12h UPGRADE_TARGET="" bash "$work/preflight" 2>/dev/null; then fail "missing target accepted"; fi
 if BROWSER_MODE=auto RUN_NUMBER="" bash "$work/preflight" 2>/dev/null; then fail "missing PR number accepted"; fi
+: > "$LOG"
+SKIP_EIC=true BROWSER_MODE=auto RUN_NUMBER="" PREFIX="" UPGRADE_MODE=auto bash "$work/preflight"
+[[ ! -s $LOG ]] || fail "cluster-only preflight queried SAP prerequisites"
+if SKIP_AUTOMATED_TESTS=true MISSING_KEY=authKey bash "$work/preflight" 2>/dev/null; then fail "HTTP tests require auth"; fi
+for flag in SKIP_EIC SKIP_AUTOMATED_TESTS; do
+  for invalid in yes ""; do
+    if env "$flag=$invalid" bash "$work/preflight" 2>/dev/null; then fail "invalid $flag accepted"; fi
+  done
+done
 
 : > "$LOG"
 if NODES=$'a False\nb True true\nc True  NoSchedule' bash "$work/check-workers" 2>/dev/null; then
@@ -186,6 +196,15 @@ assert {name: params(t)["solaceWorkerVersion"] for name, t in tasks.items() if "
     "refresh-platform-configmap": "$(tasks.upgrade-platform.results.upgrade-version)",
 }
 assert tasks["apply-eic-resources"]["runAfter"] == ["request-eic-access"]
+eic = {"input": "$(params.skipEicValidation)", "operator": "in", "values": ["false"]}
+extra = {"input": "$(params.skipAutomatedTests)", "operator": "in", "values": ["false"]}
+upgrade = {"input": "$(params.platformUpgradeMode)", "operator": "in", "values": ["auto", "manual"]}
+defaults = {p["name"]: p.get("default") for p in spec["params"]}
+for flag in ("skipEicValidation", "skipAutomatedTests"):
+    assert defaults[flag] == "false"
+    assert params(tasks["preflight-check"])[flag] == f"$(params.{flag})"
+assert params(tasks["sap-browser-image"])["skip"] == eic["input"]
+assert extra["input"] in params(tasks["update-jira-ticket"])["comment"]
 for suffix, gate, deps in [
     ("", "upgrade-platform", {"validate-and-create-configmap"}),
     ("-platform", "approval-second-test-round", {"refresh-platform-configmap"}),
@@ -207,15 +226,20 @@ for suffix, gate, deps in [
         if suffix != "-round2":
             assert test["name"] in tasks["watch-eic-upgrade-resources"]["runAfter"]
             assert test["name"] in tasks["approval-second-test-round"]["runAfter"]
+        expected = [eic]
+        if params(test)["endpointPath"] in ("/httpbinipfilter", "/slvredis"):
+            expected.append(extra)
         if suffix == "-platform":
-            assert test["when"] == tasks["refresh-platform-configmap"]["when"] == tasks["upgrade-platform"]["when"]
-assert tasks["upgrade-platform"]["when"] == [{"input": "$(params.platformUpgradeMode)", "operator": "in", "values": ["auto", "manual"]}]
+            expected.append(upgrade)
+        assert test["when"] == expected, test["name"]
+assert tasks["refresh-platform-configmap"]["when"] == tasks["upgrade-platform"]["when"] == [eic, upgrade]
 for gate in ("approval-elm-eic-iflow-deployed", "approval-second-test-round", "approval-teardown"):
     runner = "system:serviceaccount:$(context.pipelineRun.namespace):hcp-sap-browser-runner"
     assert (runner in params(tasks[gate])["approvers"]) == (gate != "approval-teardown")
 with open("../../.tekton-examples/aro-hcp-ossm3-single-eic-validation-run.yaml", encoding="utf-8") as f:
     run = yaml.safe_load(f)["spec"]
 assert params(run)["pullSecretName"] == "mj-pull-secret"
+assert params(run)["skipEicValidation"] == params(run)["skipAutomatedTests"] == "false"
 assert params(run)["sapBrowserMode"] == "auto" and params(run)["platformUpgradeMode"] == "disabled"
 assert run["taskRunSpecs"] == [{"pipelineTaskName": "sap-browser-session", "serviceAccountName": "hcp-sap-browser-runner"}]
 cleanup, revoke = spec["finally"]

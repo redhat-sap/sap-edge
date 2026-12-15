@@ -43,7 +43,8 @@ spec:
       default: sap-eic-restricted-cluster-config-resources
     - name: s3Prefix
       type: string
-      description: Dedicated restricted-resources/<aroClusterName>/ prefix.
+      description: Dedicated restricted-resources/<aroClusterName>/ prefix for validation.
+      default: ""
     - name: elmZipFolders
       type: string
       default: elm
@@ -53,6 +54,14 @@ spec:
     - name: ossm3Channel
       type: string
       default: stable-3.2
+    - name: skipEicValidation
+      type: string
+      default: "false"
+      description: "Check cluster readiness only, then wait for manual teardown approval. Skip OSSM3, SAP, upgrades, endpoint tests and Jira."
+    - name: skipAutomatedTests
+      type: string
+      default: "false"
+      description: "Skip IP filter, Redis and rate-limit tests in every round. Keep both HTTP tests."
     - name: eicAuthSecretName
       type: string
       default: eic-auth-secret
@@ -176,6 +185,8 @@ spec:
       runAfter: [fetch-repository]
       taskRef: { name: sap-browser-image }
       params:
+        - name: skip
+          value: $(params.skipEicValidation)
         - name: mode
           value: $(params.sapBrowserMode)
         - name: image
@@ -186,6 +197,8 @@ spec:
 
     - name: preflight-check
       params:
+        - { name: skipEicValidation, value: "$(params.skipEicValidation)" }
+        - { name: skipAutomatedTests, value: "$(params.skipAutomatedTests)" }
         - { name: pullSecretName, value: "$(params.pullSecretName)" }
         - { name: obcName, value: "$(params.obcName)" }
         - { name: eicAuthSecretName, value: "$(params.eicAuthSecretName)" }
@@ -198,6 +211,8 @@ spec:
         - { name: pullRequestNumber, value: "$(params.pullRequestNumber)" }
       taskSpec:
         params:
+          - { name: skipEicValidation, type: string }
+          - { name: skipAutomatedTests, type: string }
           - { name: platformUpgradeMode, type: string }
           - { name: platformUpgradeVersion, type: string }
           - { name: platformUpgradeTimeout, type: string }
@@ -212,6 +227,10 @@ spec:
           - name: check-inputs
             image: registry.redhat.io/openshift4/ose-cli-rhel9:v4.22
             env:
+              - name: SKIP_EIC
+                value: $(params.skipEicValidation)
+              - name: SKIP_AUTOMATED_TESTS
+                value: $(params.skipAutomatedTests)
               - name: UPGRADE_MODE
                 value: $(params.platformUpgradeMode)
               - name: UPGRADE_TARGET
@@ -235,6 +254,12 @@ spec:
             script: |
               #!/usr/bin/env bash
               set -euo pipefail
+              [[ $SKIP_EIC =~ ^(true|false)$ ]] || { echo "Invalid skipEicValidation" >&2; exit 1; }
+              [[ $SKIP_AUTOMATED_TESTS =~ ^(true|false)$ ]] || { echo "Invalid skipAutomatedTests" >&2; exit 1; }
+              if [[ $SKIP_EIC == true ]]; then
+                echo "Cluster only. Skipping OSSM3 and SAP prerequisites."
+                exit 0
+              fi
               [[ $PREFIX == "restricted-resources/$CLUSTER/" ]] || { echo "Use a dedicated cluster prefix" >&2; exit 1; }
               case "${BROWSER_MODE:-disabled}" in
                 disabled) ;;
@@ -275,6 +300,8 @@ spec:
       taskRef: { name: aro-hcp-deploy }
       timeout: 2h
       params:
+        - name: clusterOnly
+          value: $(params.skipEicValidation)
         - name: runId
           value: $(context.pipelineRun.uid)
         - name: aroClusterName
@@ -304,6 +331,10 @@ spec:
     # Only archive previous uploads after this run has claimed the cluster name.
     - name: prepare-restricted-resources-prefix
       runAfter: [deploy-aro-hcp]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
       taskRef: { name: ossm3-prepare-restricted-resources-prefix }
       params:
         - { name: obcName, value: "$(params.obcName)" }
@@ -313,6 +344,10 @@ spec:
 
     - name: sap-browser-access
       runAfter: [deploy-aro-hcp, prepare-restricted-resources-prefix]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
       taskRef: { name: sap-browser-cluster-access }
       params:
         - name: azureHosted
@@ -334,6 +369,9 @@ spec:
     - name: sap-browser-session
       runAfter: [sap-browser-access]
       when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
         - input: $(params.sapBrowserMode)
           operator: notin
           values: [disabled]
@@ -413,6 +451,9 @@ spec:
     - name: wait-sap-browser-deploy
       runAfter: [sap-browser-access]
       when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
         - input: $(params.sapBrowserMode)
           operator: notin
           values: [disabled]
@@ -434,6 +475,10 @@ spec:
 
     - name: wait-elm-zip
       runAfter: [prepare-restricted-resources-prefix]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
       taskRef: { name: ossm3-wait-for-restricted-resources }
       timeout: 72h
       params:
@@ -442,13 +487,17 @@ spec:
         - { name: components, value: "$(params.elmZipFolders)" }
         - name: instructions
           value: |
-            In browser mode open the Route from sap-browser-session and log in. For manual setup,
+            Use the Route from sap-browser-session when available. For manual setup,
             add $(params.aroClusterName) as a restricted-access Edge Node in ELM.
-            Upload the original ELM restricted-resources zip to elm/. Wait for the next pass before registration.
+            Upload the original ELM restricted-resources zip to elm/. Wait for generate-sa-based-kubeconfig before registration.
             $(tasks.prepare-restricted-resources-prefix.results.uploadPlan)
 
     - name: request-elm-access
       runAfter: [wait-elm-zip]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
       taskRef: { name: aro-hcp-ossm3-access }
       timeout: 15m
       params:
@@ -460,6 +509,10 @@ spec:
 
     - name: verify-operators
       runAfter: [request-elm-access]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
       taskRef: { name: ossm3-verify-operators }
       params:
         - { name: hostedClusterName, value: "aro-$(context.pipelineRun.uid)" }
@@ -472,6 +525,10 @@ spec:
 
     - name: apply-elm-resources
       runAfter: [verify-operators]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
       taskRef: { name: ossm3-download-and-apply-rbac }
       params:
         - { name: hostedClusterName, value: "aro-$(context.pipelineRun.uid)" }
@@ -484,6 +541,10 @@ spec:
 
     - name: prepare-namespaces
       runAfter: [apply-elm-resources]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
       taskRef: { name: ossm3-prepare-namespaces }
       params:
         - { name: hostedClusterName, value: "aro-$(context.pipelineRun.uid)" }
@@ -493,6 +554,10 @@ spec:
 
     - name: configure-mesh
       runAfter: [prepare-namespaces]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
       taskRef: { name: ossm3-configure-mesh }
       params:
         - { name: hostedClusterName, value: "aro-$(context.pipelineRun.uid)" }
@@ -502,6 +567,10 @@ spec:
 
     - name: generate-sa-based-kubeconfig
       runAfter: [configure-mesh]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
       taskRef: { name: ossm3-generate-sa-based-kubeconfig }
       params:
         - { name: hostedClusterName, value: "aro-$(context.pipelineRun.uid)" }
@@ -512,14 +581,23 @@ spec:
 
     - name: release-elm-access
       runAfter: [generate-sa-based-kubeconfig]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
       taskRef: { name: aro-hcp-ossm3-cleanup }
       params:
         - { name: runId, value: "$(context.pipelineRun.uid)" }
       workspaces:
         - { name: source, workspace: source }
 
+    # A skipped predecessor alone does not skip its runAfter dependents.
     - name: wait-eic-zip
       runAfter: [release-elm-access]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
       taskRef: { name: ossm3-wait-for-restricted-resources }
       timeout: 72h
       params:
@@ -537,6 +615,10 @@ spec:
 
     - name: request-eic-access
       runAfter: [wait-eic-zip]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
       taskRef: { name: aro-hcp-ossm3-access }
       timeout: 15m
       params:
@@ -549,6 +631,10 @@ spec:
 
     - name: apply-eic-resources
       runAfter: [request-eic-access]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
       taskRef: { name: ossm3-download-and-apply-rbac }
       params:
         - { name: hostedClusterName, value: "aro-$(context.pipelineRun.uid)" }
@@ -562,6 +648,10 @@ spec:
 
     - name: prepare-namespaces-eic
       runAfter: [apply-eic-resources]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
       taskRef: { name: ossm3-prepare-namespaces }
       params:
         - { name: hostedClusterName, value: "aro-$(context.pipelineRun.uid)" }
@@ -571,6 +661,10 @@ spec:
 
     - name: configure-mesh-eic
       runAfter: [prepare-namespaces-eic]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
       taskRef: { name: ossm3-configure-mesh }
       params:
         - { name: hostedClusterName, value: "aro-$(context.pipelineRun.uid)" }
@@ -580,12 +674,18 @@ spec:
 
     - name: release-eic-access
       runAfter: [configure-mesh-eic]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
       taskRef: { name: aro-hcp-ossm3-cleanup }
       params:
         - { name: runId, value: "$(context.pipelineRun.uid)" }
       workspaces:
         - { name: source, workspace: source }
 
+    # ApprovalTask ignores when on this cluster. Each EIC approval needs the
+    # operator result, which is absent in cluster-only runs.
     - name: approval-elm-eic-iflow-deployed
       runAfter: [release-eic-access, wait-sap-browser-deploy]
       taskRef:
@@ -598,11 +698,16 @@ spec:
         - { name: timeout, value: "72h" }
         - name: description
           value: |
+            Verified Service Mesh operator $(tasks.verify-operators.results.operator-version).
             If working manually, confirm the EIC resources in ELM for $(params.aroClusterName). Deploy EIC and the test iFlows.
-            Approve when the Istio gateway and all four endpoints are ready.
+            Approve when the Istio gateway and the selected endpoints are ready.
 
     - name: validate-and-create-configmap
       runAfter: [approval-elm-eic-iflow-deployed]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
       taskRef: { name: aro-hcp-ossm3-access }
       timeout: 15m
       params:
@@ -616,6 +721,13 @@ spec:
 
     - name: test-httpbinipfilter
       runAfter: [validate-and-create-configmap]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+        - input: $(params.skipAutomatedTests)
+          operator: in
+          values: ["false"]
       taskRef: { name: endpoint-tests }
       timeout: 15m
       params:
@@ -628,6 +740,10 @@ spec:
 
     - name: test-http-test1
       runAfter: [validate-and-create-configmap]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
       taskRef: { name: endpoint-tests }
       timeout: 15m
       params:
@@ -640,6 +756,10 @@ spec:
 
     - name: test-http-testelster
       runAfter: [validate-and-create-configmap]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
       taskRef: { name: endpoint-tests }
       timeout: 15m
       params:
@@ -652,6 +772,13 @@ spec:
 
     - name: test-slvredis
       runAfter: [validate-and-create-configmap]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+        - input: $(params.skipAutomatedTests)
+          operator: in
+          values: ["false"]
       taskRef: { name: endpoint-tests }
       timeout: 15m
       params:
@@ -664,6 +791,13 @@ spec:
 
     - name: test-ratelimit-slvredis
       runAfter: [test-slvredis]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+        - input: $(params.skipAutomatedTests)
+          operator: in
+          values: ["false"]
       taskRef: { name: rate-limit-test }
       timeout: 15m
       params:
@@ -677,6 +811,9 @@ spec:
     - name: upgrade-platform
       runAfter: [test-httpbinipfilter, test-http-test1, test-http-testelster, test-slvredis, test-ratelimit-slvredis]
       when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
         - input: $(params.platformUpgradeMode)
           operator: in
           values: [auto, manual]
@@ -697,6 +834,9 @@ spec:
     - name: refresh-platform-configmap
       runAfter: [upgrade-platform]
       when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
         - input: $(params.platformUpgradeMode)
           operator: in
           values: [auto, manual]
@@ -716,6 +856,12 @@ spec:
     - name: test-httpbinipfilter-platform
       runAfter: [refresh-platform-configmap]
       when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+        - input: $(params.skipAutomatedTests)
+          operator: in
+          values: ["false"]
         - input: $(params.platformUpgradeMode)
           operator: in
           values: [auto, manual]
@@ -732,6 +878,9 @@ spec:
     - name: test-http-test1-platform
       runAfter: [refresh-platform-configmap]
       when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
         - input: $(params.platformUpgradeMode)
           operator: in
           values: [auto, manual]
@@ -748,6 +897,9 @@ spec:
     - name: test-http-testelster-platform
       runAfter: [refresh-platform-configmap]
       when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
         - input: $(params.platformUpgradeMode)
           operator: in
           values: [auto, manual]
@@ -764,6 +916,12 @@ spec:
     - name: test-slvredis-platform
       runAfter: [refresh-platform-configmap]
       when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+        - input: $(params.skipAutomatedTests)
+          operator: in
+          values: ["false"]
         - input: $(params.platformUpgradeMode)
           operator: in
           values: [auto, manual]
@@ -780,6 +938,12 @@ spec:
     - name: test-ratelimit-slvredis-platform
       runAfter: [test-slvredis-platform]
       when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+        - input: $(params.skipAutomatedTests)
+          operator: in
+          values: ["false"]
         - input: $(params.platformUpgradeMode)
           operator: in
           values: [auto, manual]
@@ -806,12 +970,17 @@ spec:
         - { name: timeout, value: "20h" }
         - name: description
           value: |
+            Verified Service Mesh operator $(tasks.verify-operators.results.operator-version).
             Round one passed on $(params.aroClusterName). For an upgrade, upload the EIC zip to
             $(params.s3Prefix)$(params.eicZipFolders)/ and wait for the watcher to apply it.
             Approve when the iFlows are ready for a second round, including when skipping the upgrade.
 
     - name: watch-eic-upgrade-resources
       runAfter: [test-httpbinipfilter, test-http-test1, test-http-testelster, test-slvredis, test-ratelimit-slvredis, test-httpbinipfilter-platform, test-http-test1-platform, test-http-testelster-platform, test-slvredis-platform, test-ratelimit-slvredis-platform]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
       taskRef: { name: ossm3-watch-eic-upgrade-resources }
       timeout: 21h
       params:
@@ -827,6 +996,10 @@ spec:
 
     - name: release-upgrade-access
       runAfter: [watch-eic-upgrade-resources]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
       taskRef: { name: aro-hcp-ossm3-cleanup }
       params:
         - { name: runId, value: "$(context.pipelineRun.uid)" }
@@ -835,6 +1008,13 @@ spec:
 
     - name: test-httpbinipfilter-round2
       runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+        - input: $(params.skipAutomatedTests)
+          operator: in
+          values: ["false"]
       taskRef: { name: endpoint-tests }
       timeout: 15m
       params:
@@ -847,6 +1027,10 @@ spec:
 
     - name: test-http-test1-round2
       runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
       taskRef: { name: endpoint-tests }
       timeout: 15m
       params:
@@ -859,6 +1043,10 @@ spec:
 
     - name: test-http-testelster-round2
       runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
       taskRef: { name: endpoint-tests }
       timeout: 15m
       params:
@@ -871,6 +1059,13 @@ spec:
 
     - name: test-slvredis-round2
       runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+        - input: $(params.skipAutomatedTests)
+          operator: in
+          values: ["false"]
       taskRef: { name: endpoint-tests }
       timeout: 15m
       params:
@@ -883,6 +1078,13 @@ spec:
 
     - name: test-ratelimit-slvredis-round2
       runAfter: [test-slvredis-round2]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+        - input: $(params.skipAutomatedTests)
+          operator: in
+          values: ["false"]
       taskRef: { name: rate-limit-test }
       timeout: 15m
       params:
@@ -896,6 +1098,9 @@ spec:
     - name: update-jira-ticket
       runAfter: [test-httpbinipfilter-round2, test-http-test1-round2, test-http-testelster-round2, test-slvredis-round2, test-ratelimit-slvredis-round2, release-upgrade-access]
       when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
         - input: $(params.jiraIssueKey)
           operator: notin
           values: [""]
@@ -905,13 +1110,15 @@ spec:
         - { name: jiraIssueKey, value: "$(params.jiraIssueKey)" }
         - name: comment
           value: |
-            Baseline and final OSSM3 endpoint and rate-limit tests passed on ARO HCP
+            Selected baseline and final OSSM3 endpoint tests passed on ARO HCP
             $(params.aroClusterName) in $(context.pipelineRun.name).
             Platform upgrade mode $(params.platformUpgradeMode), target $(params.platformUpgradeVersion).
-            Auto and manual runs also passed the full endpoint suite after platform verification.
+            Auto and manual runs also passed the selected tests after platform verification.
+            Each round used skipAutomatedTests=$(params.skipAutomatedTests).
+            When true, only /http/test1 and /http/testelster ran.
 
     - name: approval-teardown
-      runAfter: [update-jira-ticket]
+      runAfter: [deploy-aro-hcp, update-jira-ticket]
       taskRef:
         apiVersion: openshift-pipelines.org/v1alpha1
         kind: ApprovalTask
@@ -922,22 +1129,24 @@ spec:
         - { name: timeout, value: "72h" }
         - name: description
           value: |
-            After approval, auto mode runs MPL diagnostics on shared storage for
-            $(params.sapMplDiagnosticSeconds) seconds before EIC deletion. Diagnostic
-            or cleanup failure keeps the cluster for investigation.
-
-            When working manually, remove EIC and deregister the Edge Node before approving.
-            In auto mode the browser cleans up its own ELM resources after approval.
+            This run used skipEicValidation=$(params.skipEicValidation).
+            When true, only the cluster was checked. SAP cleanup will not run.
+            Check for existing workloads and Edge Nodes before approving deletion.
+            When false, review the validation results. In manual mode remove the
+            EIC and deregister the Edge Node in ELM before approving.
+            With EIC validation and auto mode enabled, the browser runs MPL diagnostics
+            on shared storage for $(params.sapMplDiagnosticSeconds) seconds after approval,
+            then removes its EIC and Edge Node. Failures block cluster deletion.
             Approve deleting $(params.aroClusterName) and its original Azure resources,
             including a reused cluster. Only approve the latest run.
 
     - name: teardown-aro-hcp
       runAfter: [approval-teardown, sap-browser-session]
       when:
-        # An empty image skips the session. In auto mode keep the cluster for recovery.
-        - input: "$(params.sapBrowserMode)/$(tasks.sap-browser-image.results.image)"
+        # A missing image blocks teardown only when automated cleanup was expected.
+        - input: "$(params.sapBrowserMode)/$(params.skipEicValidation)/$(tasks.sap-browser-image.results.image)"
           operator: notin
-          values: ["auto/"]
+          values: ["auto/false/"]
       taskRef: { name: aro-hcp-teardown }
       timeout: 2h
       params:
@@ -949,6 +1158,10 @@ spec:
 
   finally:
     - name: cleanup-test-artifacts
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
       taskRef: { name: aro-hcp-ossm3-cleanup }
       params:
         - { name: runId, value: "$(context.pipelineRun.uid)" }
@@ -958,6 +1171,9 @@ spec:
 
     - name: revoke-sap-browser-access
       when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
         - input: $(params.sapBrowserMode)
           operator: in
           values: [auto]

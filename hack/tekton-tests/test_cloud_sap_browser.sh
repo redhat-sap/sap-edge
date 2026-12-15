@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 SAP edge team
 # SPDX-License-Identifier: Apache-2.0
-# cspell:words fullmatch pathlib returncode
+# cspell:words fullmatch pathlib returncode splitlines
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 python3 -I - <<'END'
 from pathlib import Path
+import os
 import re
 import subprocess
 import tempfile
@@ -52,9 +53,30 @@ for platform in ("aro", "aro-hcp", "rosa"):
         assert session["diagnosticSeconds"] == "$(params.sapMplDiagnosticSeconds)"
     else:
         assert "diagnosticSeconds" not in session
-    skip = platform != "aro-hcp"
-    guard = "$(params.sapBrowserMode)/" + ("$(params.skipEicValidation)/" if skip else "") + "$(tasks.sap-browser-image.results.image)"
-    assert {"input": guard, "operator": "notin", "values": ["auto/false/" if skip else "auto/"]} in tasks[f"teardown-{platform}"]["when"]
+    guard = "$(params.sapBrowserMode)/$(params.skipEicValidation)/$(tasks.sap-browser-image.results.image)"
+    assert {"input": guard, "operator": "notin", "values": ["auto/false/"]} in tasks[f"teardown-{platform}"]["when"]
+    # A skipped runAfter does not propagate. Check every task, including finally.
+    gate = {"input": "$(params.skipEicValidation)", "operator": "in", "values": ["false"]}
+    readiness = "deploy-aro-hcp" if platform == "aro-hcp" else "validate-and-get-access"
+    assert values(tasks[readiness])["clusterOnly"] == gate["input"]
+    assert values(tasks["sap-browser-image"])["skip"] == gate["input"]
+    assert readiness in tasks["approval-teardown"]["runAfter"]
+    assert "approval-teardown" in tasks[f"teardown-{platform}"]["runAfter"]
+    always = {"fetch-repository", "preflight-check", "sap-browser-image", f"deploy-{platform}",
+              readiness, "approval-teardown"}
+    for task in pipeline["tasks"] + pipeline["finally"]:
+        name = task["name"]
+        if name in always:
+            assert "when" not in task, name
+        elif name.startswith("approval-"):
+            assert "when" not in task
+            assert "$(tasks.verify-operators.results.operator-version)" in values(task)["description"]
+        elif name != f"teardown-{platform}":
+            assert gate in task["when"], (platform, name)
+    if platform != "aro-hcp":
+        for key in ("deployPostgres", "deployRedis", "deployQuay"):
+            assert values(tasks[f"deploy-{platform}"])[key] == f"$(tasks.preflight-check.results.{key})"
+        assert values(tasks[f"teardown-{platform}"])["hubKubeconfigSecretName"] == "$(tasks.preflight-check.results.hubSecret)"
     assert session["eicInstallVersion"] == "$(params.sapEicInstallVersion)"
     assert session["eicUpgradeVersion"] == "$(params.sapEicUpgradeVersion)"
     for folder in (".tekton-examples", ".tekton"):
@@ -170,5 +192,84 @@ for mode, skip, flags, expected in (("auto", "false", "false/false/true", 1),
     env = dict(SAP_BROWSER_MODE=mode, SKIP_EIC=skip, EXTERNAL=flags)
     result = subprocess.run(["bash", "-c", preflight], env=env, capture_output=True)
     assert result.returncode == expected
+# Execute cluster-only paths with stubbed providers and no real credentials.
+def run_script(script, stubs, **env):
+    return subprocess.run(["bash", "-c", "set -euo pipefail\n" + stubs + "\n" + script],
+                          env=dict(PATH=os.environ["PATH"], CLUSTER_ONLY="true", **env),
+                          capture_output=True, text=True, timeout=10)
+
+
+preflight = spec(".tekton/tasks/ossm3-preflight-check-task.yaml")["steps"][0]["script"]
+preflight = preflight[:preflight.index("# Install kubectl")] + preflight[preflight.index('if [[ "$SKIP_EIC" == false ]]; then'):]
+preflight = preflight.replace("$(params.obcName)", "bucket").replace("$(params.pullSecretName)", "cloud")
+with tempfile.TemporaryDirectory() as tmp:
+    for key in ("deployPostgres", "deployRedis", "deployQuay", "hubSecret"):
+        preflight = preflight.replace(f"$(results.{key}.path)", str(Path(tmp, key)))
+    for skip in ("true", "false"):
+        result = run_script(preflight, 'kubectl() { echo "$*" >> "$CALLS"; }',
+                            CALLS=str(Path(tmp, skip)), EXTERNAL="true/true/true", SKIP_EIC=skip,
+                            HUB_KUBECONFIG_SECRET="hub", SAP_BROWSER_MODE="disabled",
+                            UPGRADE_MODE="auto" if skip == "true" else "disabled")
+        assert result.returncode == 0, result.stderr
+        calls = Path(tmp, skip).read_text().splitlines()
+        assert "get secret cloud" in calls
+        if skip == "true":
+            assert calls == ["get secret cloud"]
+        else:
+            assert {"get secret bucket", "get configmap bucket", "get secret hub"} <= set(calls)
+        assert Path(tmp, "hubSecret").read_text() == ("" if skip == "true" else "hub")
+        for key in ("deployPostgres", "deployRedis", "deployQuay"):
+            assert Path(tmp, key).read_text() == ("false" if skip == "true" else "true")
+
+rosa = spec(".tekton/tasks/rosa-validate-and-get-access-task.yaml")["steps"][0]["script"]
+rosa = rosa[rosa.index('if [[ "$CLUSTER_ONLY"'):rosa.index("# Install OpenShift CLI")]
+stub = r'''
+rosa() {
+  case "$1" in
+    login) ;;
+    describe) echo "{\"state\":\"$STATE\"}" ;;
+    list) echo "$POOLS" ;;
+    *) exit 99 ;;
+  esac
+}
+sleep() { exit 19; }
+'''
+ready = '[{"replicas":2,"status":{"current_replicas":2}}]'
+for state, pools, rc in [
+    ("ready", ready, 0), ("installing", ready, 19), ("ready", "[]", 19),
+    ("ready", '[{"replicas":2,"status":{"current_replicas":1}}]', 19),
+    ("ready", '[{"replicas":2,"status":{"current_replicas":2,"ready_replicas":1}}]', 19),
+    ("ready", '[{"replicas":0,"status":{"current_replicas":0}}]', 19),
+]:
+    result = run_script(rosa, stub, CLUSTER_NAME="demo", REDHAT_OCM_TOKEN="mock", STATE=state, POOLS=pools)
+    assert result.returncode == rc, (pools, result.stderr)
+
+aro = spec(".tekton/tasks/aro-validate-task.yaml")["steps"][0]["script"]
+aro = aro[aro.index("# Configure hub cluster kubeconfig"):aro.index("# Generate kubeconfig")]
+stub = r'''
+make() {
+  case "$*" in
+    azure-login|azure-set-subscription) ;;
+    *aro-cluster-status) echo Succeeded ;;
+    *aro-cluster-url) echo https://example.test ;;
+    *aro-credentials) echo '{"kubeadminUsername":"admin","kubeadminPassword":"dummy-value"}' ;;
+    *) exit 99 ;;
+  esac
+}
+oc() {
+  case "$*" in
+    login*) [[ -f "$KUBECONFIG" ]] ;;
+    "wait nodes -l node-role.kubernetes.io/worker --for=condition=Ready"*) return "$READY_RC" ;;
+    *) exit 99 ;;
+  esac
+}
+'''
+with tempfile.TemporaryDirectory() as tmp:
+    summary = Path(tmp, "summary")
+    for rc in (17, 0):
+        result = run_script(aro.replace("$(results.cluster-summary.path)", str(summary)), stub,
+                            READY_RC=str(rc), ARO_CLUSTER_NAME="demo")
+        assert result.returncode == rc and "dummy-value" not in result.stdout, result.stderr
+        assert summary.exists() == (rc == 0)
 print("ARO, ARO HCP and ROSA browser settings and access checks passed")
 END

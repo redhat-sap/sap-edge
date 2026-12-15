@@ -8,6 +8,10 @@ metadata:
 spec:
   description: Create or reuse a verified ARO HCP cluster and check worker readiness.
   params:
+    - name: clusterOnly
+      type: string
+      default: "false"
+      description: Check cluster readiness without SAP setup or credential publication.
     - name: aroClusterName
       type: string
     - name: azureSecretName
@@ -53,6 +57,8 @@ spec:
       image: mcr.microsoft.com/azure-cli:2.93.0-azurelinux3.0
       workingDir: $(workspaces.source.path)
       env:
+        - name: CLUSTER_ONLY
+          value: "$(params.clusterOnly)"
         - name: RUN_ID
           value: $(params.runId)
         - name: ARO_CLUSTER_NAME
@@ -101,6 +107,8 @@ spec:
     - name: check-workers
       image: registry.redhat.io/openshift4/ose-cli-rhel9:v4.22
       env:
+        - name: CLUSTER_ONLY
+          value: "$(params.clusterOnly)"
         - name: BROWSER_MODE
           value: $(params.sapBrowserMode)
         - name: DOMAIN_RESULT
@@ -126,7 +134,7 @@ spec:
             oc get nodes
             domain=""
             node=""
-            if [[ "$BROWSER_MODE" != disabled ]]; then
+            if [[ "$CLUSTER_ONLY" != true && "$BROWSER_MODE" != disabled ]]; then
               domain=$(oc get ingress.config.openshift.io cluster -o jsonpath='{.spec.domain}')
               [[ -n "$domain" ]] || { echo "Missing HCP ingress domain" >&2; exit 1; }
               node=$(oc get namespace edgelm --ignore-not-found \

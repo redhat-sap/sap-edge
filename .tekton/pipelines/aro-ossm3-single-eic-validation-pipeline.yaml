@@ -40,6 +40,7 @@ spec:
       default: "redhat-pull-secret"
     - name: eicAuthSecretName
       type: string
+      default: "eic-auth-secret"
       description: "EIC authentication secret name"
     - name: postgresAdminPasswordSecretName
       type: string
@@ -67,14 +68,16 @@ spec:
       default: "false"
     - name: jiraSecretName
       type: string
+      default: "jira-secret"
       description: "Name of the Kubernetes Secret containing Jira credentials"
     - name: jiraIssueKey
       type: string
+      default: ""
       description: "Jira issue key to update with test results"
     - name: skipEicValidation
       type: string
-      description: "Skip EIC validation and endpoint tests (true/false). When true, skips directly to teardown approval."
       default: "false"
+      description: "Check cluster readiness only, then wait for manual teardown approval. Skip OSSM3, SAP, upgrades, endpoint tests and Jira."
     - name: skipAutomatedTests
       type: string
       description: "Skip automated endpoint tests for manual execution: httpbinipfilter, slvredis, ratelimit-slvredis (true/false)"
@@ -241,11 +244,11 @@ spec:
         - name: postgresAdminPasswordSecretName
           value: $(params.postgresAdminPasswordSecretName)
         - name: deployPostgres
-          value: $(params.deployPostgres)
+          value: $(tasks.preflight-check.results.deployPostgres)
         - name: deployRedis
-          value: $(params.deployRedis)
+          value: $(tasks.preflight-check.results.deployRedis)
         - name: deployQuay
-          value: $(params.deployQuay)
+          value: $(tasks.preflight-check.results.deployQuay)
       workspaces:
         - name: source
           workspace: source
@@ -254,6 +257,8 @@ spec:
       runAfter: [deploy-aro]
       taskRef: { name: aro-validate-and-get-access }
       params:
+        - name: clusterOnly
+          value: $(params.skipEicValidation)
         - name: aroClusterName
           value: $(params.aroClusterName)
         - name: azureSecretName
@@ -271,6 +276,9 @@ spec:
     - name: deploy-quay
       runAfter: [validate-and-get-access]
       when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
         - input: $(params.deployQuay)
           operator: in
           values: ["true"]
@@ -296,6 +304,8 @@ spec:
     - name: preflight-check
       taskRef: { name: ossm3-preflight-check }
       params:
+        - name: hubKubeconfigSecretName
+          value: $(params.hubKubeconfigSecretName)
         - name: platformUpgradeMode
           value: $(params.platformUpgradeMode)
         - name: platformUpgradeVersion
@@ -323,6 +333,10 @@ spec:
     # needs fresh uploads).
     - name: prepare-restricted-resources-prefix
       runAfter: [preflight-check]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
       taskRef: { name: ossm3-prepare-restricted-resources-prefix }
       params:
         - name: obcName
@@ -338,6 +352,10 @@ spec:
     # restricted kubeconfig generated later, after ELM resources are applied.
     - name: sap-browser-access
       runAfter: [validate-and-get-access, prepare-restricted-resources-prefix]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
       taskRef: { name: sap-browser-cluster-access }
       params:
         - name: mode
@@ -466,6 +484,10 @@ spec:
     # wait-eic-zip). The log shows the upload plan.
     - name: wait-elm-zip
       runAfter: [prepare-restricted-resources-prefix]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
       taskRef: { name: ossm3-wait-for-restricted-resources }
       params:
         - name: obcName
@@ -484,6 +506,10 @@ spec:
     # Install Service Mesh 3.x operator on target cluster
     - name: verify-operators
       runAfter: [validate-and-get-access]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
       taskRef: { name: ossm3-verify-operators }
       params:
         - name: hostedClusterName
@@ -500,6 +526,10 @@ spec:
     # EIC bundle follows in apply-eic-resources
     - name: apply-elm-resources
       runAfter: [verify-operators, wait-elm-zip]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
       taskRef: { name: ossm3-download-and-apply-rbac }
       params:
         - name: hostedClusterName
@@ -520,6 +550,10 @@ spec:
     # the EIC namespaces follow in prepare-namespaces-eic)
     - name: prepare-namespaces
       runAfter: [apply-elm-resources]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
       taskRef: { name: ossm3-prepare-namespaces }
       params:
         - name: hostedClusterName
@@ -533,6 +567,10 @@ spec:
     # Configure OpenShift Service Mesh 3.x
     - name: configure-mesh
       runAfter: [prepare-namespaces]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
       taskRef: { name: ossm3-configure-mesh }
       params:
         - name: hostedClusterName
@@ -546,6 +584,10 @@ spec:
     # Generate SA-based restricted kubeconfig for ELM registration
     - name: generate-sa-based-kubeconfig
       runAfter: [configure-mesh]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
       taskRef: { name: ossm3-generate-sa-based-kubeconfig }
       params:
         - name: hostedClusterName
@@ -647,12 +689,10 @@ spec:
           workspace: source
 
     # Approval gate after OSSM3 setup (both passes) and optional Quay deployment
+    # ApprovalTask ignores when on this cluster. Each EIC approval needs the
+    # operator result, which is absent in cluster-only runs.
     - name: approval-elm-eic-iflow-deployed
       runAfter: [deploy-quay, configure-mesh-eic, wait-sap-browser-deploy]
-      when:
-        - input: $(params.skipEicValidation)
-          operator: in
-          values: ["false"]
       taskRef:
         apiVersion: openshift-pipelines.org/v1alpha1
         kind: ApprovalTask
@@ -668,6 +708,7 @@ spec:
             - system:serviceaccount:$(context.pipelineRun.namespace):hcp-sap-browser-runner
         - name: description
           value: |
+            Verified Service Mesh operator $(tasks.verify-operators.results.operator-version).
             ARO cluster and OSSM3 restricted-access setup are complete.
 
             Restricted kubeconfig stored as Secret 'edgelm-kubeconfig-generated-$(params.aroClusterName)'.
@@ -1007,10 +1048,6 @@ spec:
         - test-http-testelster-platform
         - test-slvredis-platform
         - test-ratelimit-slvredis-platform
-      when:
-        - input: $(params.skipEicValidation)
-          operator: in
-          values: ["false"]
       taskRef:
         apiVersion: openshift-pipelines.org/v1alpha1
         kind: ApprovalTask
@@ -1026,6 +1063,7 @@ spec:
             - system:serviceaccount:$(context.pipelineRun.namespace):hcp-sap-browser-runner
         - name: description
           value: |
+            Verified Service Mesh operator $(tasks.verify-operators.results.operator-version).
             Baseline and any requested platform checks have finished. Review results before upgrading EIC.
 
             Cluster: $(params.aroClusterName)
@@ -1198,6 +1236,9 @@ spec:
         - test-slvredis-round2
         - test-ratelimit-slvredis-round2
       when:
+        - input: $(params.jiraIssueKey)
+          operator: notin
+          values: [""]
         - input: $(params.skipEicValidation)
           operator: in
           values: ["false"]
@@ -1248,6 +1289,7 @@ spec:
     # Manual approval step before teardown - this will pause the pipeline
     - name: approval-teardown
       runAfter:
+        - validate-and-get-access
         - update-jira-ticket
       taskRef:
         apiVersion: openshift-pipelines.org/v1alpha1
@@ -1263,21 +1305,15 @@ spec:
             - system:admin
         - name: description
           value: |
-            After approval, auto mode runs MPL diagnostics on shared storage for
-            $(params.sapMplDiagnosticSeconds) seconds before EIC deletion. Diagnostic
-            or cleanup failure keeps the cluster for investigation.
-
-            All endpoint tests completed. Please review results.
-
-            Before approving, open the runtime page in SAP Integration Suite and
-            check that every Edge Integration Cell runtime of this cluster shows
-            a healthy status, with no errors.
-            In auto mode the browser removes the EIC deployment and Edge Node it
-            created after approval. If working manually or the browser handed over,
-            remove the EIC deployment and Edge Node in ELM before approving.
-            
-            ✅ APPROVE: Tear down ARO cluster and Azure resources
-            ❌ REJECT: Keep cluster running (will timeout after 336h and teardown anyway)
+            This run used skipEicValidation=$(params.skipEicValidation).
+            When true, only the cluster was checked. SAP cleanup will not run.
+            Check for existing workloads and Edge Nodes before approving deletion.
+            When false, review the validation results. In manual mode remove the
+            EIC and deregister the Edge Node in ELM before approving.
+            With EIC validation and auto mode enabled, the browser runs MPL diagnostics
+            on shared storage for $(params.sapMplDiagnosticSeconds) seconds after approval,
+            then removes its EIC and Edge Node. Failures block cluster deletion.
+            Approve deleting $(params.aroClusterName) and its Azure resources, including a reused cluster.
         - name: numberOfApprovalsRequired
           value: '1'
         - name: timeout
@@ -1298,7 +1334,7 @@ spec:
         - name: azureSecretName
           value: $(params.azureSecretName)
         - name: hubKubeconfigSecretName
-          value: $(params.hubKubeconfigSecretName)
+          value: $(tasks.preflight-check.results.hubSecret)
       workspaces:
         - name: source
           workspace: source
