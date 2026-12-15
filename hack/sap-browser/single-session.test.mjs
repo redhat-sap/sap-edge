@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { main } from './hcp-pipeline.mjs';
+import { chromiumLaunchOptions, main } from './hcp-pipeline.mjs';
 import { SetupError } from './inputs.mjs';
 import { finishSession } from './session.mjs';
 
@@ -758,4 +758,151 @@ test('failed automatic cleanup reports failed teardown without waiting for manua
   assert.equal(await main(environment(directory, { SAP_MPL_DIAGNOSTIC_SECONDS: '300' }), h.deps), 'failed');
   assert.deepEqual(seen, [300, 'function']);
   assert.equal(await readFile(join(directory, 'teardown-outcome'), 'utf8'), 'failed');
+}));
+
+// No real Slack requests. Keep the fixture separate from any local webhook.
+const slackEnv = {
+  SAP_BROWSER_SLACK_NOTIFY: 'true',
+  SAP_BROWSER_SLACK_WEBHOOK: 'https://hooks.slack.com/services/example',
+  SAP_BROWSER_SLACK_MEMBER_ID: 'U12345678',
+};
+
+test('Slack stays silent with a configured webhook unless explicitly enabled', async () => folderTest(async directory => {
+  for (const flag of [undefined, 'false', 'TRUE', 'yes']) {
+    let calls = 0;
+    const h = harness({
+      cluster: createFakeCluster({ 'approval-teardown': 'True' }),
+      flows: { async deploy(ctx) { await ctx.waitForLogin(); return 'deployed'; } },
+      deps: { async slackPost() { calls++; return { ok: true }; } },
+    });
+    const env = environment(directory, { ...slackEnv, SAP_BROWSER_SLACK_NOTIFY: flag });
+    assert.equal(await main(env, h.deps), 'edge-node-deleted');
+    assert.equal(calls, 0);
+    assert.ok(!h.logs.some(line => line.includes('Slack notification failed')));
+  }
+}));
+
+test('Slack prompts after navigation, on session expiry and once when teardown is pending', async () => folderTest(async directory => {
+  for (const limit of ['', '10']) {
+    const cluster = createFakeCluster();
+    const messages = [];
+    let pendingReads = 0;
+    const h = harness({
+      cluster,
+      flows: {
+        async deploy(ctx) {
+          await ctx.waitForLogin();
+          cluster.setGate('approval-teardown', null);
+          return 'deployed';
+        },
+      },
+      deps: {
+        async slackPost(url, request) {
+          messages.push({ url: url.href, request, calls: [...h.calls] });
+          return { ok: true };
+        },
+      },
+    });
+    h.deps.client.get = async (kind, name) => {
+      if (kind === 'customrun' && ++pendingReads === 4) cluster.setGate('approval-teardown', 'True');
+      return cluster.get(kind, name);
+    };
+    const env = environment(directory, { ...slackEnv, SAP_BROWSER_LOGIN_MINUTES: limit });
+    assert.equal(await main(env, h.deps), 'edge-node-deleted');
+    assert.equal(messages.length, 3);
+    const texts = messages.map(({ url, request }) => {
+      assert.equal(url, slackEnv.SAP_BROWSER_SLACK_WEBHOOK);
+      assert.equal(request.method, 'POST');
+      assert.equal(request.redirect, 'error');
+      assert.ok(request.signal instanceof AbortSignal);
+      const body = JSON.parse(request.body);
+      assert.equal(body.unfurl_links, false);
+      assert.equal(body.unfurl_media, false);
+      assert.match(body.text, /^<@U12345678> /);
+      assert.match(body.text, /HCP · hcp-c1 · PR #7/);
+      assert.match(body.text, /PipelineRun hcp-run-1/);
+      assert.doesNotMatch(body.text, /elm\.example|secret-value|hooks\.slack|restricted-resources/);
+      return body.text;
+    });
+    assert.deepEqual(messages[0].calls.at(-1), ['goto', 'main', ELM]);
+    assert.match(texts[0], /SAP login required/);
+    assert.match(texts[1], /SAP session expired/);
+    for (const text of texts.slice(0, 2)) assert.ok(text.includes(`<${ROUTE_URL.replaceAll('&', '&amp;')}|Open noVNC>`));
+    assert.match(texts[2], /approval-teardown/);
+    assert.doesNotMatch(texts[2], /vnc\.html/);
+    assert.equal(chromiumLaunchOptions(env).env.SAP_BROWSER_SLACK_WEBHOOK, undefined);
+  }
+}));
+
+test('Slack handover omits browser errors and does not approve or finish the run', async () => folderTest(async directory => {
+  const messages = [];
+  const h = harness({
+    cluster: createFakeCluster({ 'approval-teardown': 'True' }),
+    flows: { async deploy() { throw new Error('confidential SAP page content'); } },
+    deps: { async slackPost(url, request) { messages.push(JSON.parse(request.body).text); return { ok: true }; } },
+  });
+  const result = main(environment(directory, { ...slackEnv, SAP_BROWSER_SLACK_MEMBER_ID: '<!channel>' }), h.deps);
+  await waitForState(directory, 'failed');
+  assert.equal(h.browser.closed, false);
+  await finishSession(directory);
+  assert.equal(await result, 'edge-node-deleted');
+  assert.equal(messages.length, 2);
+  assert.match(messages[1], /Manual intervention required/);
+  assert.match(messages[1], /Open noVNC/);
+  assert.doesNotMatch(messages.join(' '), /confidential|!channel/);
+}));
+
+test('Slack is optional and a rejected or unavailable webhook cannot break the run or leak secrets', async () => folderTest(async directory => {
+  for (const [webhook, expectCalls] of [
+    ['', 0], ['https://other.example/services/example', 0], [slackEnv.SAP_BROWSER_SLACK_WEBHOOK, 2],
+  ]) {
+    let calls = 0;
+    const h = harness({
+      cluster: createFakeCluster({ 'approval-teardown': 'True' }),
+      flows: { async deploy(ctx) { await ctx.waitForLogin(); return 'deployed'; } },
+      deps: {
+        async slackPost() {
+          if (++calls === 1) throw new Error(`secret-value ${webhook}`);
+          return { ok: false };
+        },
+      },
+    });
+    assert.equal(await main(environment(directory, { ...slackEnv, SAP_BROWSER_SLACK_WEBHOOK: webhook }), h.deps), 'edge-node-deleted');
+    assert.equal(calls, expectCalls);
+    assert.doesNotMatch(h.logs.join(' '), /secret-value|hooks\.slack|other\.example/);
+    assert.equal(h.logs.filter(line => line.includes('Slack notification failed')).length, webhook ? 2 : 0);
+  }
+}));
+
+test('Slack reports setup failure without a dead noVNC link or a login prompt', async () => folderTest(async directory => {
+  const messages = [];
+  const h = harness({ deps: {
+    async launchBrowser() { throw new Error('private-error'); },
+    async slackPost(url, request) { messages.push(JSON.parse(request.body).text); return { ok: true }; },
+  } });
+  assert.equal(await main(environment(directory, slackEnv), h.deps), 'failed');
+  assert.equal(messages.length, 1);
+  assert.match(messages[0], /automation stopped/);
+  assert.doesNotMatch(messages[0], /private-error|vnc\.html|login required/);
+}));
+
+test('ROSA and ARO HCP login notifications use the correct platform without a configured mention', async () => folderTest(async directory => {
+  for (const [platform, param, label] of [['rosa', 'clusterName', 'ROSA'], ['aro-hcp', 'aroClusterName', 'ARO HCP']]) {
+    const cluster = createFakeCluster({ 'approval-teardown': 'True' });
+    const run = cluster.resources.get('pipelinerun/hcp-run-1');
+    run.spec.params[0].name = param;
+    run.spec.pipelineRef.name = `${platform}-ossm3-single-eic-validation-pipeline`;
+    const messages = [];
+    const h = harness({ cluster, deps: {
+      async slackPost(url, request) { messages.push(JSON.parse(request.body).text); return { ok: true }; },
+    } });
+    const env = environment(directory, {
+      SAP_BROWSER_PLATFORM: platform, DATASTORE_TYPE: 'internal', REGISTRY_SECRET: '',
+      INGRESS_DOMAIN: 'apps.cluster.example.com', ...slackEnv, SAP_BROWSER_SLACK_MEMBER_ID: '',
+    });
+    assert.equal(await main(env, h.deps), 'edge-node-deleted');
+    assert.equal(messages.length, 1);
+    assert.ok(messages[0].includes(`${label} · hcp-c1 · PR #7`));
+    assert.doesNotMatch(messages[0], /<@/);
+  }
 }));

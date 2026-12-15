@@ -103,7 +103,9 @@ export async function waitForApprovalGate(read, {
   intervalMs = 15000,
   onWait,
   waitForPending = false,
+  onPending,
 } = {}) {
+  let pendingReported = false;
   while (true) {
     assertAborted(signal);
     const run = await read('pipelinerun', pipelineRun);
@@ -142,6 +144,10 @@ export async function waitForApprovalGate(read, {
       }
       if (waitForPending) {
         return 'pending';
+      }
+      if (!pendingReported && onPending && !runFinished && condition?.status === 'Unknown') {
+        pendingReported = true;
+        await onPending();
       }
     }
 

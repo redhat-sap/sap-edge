@@ -2411,7 +2411,11 @@ test('deploy_ui5_combobox_and_inline_step1_properties', () => deployUi5('Other',
 test('deploy_rosa_internal_without_shared_storage', () => deployUi5('AWS', ''));
 test('deploy_aro_internal_with_shared_storage', () => deployUi5('Azure', 'azurefile-csi'));
 
-async function deployUi5(provider, storageClass) {
+test('ROSA waits for inline properties and restores cleared host fields after UI5 redraw', () => deployUi5('AWS', '', 'redraw'));
+test('ROSA refills lost values when Next Step leaves Solution Information open', () => deployUi5('AWS', '', 'reject'));
+test('ROSA stops before advancing if UI5 repeatedly clears the key alias', () => deployUi5('AWS', '', 'clear'));
+
+async function deployUi5(provider, storageClass, resetMode) {
   const internal = provider !== 'Other';
   const page = await browser.newPage();
   page.setDefaultTimeout(3000);
@@ -2675,6 +2679,42 @@ async function deployUi5(provider, storageClass) {
         document.querySelector('#shared-fs').click();
       });
     }
+    if (resetMode) {
+      await page.evaluate(mode => {
+        const namespaces = document.querySelector('#namespaces-section');
+        const properties = document.querySelector('#solution-properties-section');
+        const next = document.querySelector('#step1-next');
+        const host = document.querySelector('#vhost');
+        const alias = document.querySelector('#key-alias');
+        // UI5 can render the label and the corresponding input in sibling cells.
+        host.parentElement.outerHTML = '<div class="sapUiFormResGridLbl"><label><bdi>Default Virtual Host:</bdi></label></div>' +
+          '<div class="sapUiFormResGridEl"><input id="vhost"></div>';
+        alias.setAttribute('aria-label', 'Default Virtual Host Key Alias: *');
+        namespaces.remove();
+        document.querySelector('#deployment-name').onblur = () => {
+          setTimeout(() => properties.before(namespaces), 100);
+        };
+        next.dataset.clicks = '0';
+        next.addEventListener('click', () => {
+          next.dataset.clicks = String(Number(next.dataset.clicks) + 1);
+        });
+        if (mode === 'reject') {
+          next.addEventListener('click', () => {
+            document.querySelector('#vhost').value = '';
+            alias.value = '';
+          }, { capture: true, once: true });
+          return;
+        }
+        alias.onblur = () => {
+          if (mode === 'redraw') alias.onblur = null;
+          setTimeout(() => {
+            document.querySelector('#vhost').value = '';
+            alias.value = '';
+          }, 50);
+        };
+      }, resetMode);
+    }
+
     const cell = {
       deployment: 'pr-176-eic',
       eic: {
@@ -2695,7 +2735,18 @@ async function deployUi5(provider, storageClass) {
       files: internal ? {} : { postgresCA, redisCA },
     };
 
-    const resolved = await elmPages.deployEic(page, { clusterName: 'hcp-x', cell });
+    const logs = [];
+    const deploy = () => elmPages.deployEic(page, { clusterName: 'hcp-x', cell, log: line => logs.push(line) });
+    if (resetMode === 'clear') {
+      await assert.rejects(deploy(), /did not retain Default Virtual Host/);
+      assert.equal(await page.locator('#step1-next').getAttribute('data-clicks'), '0');
+      return;
+    }
+    const resolved = await deploy();
+    if (resetMode) {
+      assert.equal(logs.filter(line => line.includes('Re-entering')).length, 1);
+      assert.equal(await page.locator('#step1-next').getAttribute('data-clicks'), resetMode === 'redraw' ? '1' : '2');
+    }
     assert.deepEqual(resolved, { installVersion: '8.49.18', upgradeVersion: '8.49.19' });
     assert.equal(await page.locator('#version-clicked').innerText(), '8.49.18');
     assert.equal(await page.locator('#deployment-name').inputValue(), 'pr-176-eic');

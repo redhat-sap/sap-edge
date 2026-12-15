@@ -63,6 +63,43 @@ For migration, copy the existing runner repository and the ordered `pkg` and
 Task together with the checkout. Rebuild any pinned images containing old
 tenant-specific files. Start a new PipelineRun to read the updated configuration.
 
+## Slack reminders for SAP browser sessions
+
+Slack reminders default to **off** for HCP, ARO, ARO HCP and ROSA. Even with
+`slack-webhook` present, only the exact string `"true"` enables them. For a single
+run, set the following entry in the PipelineRun's `spec.params`.
+
+```yaml
+- name: sapBrowserSlackNotify
+  value: "true"
+```
+
+First check the destination of `slack-webhook` (key `webhook-url`) in the
+PipelineRun namespace. A copy of the scanner webhook posts to the same channel.
+For private reminders, use a dedicated private channel webhook in the pipeline
+namespace. An @mention still sends the message to the whole channel.
+Use a Slack incoming webhook for a channel whose members
+may see cluster names, PR numbers, PipelineRun names and the internal noVNC link.
+If you share a webhook, update both copies when rotating it. Keep the URL out of Git and PipelineRun params.
+
+To mention one person, optionally set `slackMemberId` in `sap-browser-config` to
+their Slack member ID. This setting applies to runs with reminders enabled.
+
+```bash
+oc -n "$PIPELINE_NAMESPACE" patch configmap sap-browser-config --type merge \
+  -p '{"data":{"slackMemberId":"U12345678"}}'
+```
+
+Start a new run with the updated Task and browser code. The initial notification
+arrives after the Route is admitted and Chromium opens the SAP page. Open noVNC
+and sign in through OpenShift OAuth. Later prompts cover SAP session expiry,
+manual handover and the pending teardown approval. Failures such as a browser
+launch error send a notice without a browser link. Teardown stays manual.
+
+Without the Secret, notifications are disabled. Delivery failures only log a
+warning. If you receive no message, check `sap-browser-session` for the Route and
+verify the Secret key and outbound HTTPS access to `hooks.slack.com`.
+
 ## ROSA and standard ARO
 
 The [ROSA example](../../.tekton-examples/rosa-ossm3-single-eic-validation-run.yaml)

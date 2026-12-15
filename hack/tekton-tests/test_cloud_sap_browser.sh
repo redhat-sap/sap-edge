@@ -25,6 +25,7 @@ def values(task):
 runner = "hcp-sap-browser-runner"
 common = {
     "sapBrowserMode": "auto",
+    "sapBrowserSlackNotify": "false",
     "sapBrowserAutoApprove": "true",
     "sapEicInstallVersion": "",
     "sapEicUpgradeVersion": "",
@@ -39,6 +40,7 @@ for platform in ("aro", "aro-hcp", "rosa"):
     assert {key: defaults[key] for key in common} == {**common, "sapBrowserMode": "disabled"}
     tasks = {task["name"]: task for task in pipeline["tasks"]}
     session = values(tasks["sap-browser-session"])
+    assert session["slackNotify"] == "$(params.sapBrowserSlackNotify)"
     if platform in ("aro-hcp", "rosa"):
         assert defaults["sapBrowserHA"] == "false"
         assert session["highAvailability"] == "$(params.sapBrowserHA)"

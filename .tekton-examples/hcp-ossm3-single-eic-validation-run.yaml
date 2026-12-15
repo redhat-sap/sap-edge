@@ -122,6 +122,8 @@ spec:
     #   value: "5"
     - name: sapBrowserMode
       value: "disabled"
+    - name: sapBrowserSlackNotify
+      value: "false"  # Set to "true" only after checking the destination of slack-webhook.
     # - name: sapElmUrl
     #   value: "https://YOUR-TENANT/comsapclmedgelm.comsapclmedgelm/index.html"
     # - name: sapBrowserImage

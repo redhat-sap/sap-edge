@@ -136,6 +136,11 @@ spec:
       type: string
       description: "EIC version for Round 2 upgrade: exact X.Y.Z, X.Y or auto (highest matching release), or empty (none unless sapEicInstallVersion is X.Y or auto)"
       default: ""
+    - name: sapBrowserSlackNotify
+      type: string
+      default: "false"
+      description: Send SAP browser reminders to the namespace Slack webhook only when set to "true".
+
     - name: sapBrowserAutoApprove
       type: string
       description: "When sapBrowserMode is auto, automatically approve approval-elm-eic-iflow-deployed and approval-second-test-round once ready (approval-teardown remains manual)"
@@ -391,6 +396,8 @@ spec:
           value: $(params.sapMplDiagnosticSeconds)
         - name: keepAliveMinutes
           value: $(params.sapBrowserKeepAliveMinutes)
+        - name: slackNotify
+          value: $(params.sapBrowserSlackNotify)
         - name: autoApprove
           value: $(params.sapBrowserAutoApprove)
       # Only the helper code: the rest of the workspace (e.g. kubeconfigs)

@@ -110,6 +110,59 @@ async function resolveLabeledCheckbox(page, labelText) {
   return page.getByRole('checkbox').first();
 }
 
+// UI5 sometimes renders the label in a separate form cell without a "for"
+// attribute. Match the complete label so the host cannot select the alias.
+function virtualHostField(page, label) {
+  const name = new RegExp(`^${label}[\\s:*]*$`, 'i');
+  const adjacent = page.locator('.sapUiFormResGridLbl').filter({ hasText: name })
+    .locator('xpath=following-sibling::*[1]').locator('input:not([type="hidden"])');
+  return page.getByRole('textbox', { name }).or(adjacent).filter({ visible: true });
+}
+
+async function advanceSolutionProperties(page, eic, mainNsBox, log) {
+  const fields = [
+    [virtualHostField(page, 'Default Virtual Host'), eic.virtualHost],
+    [virtualHostField(page, 'Default Virtual Host Key Alias'), eic.keyAlias],
+  ];
+  if (fields.some(([, value]) => !value?.trim())) {
+    throw new SetupError('Missing Default Virtual Host or Default Virtual Host Key Alias.');
+  }
+  const retained = async () => {
+    for (const [box, value] of fields) {
+      if (await box.inputValue() !== value) return false;
+    }
+    return true;
+  };
+
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    if (attempt > 1) log?.('ELM cleared a virtual host field. Re-entering Solution Properties.');
+    for (const [box, value] of fields) {
+      if (await box.inputValue() === value) continue;
+      await box.fill(value);
+      // UI5 commits on focus loss and can redraw both inputs asynchronously.
+      await box.press('Tab');
+    }
+    await page.waitForTimeout(300);
+    if (!await retained()) continue;
+
+    await page.getByRole('button', { name: 'Next Step', exact: true }).click();
+    try {
+      await mainNsBox.waitFor({ state: 'hidden', timeout: 5000 });
+      return;
+    } catch (error) {
+      // Only retry a rejected step if the same form is still open and lost a
+      // value. Never advance a second time on an unrelated validation failure.
+      if (error.name !== 'TimeoutError') throw error;
+      if (!await mainNsBox.isVisible()) return;
+      if (await retained()) {
+        await mainNsBox.waitFor({ state: 'hidden', timeout: 10000 });
+        return;
+      }
+    }
+  }
+  throw new SetupError('ELM did not retain Default Virtual Host and Default Virtual Host Key Alias. Check Solution Information.');
+}
+
 export async function resolveComboTrigger(page, arrowSelector, labelName) {
   if (arrowSelector) {
     const arrow = page.locator(arrowSelector);
@@ -648,13 +701,17 @@ export const elmPages = {
     }
     // If version is empty, keep the preselected version
 
-    // Fill deployment name after solution/version selection so ELM doesn't overwrite it
-    await page.getByRole('textbox', { name: 'Deployment Name', exact: true }).fill(cell.deployment);
+    // Commit the deployment name before UI5 redraws the inline namespace form.
+    const deploymentName = page.getByRole('textbox', { name: 'Deployment Name', exact: true });
+    await deploymentName.fill(cell.deployment);
+    await deploymentName.press('Tab');
 
-    // Step 1: Namespaces & Solution Properties (already inline on Solution Information in ELM;
-    // only click Next Step first when a fixture separates them onto a second screen)
-    const mainNsBox = page.getByRole('textbox', { name: 'Edge Integration Cell (main namespace)', exact: true });
-    if (!await mainNsBox.isVisible()) {
+    // A missing namespace field can mean the inline properties are still
+    // loading. Only advance early for a separate, hidden namespace step.
+    const name = /^Edge Integration Cell \(main namespace\)[\s:*]*$/i;
+    const mainNsBox = page.getByRole('textbox', { name });
+    if (await page.getByRole('textbox', { name, includeHidden: true }).count() &&
+        !await mainNsBox.isVisible() && !await page.getByText('Solution Properties', { exact: true }).first().isVisible()) {
       await page.getByRole('button', { name: 'Next Step', exact: true }).click();
     }
 
@@ -671,12 +728,9 @@ export const elmPages = {
       await page.getByRole('textbox', { name: /Shared File System Storage/i }).first().fill(cell.eic.sharedFsStorageClass);
     }
 
-    await page.getByRole('textbox', { name: 'Default Virtual Host', exact: true }).fill(cell.eic.virtualHost);
-    await page.getByRole('textbox', { name: 'Default Virtual Host Key Alias', exact: true }).fill(cell.eic.keyAlias);
+    await advanceSolutionProperties(page, cell.eic, mainNsBox, log);
 
     // Step 2: Dependencies -> Step 3: Services
-    await page.getByRole('button', { name: 'Next Step', exact: true }).click();
-    await mainNsBox.waitFor({ state: 'hidden', timeout: 15000 });
     await page.getByRole('button', { name: 'Next Step', exact: true }).click();
 
     const servicesNsBox = page.getByRole('textbox', { name: 'Edge Integration Cell Services (main namespace)', exact: true })

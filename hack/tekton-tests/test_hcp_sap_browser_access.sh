@@ -498,6 +498,7 @@ expected_params = {
     "platform": "hcp",
     "ingressDomain": "",
     "sharedFsStorageClass": "",
+    "slackNotify": "false",
     "autoApprove": "false",
     "skipTeardown": "false",
 }
@@ -567,6 +568,7 @@ values = {
     "SAP_BROWSER_PLATFORM": "$(params.platform)",
     "INGRESS_DOMAIN": "$(params.ingressDomain)",
     "SHARED_FS_STORAGE_CLASS": "$(params.sharedFsStorageClass)",
+    "SAP_BROWSER_SLACK_NOTIFY": "$(params.slackNotify)",
     "SAP_BROWSER_AUTO_APPROVE": "$(params.autoApprove)",
     "SKIP_TEARDOWN": "$(params.skipTeardown)",
     "SAP_BROWSER_RESULT_PATH": "$(results.outcome.path)",
@@ -595,7 +597,14 @@ if env.get("SAP_ELM_URL_FROM_SECRET") != elm_url_ref:
 artifact_ref = {"name": "sap-browser-config", "key": "artifacts", "optional": True}
 if env.get("SAP_BROWSER_ARTIFACTS", {}).get("valueFrom", {}).get("configMapKeyRef") != artifact_ref:
     errors.append("SAP_BROWSER_ARTIFACTS must come from sap-browser-config.artifacts")
-expected_names = {"SAP_BROWSER_ARTIFACTS"} | set(values) | set(field_refs) | secret_refs | configmap_refs | {"SAP_ELM_URL_FROM_SECRET"}
+slack_refs = {
+    "SAP_BROWSER_SLACK_WEBHOOK": {"secretKeyRef": {"name": "slack-webhook", "key": "webhook-url", "optional": True}},
+    "SAP_BROWSER_SLACK_MEMBER_ID": {"configMapKeyRef": {"name": "sap-browser-config", "key": "slackMemberId", "optional": True}},
+}
+for name, ref in slack_refs.items():
+    if env.get(name) != {"name": name, "valueFrom": ref}:
+        errors.append(f"{name} must use its optional namespace reference")
+expected_names = set(slack_refs) | {"SAP_BROWSER_ARTIFACTS"} | set(values) | set(field_refs) | secret_refs | configmap_refs | {"SAP_ELM_URL_FROM_SECRET"}
 if set(env) != expected_names:
     errors.append(f"unexpected/missing env: extra {sorted(set(env) - expected_names)}, missing {sorted(expected_names - set(env))}")
 
