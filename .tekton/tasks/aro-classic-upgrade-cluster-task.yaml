@@ -1,0 +1,105 @@
+# SPDX-FileCopyrightText: 2025 SAP edge team
+# SPDX-FileContributor: Manjun Jiao (@mjiao)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: aro-upgrade-cluster
+spec:
+  description: >-
+    Monitor or upgrade standard ARO using the cluster's recommended updates.
+    On a blocker, allow manual intervention until upgradeTimeout.
+  params:
+    - name: aroClusterName
+      type: string
+      description: "ARO cluster name"
+    - name: azureSecretName
+      type: string
+      description: "Name of the Kubernetes Secret containing Azure service principal credentials and ARO resource group"
+      default: "azure-sp-secret"
+    - name: targetVersionPrefix
+      type: string
+      description: "Target OpenShift stream X.Y or exact version X.Y.Z"
+    - name: upgradeChannel
+      type: string
+      description: "Upgrade channel override (e.g. 'fast-4.22'). If empty, defaults to stable-X.Y."
+      default: ""
+    - name: mode
+      type: string
+      default: "auto"
+      description: auto submits recommended updates, manual only monitors
+    - name: upgradeTimeout
+      type: string
+      default: "12h"
+      description: Maximum wait for updates and intervention, in hours or minutes
+    - name: verifyMesh
+      type: string
+      default: "false"
+      description: Require OSSM3 and ingress readiness during EIC validation
+  results:
+    - name: upgrade-version
+      description: "Verified platform version"
+  workspaces:
+    - name: source
+  steps:
+    - name: upgrade-cluster
+      image: registry.access.redhat.com/ubi9/ubi
+      timeout: "335h"
+      workingDir: $(workspaces.source.path)
+      env:
+        - name: MODE
+          value: "$(params.mode)"
+        - name: UPGRADE_TIMEOUT
+          value: "$(params.upgradeTimeout)"
+        - name: VERIFY_MESH
+          value: "$(params.verifyMesh)"
+        - name: PLATFORM
+          value: aro
+        - name: ARO_CLUSTER_NAME
+          value: "$(params.aroClusterName)"
+        - name: TARGET_VERSION_PREFIX
+          value: "$(params.targetVersionPrefix)"
+        - name: UPGRADE_CHANNEL
+          value: "$(params.upgradeChannel)"
+      envFrom:
+        - secretRef:
+            name: $(params.azureSecretName)
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+
+        echo "=========================================="
+        echo "ARO Cluster Upgrade Task"
+        echo "=========================================="
+        echo "Cluster: ${ARO_CLUSTER_NAME}"
+        echo "Target Version Prefix: ${TARGET_VERSION_PREFIX}"
+        echo "=========================================="
+
+        # Install required tools
+        echo "📦 Installing dependencies..."
+        rpm --import https://packages.microsoft.com/keys/microsoft.asc
+        dnf install -y https://packages.microsoft.com/config/rhel/9.0/packages-microsoft-prod.rpm
+        dnf clean all
+        dnf install -y azure-cli tar jq make libicu python3
+
+        echo "📦 Installing OpenShift CLI..."
+        curl -fsSL https://mirror.openshift.com/pub/openshift-v4/clients/ocp/latest/openshift-client-linux.tar.gz | tar -xz -C /usr/local/bin oc
+
+        # Azure login and get cluster credentials
+        echo "🔐 Logging into Azure..."
+        make azure-login
+        make azure-set-subscription
+
+        CLUSTER_URL=$(make --no-print-directory aro-cluster-url | tail -1)
+        CREDENTIALS_JSON=$(make --no-print-directory aro-credentials | grep -v "Variable is not defined" | grep -v "Not all required variables are defined" | grep -v "az aro list-credentials")
+        USERNAME=$(echo "$CREDENTIALS_JSON" | jq -r '.kubeadminUsername')
+        PASSWORD=$(echo "$CREDENTIALS_JSON" | jq -r '.kubeadminPassword')
+
+        echo "🔗 Logging into cluster..."
+        export KUBECONFIG=/tmp/aro-upgrade-kubeconfig
+        oc login "$CLUSTER_URL" -u "$USERNAME" -p "$PASSWORD" --insecure-skip-tls-verify=true
+
+        [[ "$UPGRADE_TIMEOUT" =~ ^[1-9][0-9]*[hm]$ ]] || { echo "Invalid upgrade timeout" >&2; exit 1; }
+        timeout --kill-after=30s "$UPGRADE_TIMEOUT" python3 -I -u hack/platform_upgrade.py "$(results.upgrade-version.path)"

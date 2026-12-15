@@ -142,7 +142,7 @@ esac
 STUB
 chmod +x "$work/az" "$work/oc" "$work/curl"
 
-python3 -I extract_task_script.py ../../.tekton/tasks/aro-hcp-deploy-task.yaml \
+python3 -I extract_task_script.py ../../.tekton/tasks/aro-deploy-task.yaml \
   --step check-workers --param aroClusterName="$ARO_CLUSTER_NAME" --param runId="$RUN_ID" > "$work/check"
 
 run_hcp() {
@@ -261,7 +261,7 @@ STUB
 )
 
 # Each Edge LM round runs after an approval, possibly days after provisioning.
-python3 -I extract_task_script.py ../../.tekton/tasks/aro-hcp-edgelm-validate-task.yaml \
+python3 -I extract_task_script.py ../../.tekton/tasks/aro-edgelm-validate-task.yaml \
   --step check-edgelm --param aroClusterName="$ARO_CLUSTER_NAME" --param runId="$RUN_ID" > "$work/edgelm"
 export EXPECTED_POD_COUNT=3 SUMMARY_RESULT="$work/summary"
 export PODS=$'agent|Running|True|\nmanager|Running|True|\nsetup|Succeeded|False|'
@@ -299,12 +299,14 @@ from glob import glob
 import yaml
 
 for directory in ("../../.tekton-examples", "../../.tekton"):
-    for path in glob(f"{directory}/aro-hcp-*-validation-run.yaml"):
+    for path in glob(f"{directory}/aro-*-validation-run.yaml"):
+        if "/aro-classic-" in path:
+            continue
         with open(path, encoding="utf-8") as f:
             run = yaml.safe_load(f)
         assert run["metadata"]["annotations"]["pipelinesascode.tekton.dev/cancel-in-progress"] == "true", path
 
-with open("../../.tekton/pipelines/aro-hcp-edgelm-validation-pipeline.yaml", encoding="utf-8") as f:
+with open("../../.tekton/pipelines/aro-edgelm-validation-pipeline.yaml", encoding="utf-8") as f:
     spec = yaml.safe_load(f)["spec"]
 params = {p["name"]: p for p in spec["params"]}
 assert params["skipEdgelmValidation"]["default"] == "false"

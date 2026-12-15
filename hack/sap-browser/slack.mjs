@@ -16,7 +16,7 @@ export function slackNotifier({ webhook, memberId, platform, clusterName, pipeli
   logError, post = fetch }) {
   if (!webhook) return async () => {};
   const mention = /^[UW][A-Z0-9]{8,}$/.test(memberId ?? '') ? `<@${memberId}> ` : '';
-  const label = { hcp: 'HCP', rosa: 'ROSA', aro: 'ARO', 'aro-hcp': 'ARO HCP' }[platform];
+  const label = { hcp: 'HCP', rosa: 'ROSA', aro: 'ARO Classic', 'aro-hcp': 'ARO HCP' }[platform];
   const pr = deploymentPrefix?.match(/^pr-(\d+)$/)?.[1];
   return async (event, part, routeUrl) => {
     try {

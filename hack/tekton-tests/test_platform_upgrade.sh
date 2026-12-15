@@ -217,12 +217,16 @@ class TestWiring(unittest.TestCase):
 
     def test_pipeline_order(self):
         for provider in ("aro", "rosa"):
-            base = f"{provider}-ossm3-single-eic-validation"
+            prefix = "aro-classic" if provider == "aro" else provider
+            base = f"{prefix}-ossm3-single-eic-validation"
             pipeline = spec(f".tekton/pipelines/{base}-pipeline.yaml")
             example = spec(f".tekton-examples/{base}-run.yaml")
-            self.assertEqual(next(p["value"] for p in example["params"] if p["name"] == "platformUpgradeMode"), "disabled")
+            params = {p["name"]: p["value"] for p in example["params"]}
+            self.assertEqual(params["platformUpgradeMode"], "auto" if provider == "rosa" else "disabled")
+            if provider == "rosa":
+                self.assertEqual(params["skipEicValidation"], "true")
             tasks = {item["name"]: item for item in pipeline["tasks"]}
-            task = spec(f".tekton/tasks/{provider}-upgrade-cluster-task.yaml")
+            task = spec(f".tekton/tasks/{prefix}-upgrade-cluster-task.yaml")
             step = task["steps"][0]
             env = {e["name"]: e.get("value") for e in step["env"]}
             self.assertEqual(env["PLATFORM"], provider)

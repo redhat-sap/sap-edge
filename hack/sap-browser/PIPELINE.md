@@ -65,7 +65,8 @@ tenant-specific files. Start a new PipelineRun to read the updated configuration
 
 ## Slack reminders for SAP browser sessions
 
-Slack reminders default to **off** for HCP, ARO, ARO HCP and ROSA. Even with
+The Pipeline parameter defaults to **off**. The ARO HCP and ROSA single-EIC
+examples explicitly enable reminders. Even with
 `slack-webhook` present, only the exact string `"true"` enables them. For a single
 run, set the following entry in the PipelineRun's `spec.params`.
 
@@ -96,6 +97,17 @@ and sign in through OpenShift OAuth. Later prompts cover SAP session expiry,
 manual handover and the pending teardown approval. Failures such as a browser
 launch error send a notice without a browser link. Teardown stays manual.
 
+For ARO HCP, ARO Classic and ROSA single-EIC runs with `skipEicValidation: "true"`,
+the browser never starts. With Slack enabled, [notify-cluster-teardown](../../.tekton/tasks/notify-cluster-teardown-task.yaml)
+runs alongside `approval-teardown` and checks the PipelineRun UID and CustomRun
+owner. It waits up to two minutes for a pending status, sends one reminder and exits.
+Skipped, cancelled, approved and rejected gates produce no message. The reminder
+does not approve deletion. Review existing workloads and Edge Nodes before approving.
+
+Install the updated Pipeline and Task together and keep both `taskRunSpecs` from
+the example. The reminder uses the existing runner to read the two resources.
+No browser image build, SAP login or noVNC link is involved in cluster-only runs.
+
 Without the Secret, notifications are disabled. Delivery failures only log a
 warning. If you receive no message, check `sap-browser-session` for the Route and
 verify the Secret key and outbound HTTPS access to `hooks.slack.com`.
@@ -124,17 +136,19 @@ Bundle reuse requires a ZIP matching the new deployment name and installed versi
 ## ROSA and standard ARO
 
 The [ROSA example](../../.tekton-examples/rosa-ossm3-single-eic-validation-run.yaml)
-and [ARO Classic example](../../.tekton-examples/aro-ossm3-single-eic-validation-run.yaml)
+and [ARO Classic example](../../.tekton-examples/aro-classic-ossm3-single-eic-validation-run.yaml)
 enable `sapBrowserMode: "auto"`. Both pipeline definitions default to
-`disabled` for existing manual runs. The [ARO HCP example](../../.tekton-examples/aro-hcp-ossm3-single-eic-validation-run.yaml)
-also enables SAP browser automation, internal services and the Azure load
-balancer. It uses a run-specific restricted Secret and temporary admin credentials.
+`disabled` for existing manual runs. The [ARO HCP example](../../.tekton-examples/aro-ossm3-single-eic-validation-run.yaml)
+and ROSA example set both skip flags to `"true"`. Set both to `"false"` to run
+the full validation. On ROSA, set `platformUpgradeMode` to `"disabled"` first
+unless you intend to request an upgrade to 5.0. ARO HCP uses a run-specific
+restricted Secret and temporary admin credentials.
 See [ARO HCP setup and upgrades](../../bicep/aro-hcp.md#sap-browser-and-platform-upgrades).
 
 1. Install the updated pipeline and task definitions in the pipeline namespace.
    Apply `hack/sap-browser/hcp-runner-rbac.yaml` and configure `sap-elm-url`
-   (key `url`) or pass `sapElmUrl`. Keep the example's `taskRunSpecs` so only
-   the browser session runs as `hcp-sap-browser-runner`.
+   (key `url`) or pass `sapElmUrl`. Keep the example's `taskRunSpecs` for
+   the browser session and the cluster-only reminder.
 2. Keep `deployPostgres`, `deployRedis` and `deployQuay` set to `"false"`.
    ELM uses **Internal** for both database and datastore and leaves their
    storage classes blank. **Replicate Container Images** stays off. No target

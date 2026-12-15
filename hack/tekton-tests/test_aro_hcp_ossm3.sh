@@ -13,13 +13,13 @@ export PATH="$work:$PATH" LOG="$work/calls" TARGET_CONFIG="$work/config"
 export RUN_ID=12345678-9abc-4def-8123-456789abcdef
 export PUBLIC_DNS=false DOMAIN=apps.example.test GATEWAYS=192.0.2.1
 tasks=../../.tekton/tasks
-python3 -I extract_task_script.py "$tasks/aro-hcp-ossm3-access-task.yaml" \
+python3 -I extract_task_script.py "$tasks/aro-ossm3-access-task.yaml" \
   --step publish-access --param aroClusterName=test-hcp --param runId="$RUN_ID" > "$work/publish"
-python3 -I extract_task_script.py "$tasks/aro-hcp-ossm3-cleanup-task.yaml" \
+python3 -I extract_task_script.py "$tasks/aro-ossm3-cleanup-task.yaml" \
   --workspace-dir source="$work" --param runId="$RUN_ID" > "$work/cleanup"
 
 export BASELINE_CONFIG="$work/baseline"
-python3 -I extract_task_script.py "$tasks/aro-hcp-upgrade-cluster-task.yaml" \
+python3 -I extract_task_script.py "$tasks/aro-upgrade-cluster-task.yaml" \
   --step check-workers --param runId="$RUN_ID" --param aroClusterName=test-hcp \
   --param azureSecretName=test --param aroLocation=westeurope --param mode=auto \
   --param targetVersionPrefix=5.0 --param upgradeTimeout=12h > "$work/check-workers"
@@ -51,7 +51,7 @@ chmod +x "$work/oc"
 
 python3 -I - > "$work/preflight" <<'PY'
 import yaml
-with open("../../.tekton/pipelines/aro-hcp-ossm3-single-eic-validation-pipeline.yaml", encoding="utf-8") as f:
+with open("../../.tekton/pipelines/aro-ossm3-single-eic-validation-pipeline.yaml", encoding="utf-8") as f:
     tasks = yaml.safe_load(f)["spec"]["tasks"]
 task = next(t for t in tasks if t["name"] == "preflight-check")
 print(task["taskSpec"]["steps"][0]["script"])
@@ -151,7 +151,7 @@ assert_file_contains "$LOG" "delete configmap cluster-info-$RUN_ID"
 python3 -I - <<'PY'
 import yaml
 
-with open("../../.tekton/pipelines/aro-hcp-ossm3-single-eic-validation-pipeline.yaml", encoding="utf-8") as f:
+with open("../../.tekton/pipelines/aro-ossm3-single-eic-validation-pipeline.yaml", encoding="utf-8") as f:
     spec = yaml.safe_load(f)["spec"]
 tasks = {t["name"]: t for t in spec["tasks"]}
 uid = "$(context.pipelineRun.uid)"
@@ -236,12 +236,11 @@ assert tasks["refresh-platform-configmap"]["when"] == tasks["upgrade-platform"][
 for gate in ("approval-elm-eic-iflow-deployed", "approval-second-test-round", "approval-teardown"):
     runner = "system:serviceaccount:$(context.pipelineRun.namespace):hcp-sap-browser-runner"
     assert (runner in params(tasks[gate])["approvers"]) == (gate != "approval-teardown")
-with open("../../.tekton-examples/aro-hcp-ossm3-single-eic-validation-run.yaml", encoding="utf-8") as f:
+with open("../../.tekton-examples/aro-ossm3-single-eic-validation-run.yaml", encoding="utf-8") as f:
     run = yaml.safe_load(f)["spec"]
 assert params(run)["pullSecretName"] == "mj-pull-secret"
-assert params(run)["skipEicValidation"] == params(run)["skipAutomatedTests"] == "false"
+assert params(run)["skipEicValidation"] == params(run)["skipAutomatedTests"] == "true"
 assert params(run)["sapBrowserMode"] == "auto" and params(run)["platformUpgradeMode"] == "disabled"
-assert run["taskRunSpecs"] == [{"pipelineTaskName": "sap-browser-session", "serviceAccountName": "hcp-sap-browser-runner"}]
 cleanup, revoke = spec["finally"]
 assert revoke["name"] == "revoke-sap-browser-access"
 assert cleanup["taskRef"]["name"] == "aro-hcp-ossm3-cleanup"

@@ -1,30 +1,29 @@
-# SPDX-FileCopyrightText: 2025 SAP edge team
-# SPDX-FileContributor: Manjun Jiao (@mjiao)
-#
+# SPDX-FileCopyrightText: 2026 SAP edge team
 # SPDX-License-Identifier: Apache-2.0
 
 ---
 apiVersion: tekton.dev/v1
 kind: PipelineRun
 metadata:
-  generateName: aro-ossm3-single-eic-validation-pr{{ pull_request_number }}-
+  generateName: aro-hcp-ossm3-single-eic-validation-pr{{ pull_request_number }}-
   annotations:
-    pipelinesascode.tekton.dev/on-event: "[pull_request]"   # only PRs
+    pipelinesascode.tekton.dev/on-event: "[pull_request]"
     pipelinesascode.tekton.dev/on-target-branch: "[main]"
-    pipelinesascode.tekton.dev/task: "[./.tekton/tasks/git-clone.yaml, ./.tekton/tasks/ossm3-preflight-check-task.yaml, ./.tekton/tasks/aro-validate-task.yaml, ./.tekton/tasks/ossm3-verify-operators-task.yaml, ./.tekton/tasks/ossm3-download-and-apply-rbac-task.yaml, ./.tekton/tasks/ossm3-prepare-namespaces-task.yaml, ./.tekton/tasks/ossm3-configure-mesh-task.yaml, ./.tekton/tasks/ossm3-generate-sa-based-kubeconfig-task.yaml, ./.tekton/tasks/ossm3-watch-eic-upgrade-resources-task.yaml, ./.tekton/tasks/sap-browser-image-task.yaml, ./.tekton/tasks/sap-browser-cluster-access-task.yaml, ./.tekton/tasks/hcp-sap-browser-task.yaml, ./.tekton/tasks/hcp-wait-sap-browser-deploy-task.yaml, ./.tekton/tasks/aro-upgrade-cluster-task.yaml]"
-    pipelinesascode.tekton.dev/max-keep-runs: "1"
     pipelinesascode.tekton.dev/cancel-in-progress: "true"
+    pipelinesascode.tekton.dev/task: "[./.tekton/tasks/git-clone.yaml, ./.tekton/tasks/aro-deploy-task.yaml, ./.tekton/tasks/aro-ossm3-access-task.yaml, ./.tekton/tasks/ossm3-verify-operators-task.yaml, ./.tekton/tasks/sap-browser-image-task.yaml, ./.tekton/tasks/sap-browser-cluster-access-task.yaml, ./.tekton/tasks/hcp-sap-browser-task.yaml, ./.tekton/tasks/hcp-wait-sap-browser-deploy-task.yaml, ./.tekton/tasks/notify-cluster-teardown-task.yaml, ./.tekton/tasks/aro-upgrade-cluster-task.yaml]"
 spec:
   pipelineRef:
-    name: aro-ossm3-single-eic-validation-pipeline
-  # Apply hack/sap-browser/hcp-runner-rbac.yaml in the pipeline namespace first.
+    name: aro-hcp-ossm3-single-eic-validation-pipeline
+  # Install hack/sap-browser/hcp-runner-rbac.yaml in the Tekton namespace.
   taskRunSpecs:
     - pipelineTaskName: sap-browser-session
       serviceAccountName: hcp-sap-browser-runner
+    - pipelineTaskName: notify-cluster-teardown
+      serviceAccountName: hcp-sap-browser-runner
   timeouts:
-    pipeline: "336h"      # Total pipeline timeout (14 days)
-    tasks: "335h"         # Individual task timeout (tasks + finally must be <= pipeline)
-    finally: "60m"        # Finally tasks timeout
+    pipeline: "342h"
+    tasks: "341h"
+    finally: "1h"
   params:
     - name: repoUrl
       value: "{{ repo_url }}"
@@ -32,34 +31,29 @@ spec:
       value: "{{ revision }}"
     - name: pullRequestNumber
       value: "{{ pull_request_number }}"
-    - name: aroLocation
-      value: "northeurope"
     - name: aroClusterName
-      value: "eic-on-ocp-demo"
-    - name: aroVersion
-      value: "4.21.22"
-    # Hub cluster that stores the ELM access Secret
-    # eic-credentials-aro-<cluster> (in the namespace of the kubeconfig's
-    # context), where ELM reads it from
-    - name: hubKubeconfigSecretName
-      value: "eic-kubeconfig"
+      value: "aro-hcp-eic-pr{{ pull_request_number }}"
     - name: azureSecretName
-      value: "mj-azure-sp"
+      value: azure-hcp-sp-secret
     - name: pullSecretName
-      value: "mj-pull-secret"
-    - name: eicAuthSecretName
-      value: "eic-auth-secret"
+      value: mj-pull-secret  # Red Hat operator images, independent of ELM registry replication.
+    - name: aroLocation
+      value: westeurope
+    - name: aroVersion
+      value: "4.22"
+    - name: nodePoolVersion
+      value: "4.22.25"
+    - name: workerVmSize
+      value: Standard_D8s_v6
+    - name: workerCount
+      value: "2"  # Two 8-vCPU workers use 16 Dsv6 vCPUs.
+    - name: skipEicValidation
+      value: "true"  # true checks only the cluster and workers before manual teardown approval.
+    - name: skipAutomatedTests
+      value: "true"  # true runs only /http/test1 and /http/testelster in each test round.
     # Internal PostgreSQL and Redis, no registry replication.
     - name: sapSharedFsStorageClass
       value: "azurefile-csi"  # Empty disables shared storage.
-    - name: deployPostgres
-      value: "false"
-    - name: deployRedis
-      value: "false"
-    - name: deployQuay
-      value: "false"
-    - name: publicDNS
-      value: "false"
     # SAP Browser and EIC versions
     # Log in via the Route in sap-browser-session. Set Secret sap-elm-url (key url).
     # Set sap-browser-config.artifacts for iFlows and repository for image builds.
@@ -67,8 +61,10 @@ spec:
       value: "5"  # Use "300" for five minutes on shared storage.
     - name: sapBrowserMode
       value: "auto"
+    - name: sapBrowserHA
+      value: "false"  # Register the test Edge Node in non-HA mode.
     - name: sapBrowserSlackNotify
-      value: "false"  # Set to "true" only after checking the destination of slack-webhook.
+      value: "true"  # Set to "true" only after checking the destination of slack-webhook.
     - name: sapBrowserAutoApprove
       value: "true"  # Deployment and Round 2 only. Teardown remains manual.
     # - name: sapBrowserImage
@@ -76,39 +72,30 @@ spec:
     # Leave both versions empty for ELM defaults, or pin both to exact versions.
     # Set only the install version to "auto" to install the previous release and upgrade to the newest.
     - name: sapEicInstallVersion
-      value: ""
+      value: "8.49.18"
     - name: sapEicUpgradeVersion
-      value: ""
+      value: "8.49.19"
     # Optional platform upgrade and extra endpoint tests before the EIC upgrade.
     - name: platformUpgradeMode
       value: "disabled"  # disabled, auto (request updates), manual (observe only)
     - name: platformUpgradeVersion
-      value: ""  # Required for auto/manual. Use X.Y or X.Y.Z.
+      value: "5.0"  # Required for auto/manual. Use X.Y or X.Y.Z.
     - name: platformUpgradeTimeout
       value: "12h"
-    - name: skipEicValidation
-      value: "false"  # true checks only the cluster and workers before manual teardown approval.
-    - name: skipAutomatedTests
+    - name: ossm3Channel
+      value: stable-3.4
+    - name: obcName
+      value: sap-eic-restricted-cluster-config-resources
+    - name: s3Prefix
+      value: "restricted-resources/aro-hcp-eic-pr{{ pull_request_number }}/"
+    - name: eicAuthSecretName
+      value: eic-auth-secret
+    - name: publicDNS
       value: "false"
     - name: jiraSecretName
       value: "jira-secret-mj"
     - name: jiraIssueKey
-      value: "SAPOCP-2286"
-    # Worker nodes are sized (Standard_D8s_v3 x3) to host ELM/EIC,
-    # so keep master nodes unschedulable (control-plane only).
-    - name: enableMasterScheduling
-      value: "false"
-    # --- OSSM3 parameters ---
-    - name: ossm3Channel
-      value: "stable-3.2"
-    - name: obcName
-      value: "sap-eic-restricted-cluster-config-resources"
-    # One folder per cluster: the pipeline archives earlier zips into archive/,
-    # creates elm/ and edge-icell/, waits for the ELM zip, then (after
-    # registration and EIC deployment in ELM) applies & archives the EIC zip so
-    # edge-icell/ is empty for any Round 2 EIC upgrade bundle.
-    - name: s3Prefix
-      value: "restricted-resources/eic-on-ocp-demo/"
+      value: "SAPOCP-2286"  # Leave empty to skip Jira comments.
   workspaces:
     - name: source
       volumeClaimTemplate:

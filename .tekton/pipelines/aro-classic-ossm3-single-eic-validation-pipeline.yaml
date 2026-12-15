@@ -1,0 +1,1389 @@
+# SPDX-FileCopyrightText: 2025 SAP edge team
+# SPDX-FileContributor: Manjun Jiao (@mjiao)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: aro-ossm3-single-eic-validation-pipeline
+  annotations:
+    description: "Complete SAP Edge Integration Cell validation pipeline: deploys ARO with optional Azure services (PostgreSQL, Redis, Quay Storage via Bicep), optional Quay registry operator, applies the OSSM3 restricted-resources in two passes (ELM bundle first, EIC bundle after the Edge Node is registered), runs comprehensive endpoint tests, and tears down infrastructure"
+spec:
+  params:
+    - name: repoUrl
+      type: string
+    - name: revision
+      type: string
+    - name: pullRequestNumber
+      type: string
+      description: "Pull request number"
+      default: ""
+    - name: aroLocation
+      type: string
+      description: "ARO location"
+      default: "northeurope"
+    - name: aroClusterName
+      type: string
+      description: "ARO cluster name"
+    - name: aroVersion
+      type: string
+      description: "ARO version"
+      default: "4.15.35"
+    - name: azureSecretName
+      type: string
+      description: "Name of the Kubernetes Secret containing Azure service principal credentials, ARO resource group, and ARO domain"
+      default: "azure-sp-secret"
+    - name: pullSecretName
+      type: string
+      description: "Name of the Kubernetes Secret containing Red Hat pull secret"
+      default: "redhat-pull-secret"
+    - name: eicAuthSecretName
+      type: string
+      default: "eic-auth-secret"
+      description: "EIC authentication secret name"
+    - name: postgresAdminPasswordSecretName
+      type: string
+      description: "Name of the Kubernetes Secret containing PostgreSQL admin password"
+      default: "azure-postgres-admin-password"
+    - name: quayAdminPasswordSecretName
+      type: string
+      description: "Name of the Kubernetes Secret containing Quay admin password and email"
+      default: "quay-admin-secret"
+    - name: deployPostgres
+      type: string
+      description: "Whether to deploy PostgreSQL (true/false)"
+      default: "false"
+    - name: deployRedis
+      type: string
+      description: "Whether to deploy Redis (true/false)"
+      default: "false"
+    - name: deployQuay
+      type: string
+      description: "Whether to deploy Quay storage (true/false)"
+      default: "true"
+    - name: publicDNS
+      type: string
+      description: "Use public DNS"
+      default: "false"
+    - name: jiraSecretName
+      type: string
+      default: "jira-secret"
+      description: "Name of the Kubernetes Secret containing Jira credentials"
+    - name: jiraIssueKey
+      type: string
+      default: ""
+      description: "Jira issue key to update with test results"
+    - name: skipEicValidation
+      type: string
+      default: "false"
+      description: "Check cluster readiness only, then wait for manual teardown approval. Skip OSSM3, SAP, upgrades, endpoint tests and Jira."
+    - name: skipAutomatedTests
+      type: string
+      description: "Skip automated endpoint tests for manual execution: httpbinipfilter, slvredis, ratelimit-slvredis (true/false)"
+      default: "false"
+    - name: hubKubeconfigSecretName
+      type: string
+      description: "Optional Secret in the pipeline namespace with the kubeconfig (key kubeconfig, config or value) of another cluster that stores the access Secret eic-credentials-aro-<cluster>; empty (default): the pipeline namespace on the pipeline cluster"
+      default: ""
+    # --- OSSM3 parameters ---
+    - name: ossm3Channel
+      type: string
+      description: "OLM subscription channel for the OSSM3 operator"
+      default: "stable-3.2"
+    - name: obcName
+      type: string
+      description: "Name of the ObjectBucketClaim (OBC) for downloading restricted-access RBAC resources from S3"
+      default: "sap-eic-restricted-cluster-config-resources"
+    - name: s3Prefix
+      type: string
+      description: "S3 key prefix of this deployment's restricted-resources folders (e.g. restricted-resources/<aroClusterName>/)"
+      default: "restricted-resources/"
+    - name: elmZipFolders
+      type: string
+      description: "ELM zip folder under s3Prefix. The pipeline creates it, waits until it holds a zip (wait-elm-zip) and applies only it in the first pass (apply-elm-resources)."
+      default: "elm"
+    - name: eicZipFolders
+      type: string
+      description: "EIC zip folder under s3Prefix (uploaded after the Edge Node is registered and EIC is deployed in ELM). The pipeline creates it, waits until it holds a zip (wait-eic-zip) and applies only it in the second pass (apply-eic-resources)."
+      default: "edge-icell"
+    - name: enableMasterScheduling
+      type: string
+      description: "Whether to make master nodes schedulable (true) or leave them unschedulable (false). Set to false when worker nodes provide enough capacity."
+      default: "true"
+
+    - name: platformUpgradeMode
+      type: string
+      default: "disabled"
+      description: "disabled, auto (recommended updates only), or manual (observe an operator-led upgrade)"
+    - name: platformUpgradeVersion
+      type: string
+      default: ""
+      description: "Required for auto and manual. Use X.Y for a stream or X.Y.Z for an exact release."
+    - name: platformUpgradeTimeout
+      type: string
+      default: "12h"
+      description: "Time allowed for platform upgrade and manual intervention, e.g. 12h or 90m"
+
+    # --- SAP browser automation (optional) ---
+    - name: sapBrowserMode
+      type: string
+      description: "Set deployPostgres, deployRedis and deployQuay to false for auto. Optional Playwright browser for the ELM and Integration Suite steps: disabled (default; everything by hand), inspect (log in, then record the screens with Playwright Inspector) or auto (Playwright adds the Edge Node, puts the zips into the S3 folders, deploys EIC and the test iFlows, and deletes the Edge Node at teardown. Unconfirmed cleanup blocks cluster destruction). Needs the taskRunSpecs of the run file; the approvals stay"
+      default: "disabled"
+    - name: sapBrowserImage
+      type: string
+      description: "SAP browser runner image to use as is; empty (default): sap-browser-image builds it from hack/sap-browser/Containerfile into eic's Quay when its content-hash tag is missing"
+      default: ""
+    - name: sapElmUrl
+      type: string
+      description: "Direct SAP Edge Lifecycle Management HTTPS URL; defaults to the url key of Secret sap-elm-url"
+      default: ""
+    - name: sapBrowserHA
+      type: string
+      description: "Register the Edge Node as highly available in ELM (independent of PostgreSQL HA)"
+      default: "false"
+    - name: sapBrowserSessionMinutes
+      type: string
+      description: "Optional upper bound in minutes for the browser session (1-20160); empty (default): no extra bound, runs until the teardown part ends or the run stops"
+      default: ""
+    - name: sapBrowserLoginMinutes
+      type: string
+      description: "Optional limit in minutes for the interactive OpenShift and SAP login; empty (default): no extra bound, waits until login finishes or the run stops"
+      default: ""
+    - name: sapMplDiagnosticSeconds
+      type: string
+      description: "Seconds to monitor MPL diagnostics before Stop when shared storage is configured (1-600)"
+      default: "5"
+    - name: sapBrowserKeepAliveMinutes
+      type: string
+      description: "Minutes between ELM keep-alive checks in a separate tab while idle in the single browser session (1-1440)"
+      default: "10"
+    - name: oauthProxyImage
+      type: string
+      description: "OpenShift OAuth proxy image that protects the browser Route (registry.redhat.io: the pipeline cluster may have no internal image registry)"
+      default: "registry.redhat.io/openshift4/ose-oauth-proxy-rhel9:v4.20"
+    - name: sapEicSolution
+      type: string
+      description: "Solution the browser selects in ELM for the EIC deployment"
+      default: "Edge Integration Cell (dev)"
+    - name: sapEicKeyAlias
+      type: string
+      description: "Default virtual host key alias of the EIC deployment"
+      default: "slv-ic"
+    - name: sapEicInstallVersion
+      type: string
+      description: "EIC version the browser deploys: exact X.Y.Z, X.Y or auto (2nd-highest release install + highest Round 2 upgrade), or empty (ELM preselected). Hands over if unresolvable"
+      default: ""
+    - name: sapEicUpgradeVersion
+      type: string
+      description: "EIC version for Round 2 upgrade: exact X.Y.Z, X.Y or auto (highest matching release), or empty (none unless sapEicInstallVersion is X.Y or auto)"
+      default: ""
+    - name: sapBrowserSlackNotify
+      type: string
+      default: "false"
+      description: Send SAP browser reminders or a cluster-only teardown reminder to Slack when set to "true".
+
+    - name: sapBrowserAutoApprove
+      type: string
+      description: "When sapBrowserMode is auto, automatically approve approval-elm-eic-iflow-deployed and approval-second-test-round once ready (approval-teardown remains manual)"
+      default: "true"
+
+    - name: sapSharedFsStorageClass
+      type: string
+      description: "Shared file system class for EIC on ARO. Empty disables shared storage."
+      default: "azurefile-csi"
+
+  results:
+    - name: cluster-summary
+      description: "Brief cluster and services validation summary"
+      value: $(tasks.validate-and-get-access.results.cluster-summary)
+  workspaces:
+    - name: source
+  tasks:
+    - name: fetch-repository
+      taskRef: { name: git-clone }
+      params:
+        - name: url
+          value: $(params.repoUrl)
+        - name: revision
+          value: $(params.revision)
+        - name: depth
+          value: "0"  # Full clone to ensure all refs are available
+      workspaces:
+        - name: output
+          workspace: source
+
+    - name: sap-browser-image
+      runAfter: [fetch-repository]
+      taskRef: { name: sap-browser-image }
+      params:
+        - name: mode
+          value: $(params.sapBrowserMode)
+        - name: skip
+          value: $(params.skipEicValidation)
+        - name: image
+          value: $(params.sapBrowserImage)
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: deploy-aro
+      runAfter: [fetch-repository, preflight-check]
+      taskRef: { name: aro-deploy-with-eic-services }
+      params:
+        - name: aroLocation
+          value: $(params.aroLocation)
+        - name: aroClusterName
+          value: $(params.aroClusterName)
+        - name: aroVersion
+          value: $(params.aroVersion)
+        - name: azureSecretName
+          value: $(params.azureSecretName)
+        - name: pullSecretName
+          value: $(params.pullSecretName)
+        - name: postgresAdminPasswordSecretName
+          value: $(params.postgresAdminPasswordSecretName)
+        - name: deployPostgres
+          value: $(tasks.preflight-check.results.deployPostgres)
+        - name: deployRedis
+          value: $(tasks.preflight-check.results.deployRedis)
+        - name: deployQuay
+          value: $(tasks.preflight-check.results.deployQuay)
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: validate-and-get-access
+      runAfter: [deploy-aro]
+      taskRef: { name: aro-validate-and-get-access }
+      params:
+        - name: clusterOnly
+          value: $(params.skipEicValidation)
+        - name: aroClusterName
+          value: $(params.aroClusterName)
+        - name: azureSecretName
+          value: $(params.azureSecretName)
+        - name: postgresAdminPasswordSecretName
+          value: $(params.postgresAdminPasswordSecretName)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubKubeconfigSecretName)
+        - name: enableMasterScheduling
+          value: $(params.enableMasterScheduling)
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: deploy-quay
+      runAfter: [validate-and-get-access]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+        - input: $(params.deployQuay)
+          operator: in
+          values: ["true"]
+      taskRef: { name: aro-quay-deploy }
+      params:
+        - name: aroClusterName
+          value: $(params.aroClusterName)
+        - name: azureSecretName
+          value: $(params.azureSecretName)
+        - name: quayAdminPasswordSecretName
+          value: $(params.quayAdminPasswordSecretName)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubKubeconfigSecretName)
+      workspaces:
+        - name: source
+          workspace: source
+
+    # =============================================
+    # OSSM3 Restricted-Access Setup
+    # =============================================
+
+    # Pre-flight validation (runs in parallel with fetch-repository)
+    - name: preflight-check
+      taskRef: { name: ossm3-preflight-check }
+      params:
+        - name: hubKubeconfigSecretName
+          value: $(params.hubKubeconfigSecretName)
+        - name: platformUpgradeMode
+          value: $(params.platformUpgradeMode)
+        - name: platformUpgradeVersion
+          value: $(params.platformUpgradeVersion)
+        - name: platformUpgradeTimeout
+          value: $(params.platformUpgradeTimeout)
+        - name: sapBrowserMode
+          value: $(params.sapBrowserMode)
+        - name: skipEicValidation
+          value: $(params.skipEicValidation)
+        - name: deployPostgres
+          value: $(params.deployPostgres)
+        - name: deployRedis
+          value: $(params.deployRedis)
+        - name: deployQuay
+          value: $(params.deployQuay)
+        - name: obcName
+          value: $(params.obcName)
+        - name: pullSecretName
+          value: $(params.pullSecretName)
+
+    # Create the S3 folders elm/ and edge-icell/ under s3Prefix and render the
+    # upload instructions (parallel with the cluster deployment). Earlier zips
+    # are archived into archive/ before creating the folder markers (each run
+    # needs fresh uploads).
+    - name: prepare-restricted-resources-prefix
+      runAfter: [preflight-check]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+      taskRef: { name: ossm3-prepare-restricted-resources-prefix }
+      params:
+        - name: obcName
+          value: $(params.obcName)
+        - name: s3Prefix
+          value: $(params.s3Prefix)
+        - name: components
+          value: "$(params.elmZipFolders) $(params.eicZipFolders)"
+        - name: archiveExisting
+          value: "true"
+
+    # Read the target before the first upload. The browser only sees the
+    # restricted kubeconfig generated later, after ELM resources are applied.
+    - name: sap-browser-access
+      runAfter: [validate-and-get-access, prepare-restricted-resources-prefix]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+      taskRef: { name: sap-browser-cluster-access }
+      params:
+        - name: mode
+          value: $(params.sapBrowserMode)
+        - name: runnerImage
+          value: $(tasks.sap-browser-image.results.image)
+        - name: clusterName
+          value: $(params.aroClusterName)
+        - name: pipelineRun
+          value: $(context.pipelineRun.name)
+        - name: pipelineRunUID
+          value: $(context.pipelineRun.uid)
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: sap-browser-session
+      runAfter: [sap-browser-access]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+        - input: $(params.sapBrowserMode)
+          operator: notin
+          values: [disabled]
+        - input: $(tasks.sap-browser-image.results.image)
+          operator: notin
+          values: [""]
+      taskRef: { name: hcp-sap-browser }
+      params:
+        - name: mode
+          value: $(params.sapBrowserMode)
+        - name: phase
+          value: run
+        - name: runnerImage
+          value: $(tasks.sap-browser-image.results.image)
+        - name: oauthProxyImage
+          value: $(params.oauthProxyImage)
+        - name: elmUrl
+          value: $(params.sapElmUrl)
+        - name: pipelineRun
+          value: $(context.pipelineRun.name)
+        - name: pipelineRunUID
+          value: $(context.pipelineRun.uid)
+        - name: platform
+          value: aro
+        - name: ingressDomain
+          value: $(tasks.sap-browser-access.results.ingressDomain)
+        - name: sharedFsStorageClass
+          value: $(params.sapSharedFsStorageClass)
+        - name: hostedClusterName
+          value: $(params.aroClusterName)
+        - name: s3Prefix
+          value: $(params.s3Prefix)
+        - name: cellCount
+          value: ""
+        - name: datastoreType
+          value: internal
+        - name: highAvailability
+          value: $(params.sapBrowserHA)
+        - name: deploymentNamePrefix
+          value: pr-$(params.pullRequestNumber)
+        - name: eicSolution
+          value: $(params.sapEicSolution)
+        - name: eicKeyAlias
+          value: $(params.sapEicKeyAlias)
+        - name: eicInstallVersion
+          value: $(params.sapEicInstallVersion)
+        - name: eicUpgradeVersion
+          value: $(params.sapEicUpgradeVersion)
+        - name: registrySecretName
+          value: ""
+        - name: obcName
+          value: $(params.obcName)
+        - name: clusterEdgeNodeId
+          value: $(tasks.sap-browser-access.results.clusterEdgeNodeId)
+        - name: sessionMinutes
+          value: $(params.sapBrowserSessionMinutes)
+        - name: loginMinutes
+          value: $(params.sapBrowserLoginMinutes)
+        - name: diagnosticSeconds
+          value: $(params.sapMplDiagnosticSeconds)
+        - name: keepAliveMinutes
+          value: $(params.sapBrowserKeepAliveMinutes)
+        - name: slackNotify
+          value: $(params.sapBrowserSlackNotify)
+        - name: autoApprove
+          value: $(params.sapBrowserAutoApprove)
+      # Only the helper code: the rest of the workspace (e.g. kubeconfigs)
+      # stays out of the pod with the shared browser
+      workspaces:
+        - name: source
+          workspace: source
+          subPath: hack/sap-browser
+
+    # Waits for the deploy part of sap-browser-session to write its S3 marker
+    # (or for the TaskRun to finish) so approval-elm-eic-iflow-deployed opens
+    # only once the deploy browser part has completed.
+    - name: wait-sap-browser-deploy
+      runAfter: [sap-browser-access]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+        - input: $(params.sapBrowserMode)
+          operator: notin
+          values: [disabled]
+        - input: $(tasks.sap-browser-image.results.image)
+          operator: notin
+          values: [""]
+      taskRef: { name: hcp-wait-sap-browser-deploy }
+      params:
+        - name: obcName
+          value: $(params.obcName)
+        - name: s3Prefix
+          value: $(params.s3Prefix)
+        - name: pipelineRun
+          value: $(context.pipelineRun.name)
+        - name: pipelineRunUID
+          value: $(context.pipelineRun.uid)
+        - name: browserTaskName
+          value: sap-browser-session
+
+    # Wait for the ELM zip (first pass; the EIC zip can only be downloaded after
+    # the Edge Node is registered with the restricted kubeconfig, see
+    # wait-eic-zip). The log shows the upload plan.
+    - name: wait-elm-zip
+      runAfter: [prepare-restricted-resources-prefix]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+      taskRef: { name: ossm3-wait-for-restricted-resources }
+      params:
+        - name: obcName
+          value: $(params.obcName)
+        - name: s3Prefix
+          value: $(params.s3Prefix)
+        - name: components
+          value: $(params.elmZipFolders)
+        - name: instructions
+          value: |
+            ARO cluster $(params.aroClusterName), first pass: in Edge Lifecycle Management, add the Edge Node
+            with restricted access and upload its ELM restricted-resources zip as downloaded to the elm/
+            folder. The EIC zip (edge-icell/) comes later, after the Edge Node is registered (wait-eic-zip).
+            $(tasks.prepare-restricted-resources-prefix.results.uploadPlan)
+
+    # Install Service Mesh 3.x operator on target cluster
+    - name: verify-operators
+      runAfter: [validate-and-get-access]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+      taskRef: { name: ossm3-verify-operators }
+      params:
+        - name: hostedClusterName
+          value: $(params.aroClusterName)
+        - name: ossm3Channel
+          value: $(params.ossm3Channel)
+        - name: useWorkspaceKubeconfig
+          value: "true"
+      workspaces:
+        - name: source
+          workspace: source
+
+    # Download and apply the ELM restricted-access resources (first pass); the
+    # EIC bundle follows in apply-eic-resources
+    - name: apply-elm-resources
+      runAfter: [verify-operators, wait-elm-zip]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+      taskRef: { name: ossm3-download-and-apply-rbac }
+      params:
+        - name: hostedClusterName
+          value: $(params.aroClusterName)
+        - name: obcName
+          value: $(params.obcName)
+        - name: s3Prefix
+          value: $(params.s3Prefix)
+        - name: requiredComponents
+          value: $(params.elmZipFolders)
+        - name: useWorkspaceKubeconfig
+          value: "true"
+      workspaces:
+        - name: source
+          workspace: source
+
+    # Prepare namespaces with labels and SCC annotations (first pass: edgelm;
+    # the EIC namespaces follow in prepare-namespaces-eic)
+    - name: prepare-namespaces
+      runAfter: [apply-elm-resources]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+      taskRef: { name: ossm3-prepare-namespaces }
+      params:
+        - name: hostedClusterName
+          value: $(params.aroClusterName)
+        - name: useWorkspaceKubeconfig
+          value: "true"
+      workspaces:
+        - name: source
+          workspace: source
+
+    # Configure OpenShift Service Mesh 3.x
+    - name: configure-mesh
+      runAfter: [prepare-namespaces]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+      taskRef: { name: ossm3-configure-mesh }
+      params:
+        - name: hostedClusterName
+          value: $(params.aroClusterName)
+        - name: useWorkspaceKubeconfig
+          value: "true"
+      workspaces:
+        - name: source
+          workspace: source
+
+    # Generate SA-based restricted kubeconfig for ELM registration
+    - name: generate-sa-based-kubeconfig
+      runAfter: [configure-mesh]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+      taskRef: { name: ossm3-generate-sa-based-kubeconfig }
+      params:
+        - name: hostedClusterName
+          value: $(params.aroClusterName)
+        - name: useWorkspaceKubeconfig
+          value: "true"
+      workspaces:
+        - name: source
+          workspace: source
+
+    # Second pass (EIC). Every task carries the skipEicValidation gate: a task
+    # skipped by its own `when` does not block the tasks that run after it, so
+    # apply-eic-resources would otherwise run without a zip.
+    # Wait for the EIC zip after the restricted kubeconfig and any optional Quay deployment.
+    - name: wait-eic-zip
+      runAfter: [generate-sa-based-kubeconfig, deploy-quay]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+      taskRef: { name: ossm3-wait-for-restricted-resources }
+      params:
+        - name: obcName
+          value: $(params.obcName)
+        - name: s3Prefix
+          value: $(params.s3Prefix)
+        - name: components
+          value: $(params.eicZipFolders)
+        - name: instructions
+          value: |
+            ARO cluster $(params.aroClusterName), second pass: the ELM resources are applied and the mesh is
+            running. In auto mode follow sap-browser-session and only take over if requested.
+            1. Register the cluster in ELM with the restricted kubeconfig in Secret
+               edgelm-kubeconfig-generated-$(params.aroClusterName) (check "Restricted Access").
+            2. Deploy Edge Integration Cell (EIC) on that Edge Node.
+            3. Upload the EIC restricted-resources zip as downloaded to the edge-icell/ folder.
+            Confirm the EIC resources as applied in ELM only once approval-elm-eic-iflow-deployed is
+            waiting: apply-eic-resources, prepare-namespaces-eic and configure-mesh-eic run first, so the
+            EIC pods start with their sidecars.
+            $(tasks.prepare-restricted-resources-prefix.results.uploadPlan)
+
+    # Download and apply the EIC restricted-access resources (second pass)
+    - name: apply-eic-resources
+      runAfter: [wait-eic-zip]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+      taskRef: { name: ossm3-download-and-apply-rbac }
+      params:
+        - name: hostedClusterName
+          value: $(params.aroClusterName)
+        - name: obcName
+          value: $(params.obcName)
+        - name: s3Prefix
+          value: $(params.s3Prefix)
+        - name: requiredComponents
+          value: $(params.eicZipFolders)
+        - name: useWorkspaceKubeconfig
+          value: "true"
+        - name: archiveAfterApply
+          value: "true"
+      workspaces:
+        - name: source
+          workspace: source
+
+    # Labels and SCC annotations for the EIC namespaces
+    - name: prepare-namespaces-eic
+      runAfter: [apply-eic-resources]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+      taskRef: { name: ossm3-prepare-namespaces }
+      params:
+        - name: hostedClusterName
+          value: $(params.aroClusterName)
+        - name: useWorkspaceKubeconfig
+          value: "true"
+      workspaces:
+        - name: source
+          workspace: source
+
+    # The EIC namespaces join the mesh
+    - name: configure-mesh-eic
+      runAfter: [prepare-namespaces-eic]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+      taskRef: { name: ossm3-configure-mesh }
+      params:
+        - name: hostedClusterName
+          value: $(params.aroClusterName)
+        - name: useWorkspaceKubeconfig
+          value: "true"
+      workspaces:
+        - name: source
+          workspace: source
+
+    # Approval gate after OSSM3 setup (both passes) and optional Quay deployment
+    # ApprovalTask ignores when on this cluster. Each EIC approval needs the
+    # operator result, which is absent in cluster-only runs.
+    - name: approval-elm-eic-iflow-deployed
+      runAfter: [deploy-quay, configure-mesh-eic, wait-sap-browser-deploy]
+      taskRef:
+        apiVersion: openshift-pipelines.org/v1alpha1
+        kind: ApprovalTask
+      params:
+        - name: approvers
+          value:
+            - mjiao
+            - rbhandar
+            - ksatarin
+            - kubeadmin
+            - kube:admin
+            - system:admin
+            - system:serviceaccount:$(context.pipelineRun.namespace):hcp-sap-browser-runner
+        - name: description
+          value: |
+            Verified Service Mesh operator $(tasks.verify-operators.results.operator-version).
+            ARO cluster and OSSM3 restricted-access setup are complete.
+
+            Restricted kubeconfig stored as Secret 'edgelm-kubeconfig-generated-$(params.aroClusterName)'.
+
+            The restricted resources were applied in two passes (ELM first, then EIC after the Edge Node
+            was registered; registration, EIC deployment and the EIC zip upload happened before this gate,
+            see wait-eic-zip).
+
+            🔧 If the browser is disabled or hands over, complete any remaining steps:
+            1. In ELM, confirm the EIC restricted resources as applied and wait until EIC is deployed
+            2. Deploy iFlows for testing
+
+            After deployment is complete and istio-ingressgateway has a LoadBalancer IP:
+            ✅ APPROVE: Continue to create ConfigMap and run endpoint tests
+            ❌ REJECT: Skip tests and proceed to teardown
+        - name: numberOfApprovalsRequired
+          value: '1'
+        - name: timeout
+          value: '336h'
+
+    # Create ConfigMap with istio-ingressgateway LoadBalancer IP (after ELM/EIC/iFlow deployment)
+    - name: validate-and-create-configmap
+      runAfter: [approval-elm-eic-iflow-deployed]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+      taskRef: { name: aro-validate-and-create-configmap }
+      params:
+        - name: aroClusterName
+          value: $(params.aroClusterName)
+        - name: azureSecretName
+          value: $(params.azureSecretName)
+      workspaces:
+        - name: source
+          workspace: source
+
+    # Endpoint tests run after ConfigMap creation
+    # NOTE: httpbinipfilter has an IP filter policy. The cluster pod CIDR
+    # must be whitelisted in the iFlow's IP filter settings.
+    - name: test-httpbinipfilter
+      runAfter: [validate-and-create-configmap]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+        - input: $(params.skipAutomatedTests)
+          operator: in
+          values: ["false"]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /httpbinipfilter
+        - name: clusterConfigMapName
+          value: "cluster-info-aro-$(params.aroClusterName)"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: test-http-test1
+      runAfter: [validate-and-create-configmap]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /http/test1
+        - name: clusterConfigMapName
+          value: "cluster-info-aro-$(params.aroClusterName)"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: test-http-testelster
+      runAfter: [validate-and-create-configmap]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /http/testelster
+        - name: clusterConfigMapName
+          value: "cluster-info-aro-$(params.aroClusterName)"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: test-slvredis
+      runAfter: [validate-and-create-configmap]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+        - input: $(params.skipAutomatedTests)
+          operator: in
+          values: ["false"]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /slvredis
+        - name: clusterConfigMapName
+          value: "cluster-info-aro-$(params.aroClusterName)"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: test-ratelimit-slvredis
+      runAfter: [test-slvredis]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+        - input: $(params.skipAutomatedTests)
+          operator: in
+          values: ["false"]
+      taskRef: { name: rate-limit-test }
+      params:
+        - name: endpointPath
+          value: /slvredis
+        - name: clusterConfigMapName
+          value: "cluster-info-aro-$(params.aroClusterName)"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+      workspaces:
+        - name: source
+          workspace: source
+
+    # Keep EIC fixed while the platform changes. The browser waits for the
+    # existing EIC upgrade gate throughout this optional endpoint test round.
+    - name: upgrade-platform
+      runAfter:
+        - test-httpbinipfilter
+        - test-http-test1
+        - test-http-testelster
+        - test-slvredis
+        - test-ratelimit-slvredis
+      when:
+        - input: $(params.platformUpgradeMode)
+          operator: in
+          values: [auto, manual]
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+      taskRef: { name: aro-upgrade-cluster }
+      params:
+        - name: aroClusterName
+          value: $(params.aroClusterName)
+        - name: azureSecretName
+          value: $(params.azureSecretName)
+        - name: mode
+          value: $(params.platformUpgradeMode)
+        - name: targetVersionPrefix
+          value: $(params.platformUpgradeVersion)
+        - name: upgradeTimeout
+          value: $(params.platformUpgradeTimeout)
+        - name: verifyMesh
+          value: "true"
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: refresh-platform-configmap
+      runAfter: [upgrade-platform]
+      when:
+        - input: $(params.platformUpgradeMode)
+          operator: in
+          values: [auto, manual]
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+      taskRef: { name: aro-validate-and-create-configmap }
+      params:
+        - name: aroClusterName
+          value: $(params.aroClusterName)
+        - name: azureSecretName
+          value: $(params.azureSecretName)
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: test-httpbinipfilter-platform
+      runAfter: [refresh-platform-configmap]
+      when:
+        - input: $(params.platformUpgradeMode)
+          operator: in
+          values: [auto, manual]
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+        - input: $(params.skipAutomatedTests)
+          operator: in
+          values: ["false"]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /httpbinipfilter
+        - name: clusterConfigMapName
+          value: "cluster-info-aro-$(params.aroClusterName)"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: test-http-test1-platform
+      runAfter: [refresh-platform-configmap]
+      when:
+        - input: $(params.platformUpgradeMode)
+          operator: in
+          values: [auto, manual]
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /http/test1
+        - name: clusterConfigMapName
+          value: "cluster-info-aro-$(params.aroClusterName)"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: test-http-testelster-platform
+      runAfter: [refresh-platform-configmap]
+      when:
+        - input: $(params.platformUpgradeMode)
+          operator: in
+          values: [auto, manual]
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /http/testelster
+        - name: clusterConfigMapName
+          value: "cluster-info-aro-$(params.aroClusterName)"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: test-slvredis-platform
+      runAfter: [refresh-platform-configmap]
+      when:
+        - input: $(params.platformUpgradeMode)
+          operator: in
+          values: [auto, manual]
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+        - input: $(params.skipAutomatedTests)
+          operator: in
+          values: ["false"]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /slvredis
+        - name: clusterConfigMapName
+          value: "cluster-info-aro-$(params.aroClusterName)"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: test-ratelimit-slvredis-platform
+      runAfter: [test-slvredis-platform]
+      when:
+        - input: $(params.platformUpgradeMode)
+          operator: in
+          values: [auto, manual]
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+        - input: $(params.skipAutomatedTests)
+          operator: in
+          values: ["false"]
+      taskRef: { name: rate-limit-test }
+      params:
+        - name: endpointPath
+          value: /slvredis
+        - name: clusterConfigMapName
+          value: "cluster-info-aro-$(params.aroClusterName)"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+      workspaces:
+        - name: source
+          workspace: source
+
+    # Approval before the second round of tests
+    - name: approval-second-test-round
+      runAfter:
+        - test-httpbinipfilter
+        - test-http-test1
+        - test-http-testelster
+        - test-slvredis
+        - test-ratelimit-slvredis
+        - test-httpbinipfilter-platform
+        - test-http-test1-platform
+        - test-http-testelster-platform
+        - test-slvredis-platform
+        - test-ratelimit-slvredis-platform
+      taskRef:
+        apiVersion: openshift-pipelines.org/v1alpha1
+        kind: ApprovalTask
+      params:
+        - name: approvers
+          value:
+            - mjiao
+            - rbhandar
+            - ksatarin
+            - kubeadmin
+            - kube:admin
+            - system:admin
+            - system:serviceaccount:$(context.pipelineRun.namespace):hcp-sap-browser-runner
+        - name: description
+          value: |
+            Verified Service Mesh operator $(tasks.verify-operators.results.operator-version).
+            Baseline and any requested platform checks have finished. Review results before upgrading EIC.
+
+            Cluster: $(params.aroClusterName)
+
+            If upgrading EIC before Round 2: edge-icell/ was archived after Round 1 and is empty;
+            watch-eic-upgrade-resources runs in parallel with this gate and automatically applies,
+            marks (.applied/), and archives any EIC upgrade zip uploaded there before approval.
+
+            ✅ APPROVE: Run second round of endpoint tests
+            ❌ REJECT: Skip second round and proceed
+        - name: numberOfApprovalsRequired
+          value: '1'
+        - name: timeout
+          value: '336h'
+
+    # Watch EIC folder(s) in parallel with approval-second-test-round for optional
+    # EIC upgrade restricted-resources zips; applies, marks, and archives any
+    # uploaded zip and exits cleanly once the gate is approved/rejected.
+    - name: watch-eic-upgrade-resources
+      runAfter:
+        - test-httpbinipfilter
+        - test-http-test1
+        - test-http-testelster
+        - test-slvredis
+        - test-ratelimit-slvredis
+        - test-httpbinipfilter-platform
+        - test-http-test1-platform
+        - test-http-testelster-platform
+        - test-slvredis-platform
+        - test-ratelimit-slvredis-platform
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+      taskRef: { name: ossm3-watch-eic-upgrade-resources }
+      params:
+        - name: hostedClusterName
+          value: $(params.aroClusterName)
+        - name: useWorkspaceKubeconfig
+          value: "true"
+        - name: obcName
+          value: $(params.obcName)
+        - name: s3Prefix
+          value: $(params.s3Prefix)
+        - name: components
+          value: $(params.eicZipFolders)
+        - name: pipelineRun
+          value: $(context.pipelineRun.name)
+        - name: approvalTaskName
+          value: approval-second-test-round
+      workspaces:
+        - name: source
+          workspace: source
+
+    # Second round of endpoint tests
+    - name: test-httpbinipfilter-round2
+      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+        - input: $(params.skipAutomatedTests)
+          operator: in
+          values: ["false"]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /httpbinipfilter
+        - name: clusterConfigMapName
+          value: "cluster-info-aro-$(params.aroClusterName)"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: test-http-test1-round2
+      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /http/test1
+        - name: clusterConfigMapName
+          value: "cluster-info-aro-$(params.aroClusterName)"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: test-http-testelster-round2
+      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /http/testelster
+        - name: clusterConfigMapName
+          value: "cluster-info-aro-$(params.aroClusterName)"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: test-slvredis-round2
+      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+        - input: $(params.skipAutomatedTests)
+          operator: in
+          values: ["false"]
+      taskRef: { name: endpoint-tests }
+      params:
+        - name: endpointPath
+          value: /slvredis
+        - name: clusterConfigMapName
+          value: "cluster-info-aro-$(params.aroClusterName)"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: test-ratelimit-slvredis-round2
+      runAfter: [test-slvredis-round2]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+        - input: $(params.skipAutomatedTests)
+          operator: in
+          values: ["false"]
+      taskRef: { name: rate-limit-test }
+      params:
+        - name: endpointPath
+          value: /slvredis
+        - name: clusterConfigMapName
+          value: "cluster-info-aro-$(params.aroClusterName)"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: update-jira-ticket
+      runAfter:
+        - test-httpbinipfilter-round2
+        - test-http-test1-round2
+        - test-http-testelster-round2
+        - test-slvredis-round2
+        - test-ratelimit-slvredis-round2
+      when:
+        - input: $(params.jiraIssueKey)
+          operator: notin
+          values: [""]
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+      taskRef:
+        name: jira-add-comment-custom
+      params:
+        - name: jiraSecretName
+          value: $(params.jiraSecretName)
+        - name: jiraIssueKey
+          value: $(params.jiraIssueKey)
+        - name: comment
+          value: |
+            h2. ✅ Complete EIC Validation Pipeline Completed
+
+            ARO cluster and selected EIC endpoint tests completed successfully.
+
+            *Infrastructure Configuration:*
+            * *Cluster Name:* $(params.aroClusterName)
+            * *Location:* $(params.aroLocation)
+            * *ARO Version:* $(params.aroVersion)
+            * *PostgreSQL:* $(params.deployPostgres) (VNet integrated, Bicep-managed)
+            * *Redis:* $(params.deployRedis) (Private endpoint, Bicep-managed)
+            * *Quay Storage:* $(params.deployQuay) (Azure Storage, Bicep-managed)
+            * *Quay Registry:* $(params.deployQuay)
+
+            *Pipeline Status:*
+            * Repository cloned: ✅
+            * ARO deployment and requested Azure services: ✅ Completed
+            * Validation and access setup: ✅ Completed
+            * Platform upgrade mode: $(params.platformUpgradeMode)
+            * Requested platform version: $(params.platformUpgradeVersion)
+            * Endpoint test selection uses skipAutomatedTests=$(params.skipAutomatedTests)
+
+            *Pipeline Details:*
+            * *Repository:* $(params.repoUrl)
+            * *Pull Request:* $(params.repoUrl)/pull/$(params.pullRequestNumber)
+            * *Revision:* $(params.revision)
+            * *Public DNS:* $(params.publicDNS)
+
+            *Endpoint validation*
+            * All selected tests passed in the baseline and final rounds.
+            * With auto or manual platform upgrades, the same selection passed at the target version before the EIC upgrade window.
+            * Every round includes test-http-test1 and test-http-testelster.
+            * When skipAutomatedTests is false, every round also includes test-httpbinipfilter, test-slvredis and test-ratelimit-slvredis.
+
+            Ready for manual teardown approval. The complete EIC infrastructure will be destroyed once approved.
+
+    # No SAP browser runs in cluster-only mode. Check the actual approval in parallel.
+    - name: notify-cluster-teardown
+      runAfter:
+        - validate-and-get-access
+        - update-jira-ticket
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["true"]
+        - input: $(params.sapBrowserSlackNotify)
+          operator: in
+          values: ["true"]
+      onError: continue
+      timeout: "5m"
+      taskRef: { name: notify-cluster-teardown }
+      params:
+        - { name: platform, value: "aro" }
+        - { name: clusterName, value: "$(params.aroClusterName)" }
+        - { name: pipelineRun, value: "$(context.pipelineRun.name)" }
+        - { name: pipelineRunUID, value: "$(context.pipelineRun.uid)" }
+        - { name: pullRequestNumber, value: "$(params.pullRequestNumber)" }
+      workspaces:
+        - { name: source, workspace: source, subPath: hack/sap-browser }
+
+    # Manual approval step before teardown - this will pause the pipeline
+    - name: approval-teardown
+      runAfter:
+        - validate-and-get-access
+        - update-jira-ticket
+      taskRef:
+        apiVersion: openshift-pipelines.org/v1alpha1
+        kind: ApprovalTask
+      params:
+        - name: approvers
+          value:
+            - mjiao
+            - rbhandar
+            - ksatarin
+            - kubeadmin
+            - kube:admin
+            - system:admin
+        - name: description
+          value: |
+            This run used skipEicValidation=$(params.skipEicValidation).
+            When true, only the cluster was checked. SAP cleanup will not run.
+            Check for existing workloads and Edge Nodes before approving deletion.
+            When false, review the validation results. In manual mode remove the
+            EIC and deregister the Edge Node in ELM before approving.
+            With EIC validation and auto mode enabled, the browser runs MPL diagnostics
+            on shared storage for $(params.sapMplDiagnosticSeconds) seconds after approval,
+            then removes its EIC and Edge Node. Failures block cluster deletion.
+            Approve deleting $(params.aroClusterName) and its Azure resources, including a reused cluster.
+        - name: numberOfApprovalsRequired
+          value: '1'
+        - name: timeout
+          value: '336h'
+
+    # Teardown after approval
+    - name: teardown-aro
+      runAfter: [approval-teardown, sap-browser-session]
+      when:
+        # An empty image skips the session. In auto mode keep the cluster for recovery.
+        - input: "$(params.sapBrowserMode)/$(params.skipEicValidation)/$(tasks.sap-browser-image.results.image)"
+          operator: notin
+          values: ["auto/false/"]
+      taskRef: { name: aro-teardown }
+      params:
+        - name: aroClusterName
+          value: $(params.aroClusterName)
+        - name: azureSecretName
+          value: $(params.azureSecretName)
+        - name: hubKubeconfigSecretName
+          value: $(tasks.preflight-check.results.hubSecret)
+      workspaces:
+        - name: source
+          workspace: source
+
+  finally:
+    - name: revoke-sap-browser-access
+      when:
+        - input: $(params.sapBrowserMode)
+          operator: in
+          values: [auto]
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+      params:
+        - name: runId
+          value: $(context.pipelineRun.uid)
+      taskSpec:
+        params:
+          - name: runId
+            type: string
+        steps:
+          - name: revoke
+            image: registry.redhat.io/openshift4/ose-cli-rhel9:v4.22
+            script: |
+              #!/usr/bin/env bash
+              set -euo pipefail
+              role="sap-browser-$(params.runId)"
+              oc delete "rolebinding/$role" "role/$role" --ignore-not-found

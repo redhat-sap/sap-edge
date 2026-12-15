@@ -1,77 +1,65 @@
-# SPDX-FileCopyrightText: 2024 SAP edge team
-# SPDX-FileContributor: Manjun Jiao (@mjiao)
-#
+# SPDX-FileCopyrightText: 2026 SAP edge team
 # SPDX-License-Identifier: Apache-2.0
 
 apiVersion: tekton.dev/v1
 kind: Pipeline
 metadata:
-  name: aro-edgelm-validation-pipeline
-  annotations:
-    description: "Edge LM validation pipeline: deploys ARO cluster with Quay storage only (no PostgreSQL/Redis), deploys Quay registry operator, and validates edgelm namespace pods"
+  name: aro-hcp-edgelm-validation-pipeline
 spec:
+  description: Deploy ARO HCP, optionally validate Edge LM twice and wait for teardown approval.
   params:
     - name: repoUrl
       type: string
     - name: revision
       type: string
-    - name: pullRequestNumber
-      type: string
-      description: "Pull request number"
-      default: ""
-    - name: aroLocation
-      type: string
-      description: "ARO location"
-      default: "northeurope"
     - name: aroClusterName
       type: string
-      description: "ARO cluster name"
-    - name: aroVersion
-      type: string
-      description: "ARO version"
-      default: "4.15.35"
     - name: azureSecretName
       type: string
-      description: "Name of the Kubernetes Secret containing Azure service principal credentials, ARO resource group, and ARO domain"
-      default: "azure-sp-secret"
-    - name: pullSecretName
+      default: azure-hcp-sp-secret
+    - name: aroLocation
       type: string
-      description: "Name of the Kubernetes Secret containing Red Hat pull secret"
-      default: "redhat-pull-secret"
-    - name: quayAdminPasswordSecretName
+      default: westeurope
+    - name: aroVersion
       type: string
-      description: "Name of the Kubernetes Secret containing Quay admin password and email"
-      default: "quay-admin-secret"
-    - name: jiraSecretName
+      default: "4.22"
+    - name: nodePoolVersion
       type: string
-      description: "Name of the Kubernetes Secret containing Jira credentials"
+      description: Optional full stable patch in the selected minor release.
       default: ""
-    - name: jiraIssueKey
+    - name: workerVmSize
       type: string
-      description: "Jira issue key to update with deployment results"
-      default: ""
+      default: Standard_D4s_v6
+    - name: workerCount
+      type: string
+      default: "3"
     - name: skipEdgelmValidation
       type: string
-      description: "Skip edgelm validation and Jira updates (true/false). Use 'true' for generic ARO testing."
+      description: Set to "true" to skip both Edge LM approvals, pod checks and Jira reporting.
       default: "false"
-    - name: hubKubeconfigSecretName
+    - name: expectedPodCount
       type: string
-      description: "Optional Secret in the pipeline namespace with the kubeconfig (key kubeconfig, config or value) of another cluster that stores the access Secret eic-credentials-aro-<cluster>; empty (default): the pipeline namespace on the pipeline cluster"
+      default: "3"
+    - name: jiraSecretName
+      type: string
+      default: "jira-secret"
+    - name: jiraIssueKey
+      type: string
+      description: Optional Jira issue for a success comment after both checks.
       default: ""
-    - name: targetVersionPrefix
-      type: string
-      description: "Target version prefix for cluster upgrade (e.g. '4.21'). Leave empty to skip upgrade."
-      default: ""
-    - name: upgradeChannel
-      type: string
-      description: "Upgrade channel override (e.g. 'fast-4.22'). If empty, defaults to stable-<targetVersionPrefix>."
-      default: ""
-    - name: deployQuay
-      type: string
-      description: "Deploy Quay registry (true/false)"
-      default: "true"
   workspaces:
     - name: source
+  results:
+    - name: api-url
+      value: $(tasks.deploy-aro-hcp.results.api-url)
+    - name: console-url
+      value: $(tasks.deploy-aro-hcp.results.console-url)
+    - name: node-pool-version
+      value: $(tasks.deploy-aro-hcp.results.node-pool-version)
+    - name: edgelm-round-1
+      value: $(tasks.deployment-status-report.results.summary)
+    - name: edgelm-round-2
+      value: $(tasks.deployment-status-report-round2.results.summary)
   tasks:
     - name: fetch-repository
       taskRef: { name: git-clone }
@@ -84,197 +72,142 @@ spec:
         - name: output
           workspace: source
 
-    - name: deploy-aro
+    - name: deploy-aro-hcp
       runAfter: [fetch-repository]
-      taskRef: { name: aro-deploy-with-eic-services }
+      taskRef: { name: aro-hcp-deploy }
+      timeout: 2h
       params:
+        - name: runId
+          value: $(context.pipelineRun.uid)
+        - name: aroClusterName
+          value: $(params.aroClusterName)
+        - name: azureSecretName
+          value: $(params.azureSecretName)
         - name: aroLocation
           value: $(params.aroLocation)
-        - name: aroClusterName
-          value: $(params.aroClusterName)
         - name: aroVersion
           value: $(params.aroVersion)
-        - name: azureSecretName
-          value: $(params.azureSecretName)
-        - name: pullSecretName
-          value: $(params.pullSecretName)
-        - name: postgresAdminPasswordSecretName
-          value: "azure-postgres-admin-password"
-        - name: deployPostgres
-          value: "false"
-        - name: deployRedis
-          value: "false"
-        - name: deployQuay
-          value: $(params.deployQuay)
+        - name: nodePoolVersion
+          value: $(params.nodePoolVersion)
+        - name: workerVmSize
+          value: $(params.workerVmSize)
+        - name: workerCount
+          value: $(params.workerCount)
       workspaces:
         - name: source
           workspace: source
 
-    - name: validate-and-get-access
-      runAfter: [deploy-aro]
-      taskRef: { name: aro-validate-and-get-access }
-      params:
-        - name: aroClusterName
-          value: $(params.aroClusterName)
-        - name: azureSecretName
-          value: $(params.azureSecretName)
-        - name: postgresAdminPasswordSecretName
-          value: "azure-postgres-admin-password"
-        - name: hubKubeconfigSecretName
-          value: $(params.hubKubeconfigSecretName)
-      workspaces:
-        - name: source
-          workspace: source
-
-    - name: upgrade-cluster
-      runAfter: [validate-and-get-access]
-      when:
-        - input: $(params.targetVersionPrefix)
-          operator: notin
-          values: [""]
-      taskRef: { name: aro-upgrade-cluster }
-      params:
-        - name: aroClusterName
-          value: $(params.aroClusterName)
-        - name: azureSecretName
-          value: $(params.azureSecretName)
-        - name: targetVersionPrefix
-          value: $(params.targetVersionPrefix)
-        - name: upgradeChannel
-          value: $(params.upgradeChannel)
-      workspaces:
-        - name: source
-          workspace: source
-
-    - name: deploy-quay
-      runAfter: [validate-and-get-access, upgrade-cluster]
-      when:
-        - input: $(params.deployQuay)
-          operator: in
-          values: ["true"]
-      taskRef: { name: aro-quay-deploy }
-      params:
-        - name: aroClusterName
-          value: $(params.aroClusterName)
-        - name: azureSecretName
-          value: $(params.azureSecretName)
-        - name: quayAdminPasswordSecretName
-          value: $(params.quayAdminPasswordSecretName)
-        - name: hubKubeconfigSecretName
-          value: $(params.hubKubeconfigSecretName)
-      workspaces:
-        - name: source
-          workspace: source
-
-    # Manual approval step after ARO and Quay deployment (only for edgelm validation)
-    - name: manual-approval-post-deployment
-      runAfter: [deploy-quay]
+    # ApprovalTask ignores when on this cluster. Each validation approval
+    # requires a result produced only when validation is enabled.
+    - name: prepare-edgelm-registration
+      runAfter: [deploy-aro-hcp]
       when:
         - input: $(params.skipEdgelmValidation)
-          operator: in
-          values: ["false"]
+          operator: notin
+          values: ["true"]
+      params:
+        - name: apiUrl
+          value: $(tasks.deploy-aro-hcp.results.api-url)
+      taskSpec:
+        params:
+          - name: apiUrl
+            type: string
+        results:
+          - name: instructions
+        steps:
+          - name: registration
+            image: registry.access.redhat.com/ubi9/ubi-minimal
+            env:
+              - name: API_URL
+                value: $(params.apiUrl)
+            script: |
+              #!/bin/sh
+              set -eu
+              printf 'Register the cluster in Edge Lifecycle Management using API %s. Approve once the edgelm pods are ready for the first check.' \
+                "$API_URL" > "$(results.instructions.path)"
+
+    - name: manual-approval-post-deployment
+      runAfter: [prepare-edgelm-registration]
       taskRef:
         apiVersion: openshift-pipelines.org/v1alpha1
         kind: ApprovalTask
       params:
         - name: approvers
-          value:
-            - mjiao
-            - rbhandar
-            - ksatarin
-            - kube:admin
-        - name: description
-          value: "ARO cluster and Quay registry deployed successfully. Approve to proceed with Edge LM namespace pod validation."
+          value: [mjiao, rbhandar, ksatarin, "kube:admin"]
         - name: numberOfApprovalsRequired
-          value: '1'
+          value: "1"
         - name: timeout
-          value: '336h'
+          value: "112h"
+        - name: description
+          value: "$(params.aroClusterName) — $(tasks.prepare-edgelm-registration.results.instructions)"
 
-    # Validate pods and generate deployment status report (only for edgelm validation)
     - name: deployment-status-report
       runAfter: [manual-approval-post-deployment]
       when:
         - input: $(params.skipEdgelmValidation)
-          operator: in
-          values: ["false"]
-      taskRef: { name: aro-deployment-status-report }
+          operator: notin
+          values: ["true"]
+      taskRef: { name: aro-hcp-edgelm-validate }
+      timeout: 15m
       params:
+        - name: runId
+          value: $(context.pipelineRun.uid)
         - name: aroClusterName
           value: $(params.aroClusterName)
         - name: azureSecretName
           value: $(params.azureSecretName)
-        - name: namespace
-          value: "edgelm"
         - name: expectedPodCount
-          value: "3"
-        - name: deploymentType
-          value: "aro-edgelm-validation"
+          value: $(params.expectedPodCount)
       workspaces:
         - name: source
           workspace: source
 
-    # Manual approval before second round of validation
     - name: approval-second-validation-round
       runAfter: [deployment-status-report]
-      when:
-        - input: $(params.skipEdgelmValidation)
-          operator: in
-          values: ["false"]
       taskRef:
         apiVersion: openshift-pipelines.org/v1alpha1
         kind: ApprovalTask
       params:
         - name: approvers
-          value:
-            - mjiao
-            - rbhandar
-            - ksatarin
-            - kube:admin
-        - name: description
-          value: |
-            First round of edgelm pod validation completed.
-
-            Cluster: $(params.aroClusterName)
-
-            ✅ APPROVE: Run second round of edgelm pod validation
-            ❌ REJECT: Skip second round and proceed
+          value: [mjiao, rbhandar, ksatarin, "kube:admin"]
         - name: numberOfApprovalsRequired
-          value: '1'
+          value: "1"
         - name: timeout
-          value: '336h'
+          value: "112h"
+        - name: description
+          value: "First Edge LM check passed on $(params.aroClusterName) — $(tasks.deployment-status-report.results.summary). Approve when ready to repeat the pod check."
 
-    # Second round of edgelm pod validation
     - name: deployment-status-report-round2
       runAfter: [approval-second-validation-round]
       when:
         - input: $(params.skipEdgelmValidation)
-          operator: in
-          values: ["false"]
-      taskRef: { name: aro-deployment-status-report }
+          operator: notin
+          values: ["true"]
+      taskRef: { name: aro-hcp-edgelm-validate }
+      timeout: 15m
       params:
+        - name: runId
+          value: $(context.pipelineRun.uid)
         - name: aroClusterName
           value: $(params.aroClusterName)
         - name: azureSecretName
           value: $(params.azureSecretName)
-        - name: namespace
-          value: "edgelm"
         - name: expectedPodCount
-          value: "3"
-        - name: deploymentType
-          value: "aro-edgelm-validation"
+          value: $(params.expectedPodCount)
       workspaces:
         - name: source
           workspace: source
 
-    # Update Jira with deployment status (only for edgelm validation)
     - name: update-jira-deployment-status
       runAfter: [deployment-status-report-round2]
       when:
         - input: $(params.skipEdgelmValidation)
-          operator: in
-          values: ["false"]
-      taskRef:
-        name: jira-add-comment-custom
+          operator: notin
+          values: ["true"]
+        - input: $(params.jiraIssueKey)
+          operator: notin
+          values: [""]
+      taskRef: { name: jira-add-comment-custom }
       params:
         - name: jiraSecretName
           value: $(params.jiraSecretName)
@@ -282,64 +215,32 @@ spec:
           value: $(params.jiraIssueKey)
         - name: comment
           value: |
-            h2. ✅ Edge LM Validation Pipeline Completed
+            ARO HCP Edge LM validation completed for $(params.aroClusterName) in $(context.pipelineRun.name).
+            Round 1 — $(tasks.deployment-status-report.results.summary)
+            Round 2 — $(tasks.deployment-status-report-round2.results.summary)
 
-            ARO cluster with Quay registry and edgelm namespace validation completed successfully.
-
-            *Infrastructure Configuration:*
-            * *Cluster Name:* $(params.aroClusterName)
-            * *Location:* $(params.aroLocation)
-            * *ARO Version:* $(params.aroVersion)
-            * *External Services:* None (lightweight deployment)
-            * *Use Case:* Edge LM validation with container registry
-
-            *Deployment Status:*
-            * Repository cloned: ✅
-            * ARO cluster deployed: ✅ Completed
-            * Master node scheduling enabled: ✅ Completed
-            * Quay registry deployment: ✅ Completed
-            * Azure storage for Quay: ✅ Configured
-            * Certificate trust: ✅ Configured
-            * Edgelm namespace validation (2 rounds): ✅ All Pods Running/Completed
-
-            *Infrastructure Components:*
-            * Lightweight ARO cluster (no PostgreSQL/Redis) ✅
-            * Quay container registry with Azure storage ✅
-            * Edge LM workload validated ✅
-
-            *Pipeline Details:*
-            * *Repository:* $(params.repoUrl)
-            * *Pull Request:* $(params.repoUrl)/pull/$(params.pullRequestNumber)
-            * *Revision:* $(params.revision)
-
-            Ready for final approval or additional operations. The infrastructure is fully deployed and operational.
-
-    # Final manual approval step before teardown (runs for both edgelm and generic testing)
-    # When skipEdgelmValidation=true, upstream tasks are skipped and this runs directly after deploy-quay
-    - name: manual-approval-final
-      runAfter: [update-jira-deployment-status]
+    - name: manual-approval-teardown
+      runAfter: [deploy-aro-hcp, update-jira-deployment-status]
       taskRef:
         apiVersion: openshift-pipelines.org/v1alpha1
         kind: ApprovalTask
       params:
         - name: approvers
-          value:
-            - mjiao
-            - rbhandar
-            - ksatarin
-            - kube:admin
-        - name: description
-          value: "ARO cluster and Quay registry are ready. Approve to tear down ARO cluster and Azure resources when testing is complete."
+          value: [mjiao, rbhandar, ksatarin, "kube:admin"]
         - name: numberOfApprovalsRequired
-          value: '1'
+          value: "1"
         - name: timeout
-          value: '336h'
+          value: "112h"
+        - name: description
+          value: "Approve deleting $(params.aroClusterName) and its original Azure resources, including a reused cluster. Only approve the latest run."
 
-    # Teardown ARO cluster after approval
-    - name: teardown-aro
-      runAfter: [manual-approval-final]
-      taskRef: { name: aro-teardown }
+    - name: teardown-aro-hcp
+      runAfter: [manual-approval-teardown]
+      taskRef: { name: aro-hcp-teardown }
+      timeout: 2h
       params:
+        - name: runId
+          value: $(context.pipelineRun.uid)
         - name: aroClusterName
           value: $(params.aroClusterName)
         - name: azureSecretName

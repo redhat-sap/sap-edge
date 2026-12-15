@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Apply with oc -n YOUR_PIPELINE_NAMESPACE apply -f ...
-# Select this service account only for HCP, ARO and ROSA browser sessions via taskRunSpecs.
+# Select this service account for SAP browser sessions and cluster-only teardown reminders via taskRunSpecs.
 # The runner gets no Secret access here: each browser access task grants get on
 # the required Secrets through a per-run Role.
 ---

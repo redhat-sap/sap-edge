@@ -6,8 +6,8 @@ SPDX-License-Identifier: Apache-2.0
 # ARO with hosted control planes on Tekton
 
 Use [OSSM3 single-EIC validation](#ossm3-single-eic-validation) for restricted access and iFlow tests,
-[aro-hcp-edgelm-validation](../.tekton/pipelines/aro-hcp-edgelm-validation-pipeline.yaml)
-to check Edge LM, or [aro-hcp-cluster-only-validation](../.tekton/pipelines/aro-hcp-cluster-only-validation-pipeline.yaml)
+[aro-hcp-edgelm-validation](../.tekton/pipelines/aro-edgelm-validation-pipeline.yaml)
+to check Edge LM, or [aro-hcp-cluster-only-validation](../.tekton/pipelines/aro-cluster-only-validation-pipeline.yaml)
 for a disposable cluster without Edge LM checks. The [Bicep template](aro-hcp.bicep) creates a VNet with worker
 and delegated integration subnets, a network security group, 13 managed identities, scoped role
 assignments, a Key Vault with an etcd encryption key, the hosted cluster and one worker pool.
@@ -51,12 +51,12 @@ use KubeVirt.
 ```bash
 oc create secret generic azure-hcp-sp-secret --from-env-file="$HOME/.azure-hcp.env"
 oc apply -f .tekton/tasks/git-clone.yaml \
-  -f .tekton/tasks/aro-hcp-deploy-task.yaml \
-  -f .tekton/tasks/aro-hcp-edgelm-validate-task.yaml \
-  -f .tekton/tasks/aro-hcp-teardown-task.yaml \
+  -f .tekton/tasks/aro-deploy-task.yaml \
+  -f .tekton/tasks/aro-edgelm-validate-task.yaml \
+  -f .tekton/tasks/aro-teardown-task.yaml \
   -f .tekton/tasks/jira-add-comment-custom-task.yaml \
-  -f .tekton/pipelines/aro-hcp-edgelm-validation-pipeline.yaml \
-  -f .tekton/pipelines/aro-hcp-cluster-only-validation-pipeline.yaml
+  -f .tekton/pipelines/aro-edgelm-validation-pipeline.yaml \
+  -f .tekton/pipelines/aro-cluster-only-validation-pipeline.yaml
 ```
 
 ## Rerunning the same cluster
@@ -99,12 +99,12 @@ before removing a stale lock.
 
 ## Edge LM validation
 
-The [Edge LM PipelineRun](../.tekton/aro-hcp-edgelm-validation-run.yaml) targets pull
+The [Edge LM PipelineRun](../.tekton-examples/aro-edgelm-validation-run.yaml) targets pull
 requests into `main`. Leave the cluster-only run in `.tekton-examples/` to avoid starting
 two Azure clusters. The pipeline provisions `aro-hcp-elm-pr<PR number>` and waits for
 the requested workers to become Ready.
 
-The active run sets `skipEdgelmValidation` to `"true"`. It goes directly to
+Set `skipEdgelmValidation` to `"true"` to go directly to
 `manual-approval-teardown` after worker readiness, skipping both Edge LM approvals,
 both pod checks and Jira reporting even when `jiraIssueKey` is set. Cluster reuse
 works with either value of this switch.
@@ -129,13 +129,15 @@ Each approval allows up to 112 hours.
 
 ## OSSM3 single-EIC validation
 
-The [pipeline](../.tekton/pipelines/aro-hcp-ossm3-single-eic-validation-pipeline.yaml)
-provisions a separate `aro-hcp-eic-pr<N>` cluster. Its [run template](../.tekton-examples/aro-hcp-ossm3-single-eic-validation-run.yaml)
+The [pipeline](../.tekton/pipelines/aro-ossm3-single-eic-validation-pipeline.yaml)
+provisions a separate `aro-hcp-eic-pr<N>` cluster. Its [run template](../.tekton-examples/aro-ossm3-single-eic-validation-run.yaml)
 is opt-in. To start it manually, use the [manual run command](#run-and-connect) with
-`.tekton-examples/aro-hcp-ossm3-single-eic-validation-run.yaml`. For PR testing, enable
+`.tekton-examples/aro-ossm3-single-eic-validation-run.yaml`. For PR testing, enable
 only the desired run in `.tekton/` to avoid paying for both clusters.
 
-Both validation switches default to `"false"` in the Pipeline and run templates.
+The Pipeline defaults both switches to `"false"`. The ARO example sets both
+to `"true"` for a cluster-only run. Set both to `"false"` for full EIC validation.
+Review the Slack destination and Jira issue before using the example.
 
 - Set `skipEicValidation: "true"` to create or reuse the cluster, verify worker
   readiness and wait for manual teardown approval. This requires Azure access.
@@ -167,14 +169,15 @@ approval status. Install the additional tasks and pipeline from a reviewed revis
 
 ```bash
 oc apply -f hack/sap-browser/hcp-runner-rbac.yaml \
-  -f .tekton/tasks/aro-hcp-deploy-task.yaml \
-  -f .tekton/tasks/aro-hcp-upgrade-cluster-task.yaml \
+  -f .tekton/tasks/aro-deploy-task.yaml \
+  -f .tekton/tasks/aro-upgrade-cluster-task.yaml \
   -f .tekton/tasks/sap-browser-image-task.yaml \
   -f .tekton/tasks/sap-browser-cluster-access-task.yaml \
   -f .tekton/tasks/hcp-sap-browser-task.yaml \
+  -f .tekton/tasks/notify-cluster-teardown-task.yaml \
   -f .tekton/tasks/hcp-wait-sap-browser-deploy-task.yaml \
-  -f .tekton/tasks/aro-hcp-ossm3-access-task.yaml \
-  -f .tekton/tasks/aro-hcp-ossm3-cleanup-task.yaml \
+  -f .tekton/tasks/aro-ossm3-access-task.yaml \
+  -f .tekton/tasks/aro-ossm3-cleanup-task.yaml \
   -f .tekton/tasks/ossm3-prepare-restricted-resources-prefix-task.yaml \
   -f .tekton/tasks/ossm3-wait-for-restricted-resources-task.yaml \
   -f .tekton/tasks/ossm3-verify-operators-task.yaml \
@@ -184,12 +187,12 @@ oc apply -f hack/sap-browser/hcp-runner-rbac.yaml \
   -f .tekton/tasks/ossm3-generate-sa-based-kubeconfig-task.yaml \
   -f .tekton/tasks/ossm3-watch-eic-upgrade-resources-task.yaml \
   -f .tekton/tasks/endpoint-tests.yaml -f .tekton/tasks/rate-limit-test-task.yaml \
-  -f .tekton/pipelines/aro-hcp-ossm3-single-eic-validation-pipeline.yaml
+  -f .tekton/pipelines/aro-ossm3-single-eic-validation-pipeline.yaml
 ```
 
 ### Temporary Solace worker workaround
 
-The ARO HCP single-EIC pipeline runs [the nofile helper](../hack/hcp-solace-nofile.sh)
+The ARO HCP single-EIC pipeline runs [the nofile helper](../hack/aro/hcp-solace-nofile.sh)
 in `request-eic-access` before applying EIC resources and in
 `refresh-platform-configmap` after a platform upgrade. Both use the worker patch
 reported by Azure. Starting at 5.1 the pipeline relies on the expected CRI-O
@@ -213,7 +216,7 @@ window. Only use this on test clusters where node-level changes are permitted.
 The example enables `sapBrowserMode: "auto"`. Set the iFlow list and runner
 repository in the [browser ConfigMap](../hack/sap-browser/PIPELINE.md#browser-configuration).
 Configure Secret `sap-elm-url`
-(key `url`) or pass `sapElmUrl`. Keep the browser service account override in
+(key `url`) or pass `sapElmUrl`. Keep both service account overrides in
 `taskRunSpecs`. Use the [CI image build](../hack/sap-browser/PIPELINE.md#one-time-setup)
 or supply a prebuilt `sapBrowserImage`. Sign in to OpenShift and SAP through the
 Route in the `sap-browser-session` log. The browser handles registration, bundles,
@@ -300,7 +303,7 @@ RUN_NUMBER=$(date +%s)
 sed -e "s|{{ repo_url }}|$REPO_URL|g" \
     -e "s|{{ revision }}|$(git rev-parse HEAD)|g" \
     -e "s|{{ pull_request_number }}|$RUN_NUMBER|g" \
-    .tekton-examples/aro-hcp-cluster-only-validation-run.yaml | oc create -f -
+    .tekton-examples/aro-cluster-only-validation-run.yaml | oc create -f -
 ```
 
 The deploy task checks both Azure provisioning states and waits for all workers to be
