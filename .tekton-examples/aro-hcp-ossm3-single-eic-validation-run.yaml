@@ -86,6 +86,8 @@ spec:
       value: eic-auth-secret
     - name: publicDNS
       value: "false"
+    - name: jiraSecretName
+      value: "jira-secret-mj"
     - name: jiraIssueKey
       value: ""  # Leave empty to skip Jira comments.
   workspaces:
