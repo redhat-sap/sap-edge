@@ -45,6 +45,10 @@ spec:
       type: string
       description: "Name of the Secret containing kubeconfig for hub cluster (optional)"
       default: ""
+    - name: skipEicValidation
+      type: string
+      default: "true"
+      description: Set to false to prepare ROSA HCP workers for Solace in single-EIC validation
   workspaces:
     - name: source
   steps:
@@ -52,6 +56,8 @@ spec:
       image: registry.access.redhat.com/ubi9/ubi
       workingDir: $(workspaces.source.path)
       env:
+        - name: SKIP_EIC_VALIDATION
+          value: "$(params.skipEicValidation)"
         - name: CLUSTER_NAME
           value: "$(params.clusterName)"
         - name: AWS_REGION
@@ -263,9 +269,6 @@ spec:
           ADMIN_PASSWORD=$(jq -r '.password // ""' admin-creds.json)
           echo "📋 Successfully parsed credentials from JSON"
           echo "Admin Username: ${ADMIN_USERNAME}"
-          if [[ -n "${ADMIN_PASSWORD}" ]]; then
-            echo "Admin Password: ${ADMIN_PASSWORD}"
-          fi
         else
           echo "⚠️  Could not get JSON credentials, using defaults"
           echo "Admin Username: ${ADMIN_USERNAME}"
@@ -277,7 +280,6 @@ spec:
 
         if [[ -n "${ADMIN_PASSWORD}" ]] && [[ "${ADMIN_PASSWORD}" != "null" ]] && [[ "${ADMIN_PASSWORD}" != "empty" ]]; then
           echo "🔐 Attempting login with admin credentials (with retry logic for ROSA HCP)..."
-          echo "Admin Password: ${ADMIN_PASSWORD}"
 
           for attempt in $(seq 1 $MAX_ATTEMPTS); do
             echo ""
@@ -318,7 +320,6 @@ spec:
         if [[ "${LOGIN_SUCCESS}" != "true" ]]; then
           echo "⚠️  All authentication methods failed"
           echo "🔍 Available authentication info:"
-          rosa describe admin -c "${CLUSTER_NAME}" || echo "Could not describe admin"
           echo "🔍 Cluster API URL: ${API_URL}"
           echo "💡 Manual login command: oc login ${API_URL} --username ${ADMIN_USERNAME}"
 
@@ -440,14 +441,6 @@ spec:
           
           echo "   ✅ Kubeconfig file created: ${OUTPUT_KUBECONFIG_FILE}"
           
-          # Display kubeconfig for verification
-          echo ""
-          echo "📄 Kubeconfig Contents:"
-          echo "========================"
-          cat "${OUTPUT_KUBECONFIG_FILE}"
-          echo "========================"
-          echo ""
-          
           # Verify the kubeconfig works
           echo "🔍 Verifying kubeconfig with new Service Account..."
           export KUBECONFIG="${OUTPUT_KUBECONFIG_FILE}"
@@ -486,6 +479,12 @@ spec:
           echo "ℹ️  Cluster validation completed without oc access"
         fi
         
+        if [[ "$SKIP_EIC_VALIDATION" == false ]]; then
+          [[ "$CLUSTER_LOGIN_AVAILABLE" == true ]] || { echo "Solace requires ROSA cluster access" >&2; exit 1; }
+          # Use the actual machine pools on a reused cluster, even if rosaVersion has changed.
+          TARGET_CONFIG="$PWD/kubeconfig" bash hack/rosa/solace-nofile.sh "$CLUSTER_NAME"
+        fi
+
         # Get Terraform outputs for AWS services
         echo "📋 Retrieving AWS services information from Terraform..."
         cd rosa/terraform
@@ -602,15 +601,8 @@ spec:
             echo "Connection Information:"
             echo "  Host: ${REDIS_ENDPOINT}"
             echo "  Port: ${REDIS_PORT}"
-            echo "  Auth Token: ${REDIS_AUTH_TOKEN}"
+            echo "  Auth token available in the credentials Secret."
             echo "  TLS: Enabled (required)"
-            echo ""
-            echo "Test Connection from Pod:"
-            echo "  oc run -it --rm redis-test --image=redis:7 --restart=Never -- \\"
-            echo "    redis-cli -h ${REDIS_ENDPOINT} -p ${REDIS_PORT} --tls -a '${REDIS_AUTH_TOKEN}' PING"
-            echo ""
-            echo "Connection String:"
-            echo "  rediss://:${REDIS_AUTH_TOKEN}@${REDIS_ENDPOINT}:${REDIS_PORT}/0"
           fi
           echo "=========================================="
         else

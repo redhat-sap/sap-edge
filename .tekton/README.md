@@ -609,6 +609,28 @@ only when the task builds (not with `mode` `disabled` or a given `image`).
 
 ## Configure worker open-file limits before installation
 
+### ROSA HCP and ARO HCP single-EIC validation
+
+The single-EIC pipelines use a [temporary Solace workaround](../hack/hcp-solace-nofile.sh)
+for worker versions below 5.1. ROSA runs it during `validate-and-get-access`
+and after a verified platform upgrade, only when `skipEicValidation=false`.
+The [ROSA helper](../hack/rosa/solace-nofile.sh) checks the guest API against
+the ready hosted cluster and checks the actual machine pool versions on reuse.
+It stops if pools report different versions. See [ARO HCP](../bicep/aro-hcp.md)
+for the Azure flow.
+
+This workaround requires privileged `oc debug node` access. It checks a new
+container on each worker. If the hard `nofile` limit is below 1048576, it
+raises the running CRI-O process's hard limit for **all new containers** on
+that worker and preserves the soft limit. It verifies inheritance in another
+container and attempts to restore the previous limit if verification fails.
+It does not restart services, modify host files or change existing containers.
+A CRI-O restart or worker replacement clears the change. Rerun the pipeline
+to check replacement nodes. Existing failing containers need a new start to
+inherit the limit.
+
+### Self-managed OpenShift
+
 On a fresh **self-managed OpenShift cluster**, run
 [`configure_worker_nofile.sh`](../edge-integration-cell/configure_worker_nofile.sh)
 before installing PostgreSQL, Redis and EIC. It checks the actual limits in a new

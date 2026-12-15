@@ -31,6 +31,10 @@ spec:
       type: string
       default: "false"
       description: Require OSSM3 and ingress readiness during EIC validation
+    - name: skipEicValidation
+      type: string
+      default: "true"
+      description: Set to false to prepare ROSA HCP workers for Solace in single-EIC validation
   results:
     - name: upgrade-version
       description: Verified platform version
@@ -42,6 +46,8 @@ spec:
       timeout: "335h"
       workingDir: $(workspaces.source.path)
       env:
+        - name: SKIP_EIC_VALIDATION
+          value: "$(params.skipEicValidation)"
         - name: PLATFORM
           value: rosa
         - name: TARGET_VERSION_PREFIX
@@ -85,3 +91,8 @@ spec:
         unset REDHAT_OCM_TOKEN
         [[ "$UPGRADE_TIMEOUT" =~ ^[1-9][0-9]*[hm]$ ]] || { echo "Invalid upgrade timeout" >&2; exit 1; }
         timeout --kill-after=30s "$UPGRADE_TIMEOUT" python3 -I -u hack/platform_upgrade.py "$(results.upgrade-version.path)"
+        if [[ "$SKIP_EIC_VALIDATION" == false ]]; then
+          # The upgrade monitor verified the guest API and every pool at this patch.
+          worker_version=$(cat "$(results.upgrade-version.path)")
+          TARGET_CONFIG="$KUBECONFIG" bash hack/hcp-solace-nofile.sh "$worker_version"
+        fi
