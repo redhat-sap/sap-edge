@@ -56,6 +56,8 @@ spec:
       value: "auto"
     - name: sapBrowserHA
       value: "false"  # Register the test Edge Node in non-HA mode.
+    - name: sapBrowserSlackNotify
+      value: "false"  # Set to "true" only after checking the destination of slack-webhook.
     - name: sapBrowserAutoApprove
       value: "true"  # Deployment and Round 2 only. Teardown remains manual.
     # - name: sapBrowserImage

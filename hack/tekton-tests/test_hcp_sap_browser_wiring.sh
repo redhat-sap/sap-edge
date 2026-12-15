@@ -46,6 +46,7 @@ expected = {
     "sapEicKeyAlias": "slv-ic",
     "sapEicInstallVersion": "",
     "sapEicUpgradeVersion": "",
+    "sapBrowserSlackNotify": "false",
     "sapBrowserAutoApprove": "true",
 }
 for name, default in expected.items():
@@ -161,6 +162,7 @@ expected = {
                    "diagnosticSeconds": "$(params.sapMplDiagnosticSeconds)",
                    "keepAliveMinutes": "$(params.sapBrowserKeepAliveMinutes)",
                    "skipTeardown": "$(params.skipTeardown)",
+                   "slackNotify": "$(params.sapBrowserSlackNotify)",
                    "autoApprove": "$(params.sapBrowserAutoApprove)",
                    "clusterEdgeNodeId": "$(tasks.sap-browser-access.results.clusterEdgeNodeId)",
                    "proxyConfigured": "$(tasks.sap-browser-access.results.proxyConfigured)"},

@@ -135,6 +135,10 @@ spec:
       type: string
       default: 'false'
       description: true skips the ELM teardown part in phase run (the cluster stays, and so do its ELM entries)
+    - name: slackNotify
+      type: string
+      default: 'false'
+      description: Only "true" enables Slack reminders for this session
     - name: autoApprove
       type: string
       default: 'false'
@@ -255,6 +259,20 @@ spec:
           value: $(workspaces.source.bound)
         - name: SAP_BROWSER_SOURCE
           value: $(workspaces.source.path)
+        - name: SAP_BROWSER_SLACK_NOTIFY
+          value: $(params.slackNotify)
+        - name: SAP_BROWSER_SLACK_WEBHOOK
+          valueFrom:
+            secretKeyRef:
+              name: slack-webhook
+              key: webhook-url
+              optional: true
+        - name: SAP_BROWSER_SLACK_MEMBER_ID
+          valueFrom:
+            configMapKeyRef:
+              name: sap-browser-config
+              key: slackMemberId
+              optional: true
         - name: SAP_BROWSER_ARTIFACTS
           valueFrom:
             configMapKeyRef:
@@ -389,6 +407,9 @@ spec:
           export SAP_ELM_URL="${SAP_ELM_URL_FROM_SECRET:-}"
         fi
         unset SAP_ELM_URL_FROM_SECRET
+        if [[ "${SAP_BROWSER_SLACK_NOTIFY:-false}" != true ]]; then
+          unset SAP_BROWSER_SLACK_WEBHOOK SAP_BROWSER_SLACK_MEMBER_ID
+        fi
         dumb-init -- bash "${SAP_BROWSER_ENTRYPOINT:-/opt/sap-browser/entrypoint.sh}" || true
 
         if [[ ! -s "$(results.outcome.path)" ]]; then

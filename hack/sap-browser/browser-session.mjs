@@ -23,6 +23,7 @@ import { SetupError } from './inputs.mjs';
 import { isPages } from './is-pages.mjs';
 import { approveApprovalGate, getTaskRunState, waitForApprovalGate, waitForPipelineTask } from './milestones.mjs';
 import { openRoute, routeName } from './route.mjs';
+import { slackNotifier } from './slack.mjs';
 import { s3Client } from './s3.mjs';
 import { waitForFinish, writeStatus } from './session.mjs';
 
@@ -178,7 +179,7 @@ function logDetails(error, logError) {
 
 // Login check: the ELM origin, then the Edge Nodes heading.
 // Retries transient navigation errors (such as aborted SSO redirects) within the login timeout.
-async function waitForLogin(page, options, { signal, retryDelayMs = 1000 } = {}) {
+async function waitForLogin(page, options, { signal, retryDelayMs = 1000, onReady } = {}) {
   const origin = new URL(options.url).origin;
   const timeout = options.loginMinutes * 60000;
   try {
@@ -186,6 +187,7 @@ async function waitForLogin(page, options, { signal, retryDelayMs = 1000 } = {})
   } catch {
     throw new SetupError('Chromium could not open the ELM URL.');
   }
+  await onReady();
   const deadline = Date.now() + timeout;
   while (true) {
     signal?.throwIfAborted?.();
@@ -303,6 +305,14 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
   let s3;
   let deployMarkerWritten = false;
   let currentPart = isChained ? 'deploy' : phase;
+  const sendSlack = slackNotifier({
+    webhook: env.SAP_BROWSER_SLACK_NOTIFY === 'true' ? env.SAP_BROWSER_SLACK_WEBHOOK : undefined,
+    memberId: env.SAP_BROWSER_SLACK_MEMBER_ID,
+    platform: options.platform, deploymentPrefix: options.deploymentPrefix, clusterName, pipelineRun,
+    logError, post: deps.slackPost,
+  });
+  let routeUrl;
+  const notify = (event, part = currentPart) => sendSlack(event, part, routeUrl);
 
   const flowTimeoutMs = () => {
     const baseMinutes = profile.flowTimeoutMinutes ?? options.sessionMinutes ?? 360;
@@ -391,8 +401,8 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
     return new URL(targetPage.url()).origin === origin;
   };
 
-  const waitForUnboundedLogin = async (targetPage, { navigate = false, message = 'SAP ended the session: log in to SAP again in the browser shown.' } = {}) => {
-    if (message) log(message);
+  const waitForUnboundedLogin = async (targetPage, { navigate = false, initial = false } = {}) => {
+    if (!initial) log('SAP ended the session: log in to SAP again in the browser shown.');
     await writeStatus(directory, 'waiting-for-login', metadata);
     await targetPage.bringToFront?.();
     if (navigate) {
@@ -402,6 +412,7 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
         throw new SetupError('Chromium could not open the ELM URL.');
       }
     }
+    await notify(initial ? 'login' : 'relogin');
     const stepMs = loginPollMs ?? Math.min(pollMs, 5000);
     while (true) {
       abort.signal.throwIfAborted();
@@ -510,6 +521,7 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
     logError('Browser automation stopped before it finished.');
     logDetails(error, logError);
     log(handOverHint(part, options, profile.handOverFolders(options)));
+    await notify('handover', part);
     if (exitAfterFinish) {
       log('When done, close Chromium or run:');
     } else {
@@ -552,6 +564,7 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
       taskRunName: options.taskRunName, serviceAccount: options.serviceAccount,
     });
     const route = await routeOpening;
+    routeUrl = route.url;
     abort.signal.throwIfAborted();
     log(`Open ${route.url}, log in to OpenShift, then log in to SAP in the browser shown.`);
     browserLaunching = launchBrowser();
@@ -565,9 +578,9 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
     const page = await context.newPage();
     await writeStatus(directory, 'waiting-for-login', metadata);
     if (options.loginMinutes == null) {
-      await waitForUnboundedLogin(page, { navigate: true, message: '' });
+      await waitForUnboundedLogin(page, { navigate: true, initial: true });
     } else {
-      await waitForLogin(page, options, { signal: abort.signal, retryDelayMs: loginRetryDelayMs });
+      await waitForLogin(page, options, { signal: abort.signal, retryDelayMs: loginRetryDelayMs, onReady: () => notify('login') });
     }
 
     if (mode === 'inspect') {
@@ -603,7 +616,7 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
       } else {
         log('SAP ended the session: log in to SAP again in the browser shown.');
         await writeStatus(directory, 'waiting-for-login', metadata);
-        await waitForLogin(page, options, { signal: abort.signal, retryDelayMs: loginRetryDelayMs });
+        await waitForLogin(page, options, { signal: abort.signal, retryDelayMs: loginRetryDelayMs, onReady: () => notify('relogin') });
       }
       await writeStatus(directory, 'automating', metadata);
     };
@@ -795,6 +808,7 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
         approvalTaskName: gates.teardown,
         signal: abort.signal,
         intervalMs: waitIntervalMs,
+        onPending: options.skipTeardown ? undefined : () => notify('teardown'),
         onWait: () => keepAlive.tick(gates.teardown, 'waiting-for-pipeline'),
       });
 
@@ -874,6 +888,7 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
         throw abort.signal.reason;
       }
       if (!(error instanceof FlowFailure)) {
+        await notify('failed');
         if (isChained && mode === 'auto' && !deployMarkerWritten) {
           partOutcomes.deploy = 'failed';
           await writeDeployMarker('failed');
