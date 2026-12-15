@@ -176,7 +176,7 @@ oc apply -f hack/sap-browser/hcp-runner-rbac.yaml \
 
 ### Temporary Solace worker workaround
 
-The ARO HCP single-EIC pipeline runs [the nofile helper](../hack/aro/hcp-solace-nofile.sh)
+The ARO HCP single-EIC pipeline runs [the nofile helper](../hack/hcp-solace-nofile.sh)
 in `request-eic-access` before applying EIC resources and in
 `refresh-platform-configmap` after a platform upgrade. Both use the worker patch
 reported by Azure. Starting at 5.1 the pipeline relies on the expected CRI-O

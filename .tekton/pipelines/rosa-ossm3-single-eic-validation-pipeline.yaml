@@ -255,6 +255,8 @@ spec:
       runAfter: [deploy-rosa]
       taskRef: { name: rosa-validate-and-get-access }
       params:
+        - name: skipEicValidation
+          value: $(params.skipEicValidation)
         - name: clusterName
           value: $(params.clusterName)
         - name: awsRegion
@@ -852,6 +854,8 @@ spec:
           values: ["false"]
       taskRef: { name: rosa-upgrade-cluster }
       params:
+        - name: skipEicValidation
+          value: $(params.skipEicValidation)
         - name: clusterName
           value: $(params.clusterName)
         - name: awsRegion
