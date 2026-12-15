@@ -540,6 +540,7 @@ spec:
       taskRef: { name: aro-hcp-ossm3-access }
       timeout: 15m
       params:
+        - { name: solaceWorkerVersion, value: "$(tasks.deploy-aro-hcp.results.node-pool-version)" }
         - { name: runId, value: "$(context.pipelineRun.uid)" }
         - { name: aroClusterName, value: "$(params.aroClusterName)" }
         - { name: azureSecretName, value: "$(params.azureSecretName)" }
@@ -707,6 +708,7 @@ spec:
         - { name: azureSecretName, value: "$(params.azureSecretName)" }
         - { name: discoverIngress, value: "true" }
         - { name: verifyWorkers, value: "$(params.workerCount)" }
+        - { name: solaceWorkerVersion, value: "$(tasks.upgrade-platform.results.upgrade-version)" }
         - { name: publicDNS, value: "$(params.publicDNS)" }
       workspaces:
         - { name: source, workspace: source }

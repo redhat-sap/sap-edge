@@ -167,6 +167,27 @@ oc apply -f hack/sap-browser/hcp-runner-rbac.yaml \
   -f .tekton/pipelines/aro-hcp-ossm3-single-eic-validation-pipeline.yaml
 ```
 
+### Temporary Solace worker workaround
+
+The ARO HCP single-EIC pipeline runs [the nofile helper](../hack/aro/hcp-solace-nofile.sh)
+in `request-eic-access` before applying EIC resources and in
+`refresh-platform-configmap` after a platform upgrade. Both use the worker patch
+reported by Azure. Starting at 5.1 the pipeline relies on the expected CRI-O
+default change and skips all node debugging.
+
+On earlier releases the helper uses temporary privileged `oc debug node` pods on
+the target cluster. For each worker where a new container falls below the
+[Solace hard limit](https://docs.solace.com/Software-Broker/System-Scaling-Parameters.htm),
+it uses `prlimit` to raise the running CRI-O process's hard limit to `1048576`,
+preserving its soft limit. It checks a fresh container and attempts to restore
+that worker's previous limits if verification fails. Check the task log for the
+original values. Workers already prepared stay prepared on a later failure.
+
+This test workaround affects new containers on the worker. It writes no host
+configuration and restarts no services. A CRI-O restart or worker replacement
+removes the change. Rerun the pipeline if this happens outside the upgrade
+window. Only use this on test clusters where node-level changes are permitted.
+
 ### SAP browser and platform upgrades
 
 The example enables `sapBrowserMode: "auto"`. Set the iFlow list and runner
@@ -313,6 +334,7 @@ group for leftovers before reusing a cluster name. Never use the classic teardow
 bicep build bicep/aro-hcp.bicep --stdout >/dev/null  # v0.49.2
 bash hack/tekton-tests/test_aro_hcp.sh
 bash hack/tekton-tests/test_aro_hcp_ossm3.sh
+bash hack/tekton-tests/test_aro_hcp_solace.sh
 bash hack/tekton-tests/test_two_pass_wiring.sh
 bash hack/tekton-tests/test_naming.sh
 python3 -I hack/tekton-tests/check_pipeline.py .tekton/pipelines/*.yaml .tekton-examples/*-run.yaml

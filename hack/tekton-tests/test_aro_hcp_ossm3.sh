@@ -86,7 +86,7 @@ publish() {
   : > "$LOG"
   echo private-credential > "$TARGET_CONFIG"
   TASK_RC=0
-  KUBECONFIG=wrong DISCOVER_INGRESS="$1" bash "$work/publish" > "$work/output" 2>&1 || TASK_RC=$?
+  (cd ../.. && KUBECONFIG=wrong DISCOVER_INGRESS="$1" bash "$work/publish") > "$work/output" 2>&1 || TASK_RC=$?
   [[ ! -e $TARGET_CONFIG ]] || fail "credential left in task volume"
   if grep -q private-credential "$work/output"; then fail "credential in log"; fi
 }
@@ -95,6 +95,12 @@ publish false
 assert_rc 0
 assert_file_contains "$LOG" "create secret generic aro-$RUN_ID-admin-kubeconfig"
 [[ $(wc -l < "$LOG") -eq 1 ]] || fail "unexpected ingress discovery during setup"
+SOLACE_WORKER_VERSION=5.1.0 publish false
+assert_rc 0
+assert_file_contains "$work/output" "Skipping CRI-O workaround"
+SOLACE_WORKER_VERSION=4.22.25 publish false
+assert_rc 99  # This stub rejects privileged debug pods.
+if grep -q '^create ' "$LOG"; then fail "published access after nofile failure"; fi
 publish true
 assert_rc 0
 assert_file_contains "$LOG" "create configmap cluster-info-$RUN_ID --from-literal=host=eic.apps.example.test --from-literal=ingressIP=192.0.2.1"
@@ -175,6 +181,11 @@ assert tasks["upgrade-platform"]["taskRef"]["name"] == "aro-hcp-upgrade-cluster"
 assert params(tasks["upgrade-platform"])["runId"] == uid
 assert tasks["refresh-platform-configmap"]["runAfter"] == ["upgrade-platform"]
 assert params(tasks["refresh-platform-configmap"])["verifyWorkers"] == "$(params.workerCount)"
+assert {name: params(t)["solaceWorkerVersion"] for name, t in tasks.items() if "solaceWorkerVersion" in params(t)} == {
+    "request-eic-access": "$(tasks.deploy-aro-hcp.results.node-pool-version)",
+    "refresh-platform-configmap": "$(tasks.upgrade-platform.results.upgrade-version)",
+}
+assert tasks["apply-eic-resources"]["runAfter"] == ["request-eic-access"]
 for suffix, gate, deps in [
     ("", "upgrade-platform", {"validate-and-create-configmap"}),
     ("-platform", "approval-second-test-round", {"refresh-platform-configmap"}),
