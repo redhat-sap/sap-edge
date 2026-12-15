@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { chromium } from 'playwright';
-import { reviewRegistration } from './registration.mjs';
+import { fillRegistration, reviewRegistration } from './registration.mjs';
 
 let browser;
 before(async () => {
@@ -112,5 +112,15 @@ test('stops with the checkbox name when it never toggles', async () => {
   try {
     await assert.rejects(reviewRegistration(page, { clusterName: 'hcp-demo' }), /checkbox "Restricted Access to Kubernetes Cluster" did not change/);
     assert.equal(await page.locator('#registry').isVisible(), false);
+  } finally { await page.close(); }
+});
+
+test('fillRegistration fills a custom Main Namespace when supplied', async () => {
+  const page = await fixture();
+  try {
+    await fillRegistration(page, { clusterName: 'hcp-mixed-1', mainNamespace: 'edgelm-1' });
+    assert.equal(await page.locator('#node').inputValue(), 'hcp-mixed-1');
+    assert.equal(await page.locator('#namespace').inputValue(), 'edgelm-1');
+    assert.equal(await page.locator('#summary').isVisible(), true);
   } finally { await page.close(); }
 });

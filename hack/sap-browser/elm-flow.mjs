@@ -3,6 +3,7 @@
 
 import { rm, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
+import { isAutoVersionSpec } from './elm-pages.mjs';
 import { SetupError } from './inputs.mjs';
 import { uploadBundle } from './s3.mjs';
 
@@ -217,10 +218,10 @@ function sortEntriesNewestFirst(entries) {
   );
 }
 
-async function ensureElmBundleForInitializedNode(s3, { s3Prefix, dir, clusterName, log }) {
-  const existingElm = await s3.list(`${s3Prefix}elm/`);
+async function ensureElmBundleForInitializedNode(s3, { s3Prefix, dir, clusterName, component = 'elm', log }) {
+  const existingElm = await s3.list(`${s3Prefix}${component}/`);
   if (existingElm.some((entry) => /\/restricted-resources-[^/]+\.zip$/i.test(entry.key))) {
-    log?.(`ELM bundle already present in ${s3Prefix}elm/; skipping download.`);
+    log?.(`ELM bundle already present in ${s3Prefix}${component}/; skipping download.`);
     return;
   }
 
@@ -230,7 +231,7 @@ async function ensureElmBundleForInitializedNode(s3, { s3Prefix, dir, clusterNam
   );
 
   if (archivedEntries.length === 0) {
-    throw new SetupError(`Edge Node ${clusterName} is already initialized and no ELM bundle was found in ${s3Prefix}elm/ or ${s3Prefix}archive/; upload the ELM zip to ${s3Prefix}elm/ by hand.`);
+    throw new SetupError(`Edge Node ${clusterName} is already initialized and no ELM bundle was found in ${s3Prefix}${component}/ or ${s3Prefix}archive/; upload the ELM zip to ${s3Prefix}${component}/ by hand.`);
   }
 
   const archived = archivedEntries[0];
@@ -238,7 +239,7 @@ async function ensureElmBundleForInitializedNode(s3, { s3Prefix, dir, clusterNam
   const localFile = join(dir, filename);
   await rm(localFile, { force: true });
   await s3.get(archived.key, localFile);
-  await uploadBundle(s3, { file: localFile, s3Prefix, component: 'elm' });
+  await uploadBundle(s3, { file: localFile, s3Prefix, component });
   log?.(`Reused archived ELM bundle ${filename} for initialized Edge Node ${clusterName}.`);
 }
 
@@ -286,202 +287,255 @@ async function ensureEicBundleForDeployedCell(s3, { s3Prefix, dir, cell, cellCou
 export async function runDeployFlow(ctx) {
   // Validate before creating an Edge Node or making any other changes in SAP.
   const artifacts = parseArtifacts(ctx.artifactConfig);
-  const { page, steps, isSteps, inputs, clusterEdgeNodeId, leftoverPolicy, loadCells, s3, s3Prefix, dir, waitForTask, meshTask, loadKubeconfig, fetchElm, elmInit, password, recordNode, readNodeRecord, onResolvedUpgradeVersion, waitForLogin, log, pollMs, timeoutMs } = ctx;
+  const { page, steps, isSteps, inputs, nodes, clusterEdgeNodeId, leftoverPolicy, loadCells, s3, s3Prefix, dir, waitForTask, meshTask, loadKubeconfig, fetchElm, elmInit, password, recordNode, readNodeRecord, onResolvedUpgradeVersion, waitForLogin, log, pollMs, timeoutMs } = ctx;
   const { clusterName } = inputs;
+  const nodeList = nodes?.length
+    ? nodes
+    : [{ name: clusterName, mainNamespace: 'edgelm', elmComponent: 'elm', kubeconfigTask: 'generate-sa-based-kubeconfig' }];
+  const multiNode = nodeList.length > 1;
+  const listUrl = page.url();
 
-  let nodeUrl = null;
-  const captureNodeUrl = () => {
+  // Step 2: Validate leftover policy upfront
+  if (!['delete', 'hand-over'].includes(leftoverPolicy)) {
+    throw new SetupError(`Unknown leftoverPolicy: ${leftoverPolicy}`);
+  }
+
+  const captureNodeUrl = (nodeState) => {
     const url = page.url();
     if (url.includes('#/clusters/')) {
-      nodeUrl = url;
+      nodeState.nodeUrl = url;
     }
   };
 
-  const reopenNode = async () => {
-    if (nodeUrl) {
-      await page.goto(nodeUrl);
-    } else {
-      await steps.openEdgeNode(page, clusterName);
-      captureNodeUrl();
+  const returnToList = async () => {
+    if (typeof page.goto === 'function') {
+      await page.goto(listUrl, { waitUntil: 'domcontentloaded' });
     }
-  };
-
-  const reopen = async () => {
-    await steps.openEdgeNode(page, clusterName);
-    captureNodeUrl();
   };
 
   // waitForLogin returns on the Edge Nodes list, so list-page steps retry in place
   const stayOnList = async () => {};
 
-  // Step 1: Get edge node state and validate
-  let state = await withLogin(page, steps, () => steps.edgeNodeState(page, clusterName), { waitForLogin, reopen });
-  log?.(`Edge Node ${clusterName} state: ${state}`);
-  captureNodeUrl();
+  const makeReopenNode = (nodeState) => async () => {
+    if (nodeState.nodeUrl) {
+      await page.goto(nodeState.nodeUrl);
+    } else {
+      await steps.openEdgeNode(page, nodeState.name);
+      captureNodeUrl(nodeState);
+    }
+  };
 
-  if (!VALID_STATES.includes(state)) {
-    throw new SetupError(`Edge Node has unrecognised state: ${state}. Cannot proceed safely.`);
-  }
+  const makeReopen = (nodeState) => async () => {
+    await steps.openEdgeNode(page, nodeState.name);
+    captureNodeUrl(nodeState);
+  };
 
-  // Step 2: Validate leftover policy
-  if (!['delete', 'hand-over'].includes(leftoverPolicy)) {
-    throw new SetupError(`Unknown leftoverPolicy: ${leftoverPolicy}`);
-  }
+  const nodeStates = [];
 
-  // Step 3: Handle leftover nodes based on policy
-  if (state !== 'absent') {
-    if (leftoverPolicy === 'delete') {
-      // ROKS behavior: delete if IDs don't match or unknown
-      const existingId = await withLogin(page, steps, () => steps.edgeNodeId(page, clusterName), { waitForLogin, reopen: reopenNode });
+  // Phase A: Register / inspect every Edge Node and upload its ELM zip before wait-elm-zip unblocks.
+  for (let ni = 0; ni < nodeList.length; ni++) {
+    const node = nodeList[ni];
+    const nodeState = { ...node, nodeUrl: null, state: null };
+    nodeStates.push(nodeState);
+    const reopenNode = makeReopenNode(nodeState);
+    const reopen = makeReopen(nodeState);
 
-      if (clusterEdgeNodeId === 'unknown') {
-        throw new SetupError(`Cannot verify that the existing Edge Node ${clusterName} belongs to this cluster; not deleting it. Continue manually.`);
-      }
+    if (ni > 0) {
+      await withLogin(page, steps, returnToList, { waitForLogin, reopen: stayOnList });
+    }
 
-      if (!clusterEdgeNodeId || normalizeId(existingId) !== normalizeId(clusterEdgeNodeId)) {
-        log(`Leftover Edge Node detected (existing ID: ${existingId}, cluster ID: ${clusterEdgeNodeId}), deleting...`);
-        await withLogin(page, steps, () => steps.removeEdgeNode(page, { clusterName }), { waitForLogin, reopen: reopenNode });
-        // The deleted node's URL must never be reopened
-        nodeUrl = null;
-        state = 'absent';
-      }
-    } else if (leftoverPolicy === 'hand-over') {
-      // HCP behavior: only resume if node matches record
-      const record = await readNodeRecord();
-      const existingElmId = await withLogin(page, steps, () => steps.edgeNodeElmId(page), { waitForLogin, reopen: reopenNode });
+    let state = await withLogin(page, steps, () => steps.edgeNodeState(page, node.name), { waitForLogin, reopen });
+    log?.(`Edge Node ${node.name} state: ${state}`);
+    captureNodeUrl(nodeState);
 
-      if (!record || normalizeId(record.elmId) !== normalizeId(existingElmId)) {
-        throw new SetupError(`Edge Node ${clusterName} exists but does not match the ownership record. Cannot proceed safely.`);
+    if (!VALID_STATES.includes(state)) {
+      throw new SetupError(`Edge Node has unrecognised state: ${state}. Cannot proceed safely.`);
+    }
+
+    if (state !== 'absent') {
+      if (leftoverPolicy === 'delete') {
+        const existingId = await withLogin(page, steps, () => steps.edgeNodeId(page, node.name), { waitForLogin, reopen: reopenNode });
+
+        if (clusterEdgeNodeId === 'unknown') {
+          throw new SetupError(`Cannot verify that the existing Edge Node ${node.name} belongs to this cluster; not deleting it. Continue manually.`);
+        }
+
+        if (!clusterEdgeNodeId || normalizeId(existingId) !== normalizeId(clusterEdgeNodeId)) {
+          log(`Leftover Edge Node detected (existing ID: ${existingId}, cluster ID: ${clusterEdgeNodeId}), deleting...`);
+          await withLogin(page, steps, () => steps.removeEdgeNode(page, { clusterName: node.name }), { waitForLogin, reopen: reopenNode });
+          nodeState.nodeUrl = null;
+          state = 'absent';
+        }
+      } else if (leftoverPolicy === 'hand-over') {
+        const record = await readNodeRecord(node.name);
+        const existingElmId = await withLogin(page, steps, () => steps.edgeNodeElmId(page), { waitForLogin, reopen: reopenNode });
+
+        if (!record || normalizeId(record.elmId) !== normalizeId(existingElmId)) {
+          throw new SetupError(`Edge Node ${node.name} exists but does not match the ownership record. Cannot proceed safely.`);
+        }
       }
     }
-  }
 
-  // Step 4: Proxy check - hand over if proxy is configured and node is absent
-  if (inputs.proxy && state === 'absent') {
-    throw new SetupError('HTTP proxy runs: add the Edge Node by hand');
-  }
-
-  // Step 5: Add edge node if absent
-  if (state === 'absent') {
-    await withLogin(page, steps, () => steps.addEdgeNode(page, { clusterName, registry: inputs.registry, highAvailability: inputs.highAvailability }), { waitForLogin, reopen: stayOnList });
-    // addEdgeNode returns on the new node's page (#/clusters/<id>)
-    captureNodeUrl();
-    state = 'added';
-
-    // Record the node ownership
-    const elmId = await withLogin(page, steps, () => steps.edgeNodeElmId(page), { waitForLogin, reopen: reopenNode });
-    await recordNode({ name: clusterName, elmId });
-  }
-
-  // Step 6: Download ELM zip and upload to S3 (or reuse archived bundle when node is already initialized)
-  if ((state === 'initialized' || state === 'eic-deployed') && typeof s3?.list === 'function' && typeof s3?.get === 'function') {
-    await ensureElmBundleForInitializedNode(s3, { s3Prefix, dir, clusterName, log });
-  } else {
-    const elmZipPath = await withLogin(page, steps, () => steps.downloadElmZip(page, { clusterName, dir }), { waitForLogin, reopen: reopenNode });
-    await uploadBundle(s3, { file: elmZipPath, s3Prefix, component: 'elm' });
-  }
-
-  // Step 7: Wait for pipeline task
-  await waitForTask('generate-sa-based-kubeconfig');
-
-  // Step 8: Set up cloud connector if needed (state is absent or added)
-  if (state === 'absent' || state === 'added') {
-    const kubeconfigContent = await loadKubeconfig();
-    const kubeconfigFile = join(dir, 'edgelm-kubeconfig.yaml');
-    try {
-      await rm(kubeconfigFile, { force: true });
-    } catch {}
-    await writeFile(kubeconfigFile, kubeconfigContent, { mode: 0o600, flag: 'wx' });
-
-    const contextFile = await withLogin(page, steps, () => steps.setUpCloudConnector(page, { clusterName, kubeconfigFile, password, dir }), { waitForLogin, reopen: reopenNode });
-
-    const elmPath = await fetchElm(dir);
-
-    await elmInit({ elmPath, contextFile, password, cwd: dir, log });
-    // Refresh the node page so ELM switches from "Initialize Edge Node" to Deployments.
-    if (page.reload) {
-      await withLogin(page, steps, () => page.reload(), { waitForLogin, reopen: reopenNode });
+    if (inputs.proxy && state === 'absent') {
+      throw new SetupError('HTTP proxy runs: add the Edge Node by hand');
     }
-    state = 'initialized';
+
+    if (state === 'absent') {
+      const addOptions = { clusterName: node.name, registry: inputs.registry, highAvailability: inputs.highAvailability };
+      if (node.mainNamespace && node.mainNamespace !== 'edgelm') {
+        addOptions.mainNamespace = node.mainNamespace;
+      }
+      await withLogin(page, steps, () => steps.addEdgeNode(page, addOptions), { waitForLogin, reopen: stayOnList });
+      captureNodeUrl(nodeState);
+      state = 'added';
+
+      const elmId = await withLogin(page, steps, () => steps.edgeNodeElmId(page), { waitForLogin, reopen: reopenNode });
+      await recordNode({ name: node.name, elmId });
+    }
+
+    if ((state === 'initialized' || state === 'eic-deployed') && typeof s3?.list === 'function' && typeof s3?.get === 'function') {
+      await ensureElmBundleForInitializedNode(s3, { s3Prefix, dir, clusterName: node.name, component: node.elmComponent, log });
+    } else {
+      const elmZipPath = await withLogin(page, steps, () => steps.downloadElmZip(page, { clusterName: node.name, dir }), { waitForLogin, reopen: reopenNode });
+      await uploadBundle(s3, { file: elmZipPath, s3Prefix, component: node.elmComponent });
+    }
+
+    nodeState.state = state;
+  }
+
+  // Phase B: Wait for each Edge Node's restricted kubeconfig, set up Embedded Cloud Connector, and run elm init.
+  for (const nodeState of nodeStates) {
+    await waitForTask(nodeState.kubeconfigTask);
+
+    if (nodeState.state === 'absent' || nodeState.state === 'added') {
+      const reopenNode = makeReopenNode(nodeState);
+      if (multiNode) {
+        await withLogin(page, steps, reopenNode, { waitForLogin, reopen: makeReopen(nodeState) });
+      }
+      const kubeconfigContent = await loadKubeconfig(nodeState);
+      const kubeconfigFile = multiNode ? join(dir, `${nodeState.mainNamespace}-kubeconfig.yaml`) : join(dir, 'edgelm-kubeconfig.yaml');
+      try {
+        await rm(kubeconfigFile, { force: true });
+      } catch {}
+      await writeFile(kubeconfigFile, kubeconfigContent, { mode: 0o600, flag: 'wx' });
+
+      const contextFile = await withLogin(page, steps, () => steps.setUpCloudConnector(page, { clusterName: nodeState.name, kubeconfigFile, password, dir }), { waitForLogin, reopen: reopenNode });
+
+      const elmPath = await fetchElm(dir);
+
+      await elmInit({ elmPath, contextFile, password, cwd: dir, log });
+      if (page.reload) {
+        await withLogin(page, steps, () => page.reload(), { waitForLogin, reopen: reopenNode });
+      }
+      nodeState.state = 'initialized';
+    }
   }
 
   // Step 9: Load cells
   const cells = await loadCells();
+  const cellsForNode = (nodeName) => (multiNode ? cells.filter((c) => c.edgeNodeName === nodeName) : cells);
 
-  // Step 10: Deploy EIC for each cell with idempotency (R5)
-  for (const cell of cells) {
-    // R2: Check if cell has eic property
-    if (!cell.eic) {
-      throw new SetupError(`EIC form values for ${cell.component} are not mapped yet; deploy EIC by hand`);
+  // Phase C: Deploy EICs and upload all EIC zips before wait-eic-zip unblocks.
+  let resolvedInstallVersion = null;
+  for (const nodeState of nodeStates) {
+    const nodeCells = cellsForNode(nodeState.name);
+    if (nodeCells.length === 0) continue;
+    const reopenNode = makeReopenNode(nodeState);
+    if (multiNode) {
+      await withLogin(page, steps, reopenNode, { waitForLogin, reopen: makeReopen(nodeState) });
     }
 
-    // R5: Check deployment status for idempotency
-    const status = await withLogin(page, steps, () => steps.eicDeploymentStatus(page, {
-      ...deploymentRef(clusterName, cell), beforeDeploy: true, nodeUrl, log,
-    }), { waitForLogin, reopen: reopenNode });
-    log?.(
-      status
-        ? `EIC deployment ${cell.deployment} status: ${status.operation} (${status.version})`
-        : `EIC deployment ${cell.deployment} not found; starting Deploy Solution.`,
-    );
-
-    if (!status) {
-      // null: deploy from scratch
-      const deployed = await withLogin(page, steps, () => steps.deployEic(page, { clusterName, cell, log }), { waitForLogin, reopen: reopenNode });
-      if (deployed?.upgradeVersion) {
-        onResolvedUpgradeVersion?.(deployed.upgradeVersion);
+    for (const cell of nodeCells) {
+      if (!cell.eic) {
+        throw new SetupError(`EIC form values for ${cell.component} are not mapped yet; deploy EIC by hand`);
       }
-    } else if (status.operation === 'Initial' || status.operation === 'Prepared') {
-      // Initial/Prepared: skip deployEic, will download zip and resume
-    } else if (status.operation === 'Successful') {
-      // Successful: skip deployEic and zip/resume (handled below)
-    } else {
-      // Unknown operation: hand over
-      throw new SetupError(`EIC deployment ${cell.deployment} has unknown operation ${status.operation}; continue manually`);
+
+      const status = await withLogin(page, steps, () => steps.eicDeploymentStatus(page, {
+        ...deploymentRef(nodeState.name, cell), beforeDeploy: true, nodeUrl: nodeState.nodeUrl, log,
+      }), { waitForLogin, reopen: reopenNode });
+      log?.(
+        status
+          ? `EIC deployment ${cell.deployment} status: ${status.operation} (${status.version})`
+          : `EIC deployment ${cell.deployment} not found; starting Deploy Solution.`,
+      );
+
+      if (!status) {
+        const cellToDeploy = resolvedInstallVersion && isAutoVersionSpec(cell.eic.version)
+          ? { ...cell, eic: { ...cell.eic, version: resolvedInstallVersion } }
+          : cell;
+        const deployed = await withLogin(page, steps, () => steps.deployEic(page, { clusterName: nodeState.name, cell: cellToDeploy, log }), { waitForLogin, reopen: reopenNode });
+        if (deployed?.installVersion && !resolvedInstallVersion) {
+          resolvedInstallVersion = deployed.installVersion;
+        }
+        if (deployed?.upgradeVersion) {
+          onResolvedUpgradeVersion?.(deployed.upgradeVersion);
+        }
+      } else if (status.operation === 'Initial' || status.operation === 'Prepared') {
+        // Initial/Prepared: skip deployEic, will download zip and resume
+      } else if (status.operation === 'Successful') {
+        // Successful: skip deployEic and zip/resume (handled below)
+      } else {
+        throw new SetupError(`EIC deployment ${cell.deployment} has unknown operation ${status.operation}; continue manually`);
+      }
+    }
+
+    for (const cell of nodeCells) {
+      const status = await withLogin(page, steps, () => steps.eicDeploymentStatus(page, deploymentRef(nodeState.name, cell)), { waitForLogin, reopen: reopenNode });
+
+      if (!status || status.operation !== 'Successful') {
+        const eicZipPath = await withLogin(page, steps, () => steps.downloadEicZip(page, { clusterName: nodeState.name, deployment: cell.deployment, dir }), { waitForLogin, reopen: reopenNode });
+        await uploadBundle(s3, { file: eicZipPath, s3Prefix, component: cell.component });
+        log?.(`Uploaded EIC bundle ${basename(eicZipPath)} for ${cell.deployment}.`);
+      } else if (typeof s3?.list === 'function' && typeof s3?.get === 'function') {
+        await ensureEicBundleForDeployedCell(s3, { s3Prefix, dir, cell, cellCount: cells.length, version: status.version, log });
+      }
     }
   }
 
-  // Step 11: Download EIC zip and upload to S3 for each cell (skip if Successful)
-  for (const cell of cells) {
-    const status = await withLogin(page, steps, () => steps.eicDeploymentStatus(page, deploymentRef(clusterName, cell)), { waitForLogin, reopen: reopenNode });
-
-    if (!status || status.operation !== 'Successful') {
-      const eicZipPath = await withLogin(page, steps, () => steps.downloadEicZip(page, { clusterName, deployment: cell.deployment, dir }), { waitForLogin, reopen: reopenNode });
-      await uploadBundle(s3, { file: eicZipPath, s3Prefix, component: cell.component });
-      log?.(`Uploaded EIC bundle ${basename(eicZipPath)} for ${cell.deployment}.`);
-    } else if (typeof s3?.list === 'function' && typeof s3?.get === 'function') {
-      await ensureEicBundleForDeployedCell(s3, { s3Prefix, dir, cell, cellCount: cells.length, version: status.version, log });
-    }
-  }
-
-  // Step 12: Wait for mesh task
+  // Phase D: Wait for mesh task, then resume & poll all EIC deployments across every Edge Node.
   await waitForTask(meshTask);
 
-  // Step 13: Resume EIC deployment for each cell (skip if Successful)
-  for (const cell of cells) {
-    const status = await withLogin(page, steps, () => steps.eicDeploymentStatus(page, deploymentRef(clusterName, cell)), { waitForLogin, reopen: reopenNode });
+  for (const nodeState of nodeStates) {
+    const nodeCells = cellsForNode(nodeState.name);
+    if (nodeCells.length === 0) continue;
+    const reopenNode = makeReopenNode(nodeState);
+    if (multiNode) {
+      await withLogin(page, steps, reopenNode, { waitForLogin, reopen: makeReopen(nodeState) });
+    }
 
-    if (!status || status.operation !== 'Successful') {
-      log?.(`Resuming EIC deployment ${cell.deployment}.`);
-      await withLogin(page, steps, () => steps.resumeEicDeployment(page, { clusterName, deployment: cell.deployment }), { waitForLogin, reopen: reopenNode });
+    for (const cell of nodeCells) {
+      const status = await withLogin(page, steps, () => steps.eicDeploymentStatus(page, deploymentRef(nodeState.name, cell)), { waitForLogin, reopen: reopenNode });
+
+      if (!status || status.operation !== 'Successful') {
+        log?.(`Resuming EIC deployment ${cell.deployment}.`);
+        await withLogin(page, steps, () => steps.resumeEicDeployment(page, { clusterName: nodeState.name, deployment: cell.deployment }), { waitForLogin, reopen: reopenNode });
+      }
     }
   }
 
-  // Step 14: Poll eicDeploymentStatus until all cells are Successful
-  await pollCellStatuses({
-    page,
-    steps,
-    cells,
-    clusterName,
-    statusReader: (cell) => steps.eicDeploymentStatus(page, deploymentRef(clusterName, cell)),
-    isComplete: (cells, statuses, i) => statuses && statuses[i] && statuses[i].operation === 'Successful',
-    isPending: (cells, statuses, i) => !statuses || !statuses[i] || statuses[i].operation !== 'Successful',
-    waitForLogin,
-    reopenNode,
-    pollMs,
-    timeoutMs,
-    flowName: 'EIC deployment',
-  });
+  for (const nodeState of nodeStates) {
+    const nodeCells = cellsForNode(nodeState.name);
+    if (nodeCells.length === 0) continue;
+    const reopenNode = makeReopenNode(nodeState);
+    if (multiNode) {
+      await withLogin(page, steps, reopenNode, { waitForLogin, reopen: makeReopen(nodeState) });
+    }
+
+    await pollCellStatuses({
+      page,
+      steps,
+      cells: nodeCells,
+      clusterName: nodeState.name,
+      statusReader: (cell) => steps.eicDeploymentStatus(page, deploymentRef(nodeState.name, cell)),
+      isComplete: (cellsToCheck, statuses, i) => statuses && statuses[i] && statuses[i].operation === 'Successful',
+      isPending: (cellsToCheck, statuses, i) => !statuses || !statuses[i] || statuses[i].operation !== 'Successful',
+      waitForLogin,
+      reopenNode,
+      pollMs,
+      timeoutMs,
+      flowName: 'EIC deployment',
+    });
+  }
 
   // Step 15: Run integration flow
   await runIntegrationFlow({ page, steps, isSteps, artifacts, cells, waitForLogin, log, pollMs, timeoutMs });
@@ -497,197 +551,234 @@ export async function runUpgradeFlow({ page, steps, inputs, cells, version, s3, 
     return 'nothing-to-upgrade';
   }
 
-  let nodeUrl = null;
-  const captureNodeUrl = () => {
+  const listUrl = page.url();
+  const groupMap = new Map();
+  for (const cell of cells) {
+    const nodeName = cell.edgeNodeName || clusterName;
+    if (!groupMap.has(nodeName)) {
+      groupMap.set(nodeName, { nodeName, nodeUrl: null, cells: [], upgradedCells: [] });
+    }
+    groupMap.get(nodeName).cells.push(cell);
+  }
+  const groups = [...groupMap.values()];
+  const multiNode = groups.length > 1;
+
+  const captureNodeUrl = (group) => {
     const url = page.url();
     if (url.includes('#/clusters/')) {
-      nodeUrl = url;
+      group.nodeUrl = url;
     }
   };
 
-  const reopenNode = async () => {
-    if (nodeUrl) {
-      await page.goto(nodeUrl);
+  const makeReopenNode = (group) => async () => {
+    if (group.nodeUrl) {
+      await page.goto(group.nodeUrl);
     } else {
-      await steps.openEdgeNode(page, clusterName);
-      captureNodeUrl();
+      await steps.openEdgeNode(page, group.nodeName);
+      captureNodeUrl(group);
     }
   };
-
-  // Open the node from the Edge Nodes list (where waitForLogin also returns) and capture its URL
-  await withLogin(page, steps, () => steps.openEdgeNode(page, clusterName), { waitForLogin, reopen: async () => {} });
-  captureNodeUrl();
 
   let targetVersion = version;
-  const upgradedCells = [];
 
-  // For each cell: upgrade EIC on the node page (null means already at/above target or nothing offered)
-  for (const cell of cells) {
-    const resolved = await withLogin(page, steps, () => steps.upgradeEic(page, {
-      ...deploymentRef(clusterName, cell), version: targetVersion, log,
-    }), { waitForLogin, reopen: reopenNode });
-    if (resolved === null) {
-      continue;
+  // Trigger upgrade for each cell on its Edge Node page
+  for (let gi = 0; gi < groups.length; gi++) {
+    const group = groups[gi];
+    const reopenNode = makeReopenNode(group);
+    if (gi > 0 && typeof page.goto === 'function') {
+      await withLogin(page, steps, () => page.goto(listUrl, { waitUntil: 'domcontentloaded' }), { waitForLogin, reopen: async () => {} });
     }
-    upgradedCells.push(cell);
-    if (typeof resolved === 'string' && resolved) {
-      targetVersion = resolved;
+    await withLogin(page, steps, () => steps.openEdgeNode(page, group.nodeName), { waitForLogin, reopen: async () => {} });
+    captureNodeUrl(group);
+
+    for (const cell of group.cells) {
+      const resolved = await withLogin(page, steps, () => steps.upgradeEic(page, {
+        ...deploymentRef(group.nodeName, cell), version: targetVersion, log,
+      }), { waitForLogin, reopen: reopenNode });
+      if (resolved === null) {
+        continue;
+      }
+      group.upgradedCells.push(cell);
+      if (typeof resolved === 'string' && resolved) {
+        targetVersion = resolved;
+      }
     }
   }
 
-  if (upgradedCells.length === 0) {
+  const activeGroups = groups.filter((group) => group.upgradedCells.length > 0);
+  if (activeGroups.length === 0) {
     return 'nothing-to-upgrade';
   }
 
   // Track which cells have been handled for Prepared
   const handledPrepared = new Set();
 
-  // Poll until all upgraded cells are Successful at the new version, handling Prepared exactly once per cell
-  await pollCellStatuses({
-    page,
-    steps,
-    cells: upgradedCells,
-    clusterName,
-    statusReader: (cell) => steps.eicDeploymentStatus(page, deploymentRef(clusterName, cell)),
-    isComplete: null, // Using onRound callback instead
-    isPending: (cellsToCheck, statuses, i) => !statuses || !statuses[i] || statuses[i].operation !== 'Successful' || statuses[i].version !== targetVersion,
-    waitForLogin,
-    reopenNode,
-    pollMs,
-    timeoutMs,
-    flowName: 'EIC upgrade',
-    onRound: async (statuses) => {
-      // Handle Prepared status and check completion (finding 3: only Prepared and Successful allowed)
-      for (let i = 0; i < upgradedCells.length; i++) {
-        const cell = upgradedCells[i];
-        const status = statuses[i];
+  // Poll until all upgraded cells on each node reach Successful at the new version
+  for (const group of activeGroups) {
+    const reopenNode = makeReopenNode(group);
+    if (multiNode) {
+      await withLogin(page, steps, reopenNode, { waitForLogin, reopen: async () => {} });
+    }
 
-        if (!status) {
-          throw new SetupError(`EIC deployment ${cell.deployment} has null status; continue manually`);
+    await pollCellStatuses({
+      page,
+      steps,
+      cells: group.upgradedCells,
+      clusterName: group.nodeName,
+      statusReader: (cell) => steps.eicDeploymentStatus(page, deploymentRef(group.nodeName, cell)),
+      isComplete: null, // Using onRound callback instead
+      isPending: (cellsToCheck, statuses, i) => !statuses || !statuses[i] || statuses[i].operation !== 'Successful' || statuses[i].version !== targetVersion,
+      waitForLogin,
+      reopenNode,
+      pollMs,
+      timeoutMs,
+      flowName: 'EIC upgrade',
+      onRound: async (statuses) => {
+        for (let i = 0; i < group.upgradedCells.length; i++) {
+          const cell = group.upgradedCells[i];
+          const status = statuses[i];
+
+          if (!status) {
+            throw new SetupError(`EIC deployment ${cell.deployment} has null status; continue manually`);
+          }
+
+          if (status.operation === 'Prepared' && !handledPrepared.has(cell.deployment)) {
+            const eicZipPath = await withLogin(page, steps, () => steps.downloadEicZip(page, { clusterName: group.nodeName, deployment: cell.deployment, dir }), { waitForLogin, reopen: reopenNode });
+            const zipName = eicZipPath.split('/').pop();
+            await uploadBundle(s3, { file: eicZipPath, s3Prefix, component: cell.component });
+            const markerPath = `${s3Prefix}.applied/${zipName}`;
+            await waitForMarker(markerPath);
+            await withLogin(page, steps, () => steps.resumeEicDeployment(page, { clusterName: group.nodeName, deployment: cell.deployment }), { waitForLogin, reopen: reopenNode });
+            handledPrepared.add(cell.deployment);
+          } else if (status.operation !== 'Successful' && status.operation !== 'Prepared') {
+            throw new SetupError(`EIC deployment ${cell.deployment} has unknown operation ${status.operation}; continue manually`);
+          }
         }
 
-        if (status.operation === 'Prepared' && !handledPrepared.has(cell.deployment)) {
-          // Download zip
-          const eicZipPath = await withLogin(page, steps, () => steps.downloadEicZip(page, { clusterName, deployment: cell.deployment, dir }), { waitForLogin, reopen: reopenNode });
-
-          // Upload bundle
-          const zipName = eicZipPath.split('/').pop();
-          await uploadBundle(s3, { file: eicZipPath, s3Prefix, component: cell.component });
-
-          // Wait for marker
-          const markerPath = `${s3Prefix}.applied/${zipName}`;
-          await waitForMarker(markerPath);
-
-          // Resume deployment
-          await withLogin(page, steps, () => steps.resumeEicDeployment(page, { clusterName, deployment: cell.deployment }), { waitForLogin, reopen: reopenNode });
-
-          // Mark as handled
-          handledPrepared.add(cell.deployment);
-        } else if (status.operation !== 'Successful' && status.operation !== 'Prepared') {
-          // Unknown operation (including Initial, null, or any unknown text) - finding 3
-          throw new SetupError(`EIC deployment ${cell.deployment} has unknown operation ${status.operation}; continue manually`);
-        }
-      }
-
-      // Check if all upgraded cells are Successful at the new version
-      return statuses.every(status => status && status.operation === 'Successful' && status.version === targetVersion);
-    },
-  });
+        return statuses.every(status => status && status.operation === 'Successful' && status.version === targetVersion);
+      },
+    });
+  }
 
   return 'upgraded';
 }
 
-export async function runTeardownFlow({ page, steps, isSteps, diagnosticSeconds, inputs, cells, readNodeRecord, waitForLogin, log, pollMs, timeoutMs }) {
+export async function runTeardownFlow({ page, steps, isSteps, diagnosticSeconds, inputs, nodes, cells, readNodeRecord, waitForLogin, log, pollMs, timeoutMs }) {
   const { clusterName } = inputs;
+  const nodeList = nodes?.length ? nodes : [{ name: clusterName }];
+  const multiNode = nodeList.length > 1;
+  const listUrl = page.url();
+  const cellsForNode = (nodeName) => (multiNode ? cells.filter((c) => c.edgeNodeName === nodeName) : cells);
 
-  let nodeUrl = null;
-  const captureNodeUrl = () => {
+  const captureNodeUrl = (nodeState) => {
     const url = page.url();
     if (url.includes('#/clusters/')) {
-      nodeUrl = url;
+      nodeState.nodeUrl = url;
     }
   };
 
-  const reopenNode = async () => {
-    if (nodeUrl) {
-      await page.goto(nodeUrl);
+  const makeReopenNode = (nodeState) => async () => {
+    if (nodeState.nodeUrl) {
+      await page.goto(nodeState.nodeUrl);
     } else {
-      await steps.openEdgeNode(page, clusterName);
-      captureNodeUrl();
+      await steps.openEdgeNode(page, nodeState.name);
+      captureNodeUrl(nodeState);
     }
   };
 
-  const reopen = async () => {
-    await steps.openEdgeNode(page, clusterName);
-    captureNodeUrl();
+  const makeReopen = (nodeState) => async () => {
+    await steps.openEdgeNode(page, nodeState.name);
+    captureNodeUrl(nodeState);
   };
 
-  const listUrl = page.url();
-  // Check node state
-  const state = await withLogin(page, steps, () => steps.edgeNodeState(page, clusterName), { waitForLogin, reopen });
-  captureNodeUrl();
-
-  if (!VALID_STATES.includes(state)) {
-    throw new SetupError(`Edge Node has unrecognised state: ${state}. Cannot proceed safely.`);
-  }
-
-  if (state === 'absent') {
-    return 'nothing-to-delete';
-  }
-
-  // Pin the original ELM identity across navigation and the diagnostic window.
-  const verifyOwnership = async (expectedId) => {
-    const record = await readNodeRecord();
+  const verifyOwnership = async (nodeState, expectedId) => {
+    const reopenNode = makeReopenNode(nodeState);
+    const record = await readNodeRecord(nodeState.name);
     const id = await withLogin(page, steps, () => steps.edgeNodeElmId(page), { waitForLogin, reopen: reopenNode });
     const currentId = normalizeId(id ?? '');
-    if (!currentId || record?.name !== clusterName || normalizeId(record.elmId) !== currentId
+    if (!currentId || record?.name !== nodeState.name || normalizeId(record.elmId) !== currentId
         || (expectedId && expectedId !== currentId)) {
       throw new SetupError('The Edge Node was not created by this run; remove it by hand');
     }
     return currentId;
   };
-  const expectedId = await verifyOwnership();
+
+  const presentNodes = [];
+  for (let ni = 0; ni < nodeList.length; ni++) {
+    const node = nodeList[ni];
+    const nodeState = { name: node.name, nodeUrl: null, expectedId: null, cells: cellsForNode(node.name) };
+    if (ni > 0 && typeof page.goto === 'function') {
+      await withLogin(page, steps, () => page.goto(listUrl, { waitUntil: 'domcontentloaded' }), { waitForLogin, reopen: async () => {} });
+    }
+    const state = await withLogin(page, steps, () => steps.edgeNodeState(page, node.name), { waitForLogin, reopen: makeReopen(nodeState) });
+    captureNodeUrl(nodeState);
+
+    if (!VALID_STATES.includes(state)) {
+      throw new SetupError(`Edge Node has unrecognised state: ${state}. Cannot proceed safely.`);
+    }
+    if (state === 'absent') {
+      continue;
+    }
+
+    nodeState.expectedId = await verifyOwnership(nodeState);
+    presentNodes.push(nodeState);
+  }
+
+  if (presentNodes.length === 0) {
+    return 'nothing-to-delete';
+  }
 
   // Validate all shared filesystems before deleting anything. Never replay Create and Run on login failure.
-  for (const cell of cells) {
-    if (!cell.eic?.sharedFsStorageClass) continue;
-    const { deployment } = cell;
-    const status = await withLogin(page, steps, () => steps.eicDeploymentStatus(page, deploymentRef(clusterName, cell)), { waitForLogin, reopen: reopenNode });
-    if (status?.operation !== 'Successful') {
-      throw new SetupError(`Cannot run MPL diagnostics for ${deployment} without a successful EIC deployment.`);
-    }
-    await isSteps.runMplDiagnostic(page, { deployment, diagnosticSeconds, log });
-    await reopenNode();
-    await verifyOwnership(expectedId);
-  }
-
-  // Delete each cell's deployment (skip if absent)
-  for (const cell of cells) {
-    const status = await withLogin(page, steps, () => steps.eicDeploymentStatus(page, deploymentRef(clusterName, cell)), { waitForLogin, reopen: reopenNode });
-
-    if (status) {
-      await withLogin(page, steps, () => steps.deleteEicDeployment(page, { clusterName, deployment: cell.deployment }), { waitForLogin, reopen: reopenNode });
+  for (const nodeState of presentNodes) {
+    const reopenNode = makeReopenNode(nodeState);
+    for (const cell of nodeState.cells) {
+      if (!cell.eic?.sharedFsStorageClass) continue;
+      if (multiNode) {
+        await withLogin(page, steps, reopenNode, { waitForLogin, reopen: makeReopen(nodeState) });
+      }
+      const { deployment } = cell;
+      const status = await withLogin(page, steps, () => steps.eicDeploymentStatus(page, deploymentRef(nodeState.name, cell)), { waitForLogin, reopen: reopenNode });
+      if (status?.operation !== 'Successful') {
+        throw new SetupError(`Cannot run MPL diagnostics for ${deployment} without a successful EIC deployment.`);
+      }
+      await isSteps.runMplDiagnostic(page, { deployment, diagnosticSeconds, log });
+      await reopenNode();
+      await verifyOwnership(nodeState, nodeState.expectedId);
     }
   }
 
-  // Wait until all deployment rows are gone
-  await pollCellStatuses({
-    page,
-    steps,
-    cells,
-    clusterName,
-    statusReader: (cell) => steps.eicDeploymentStatus(page, deploymentRef(clusterName, cell)),
-    isComplete: (cells, statuses, i) => statuses && statuses[i] === null,
-    isPending: (cells, statuses, i) => !statuses || statuses[i] !== null,
-    waitForLogin,
-    reopenNode,
-    pollMs,
-    timeoutMs,
-    flowName: 'EIC deployment deletion',
-  });
+  // Delete each node's EIC deployments, wait until gone, verify ownership, and remove the Edge Node.
+  for (const nodeState of presentNodes) {
+    const reopenNode = makeReopenNode(nodeState);
+    if (multiNode) {
+      await withLogin(page, steps, reopenNode, { waitForLogin, reopen: makeReopen(nodeState) });
+    }
 
-  await verifyOwnership(expectedId);
-  await steps.removeEdgeNode(page, { clusterName, listUrl, pollMs, timeoutMs });
+    for (const cell of nodeState.cells) {
+      const status = await withLogin(page, steps, () => steps.eicDeploymentStatus(page, deploymentRef(nodeState.name, cell)), { waitForLogin, reopen: reopenNode });
+      if (status) {
+        await withLogin(page, steps, () => steps.deleteEicDeployment(page, { clusterName: nodeState.name, deployment: cell.deployment }), { waitForLogin, reopen: reopenNode });
+      }
+    }
+
+    await pollCellStatuses({
+      page,
+      steps,
+      cells: nodeState.cells,
+      clusterName: nodeState.name,
+      statusReader: (cell) => steps.eicDeploymentStatus(page, deploymentRef(nodeState.name, cell)),
+      isComplete: (cellsToCheck, statuses, i) => statuses && statuses[i] === null,
+      isPending: (cellsToCheck, statuses, i) => !statuses || statuses[i] !== null,
+      waitForLogin,
+      reopenNode,
+      pollMs,
+      timeoutMs,
+      flowName: 'EIC deployment deletion',
+    });
+
+    await verifyOwnership(nodeState, nodeState.expectedId);
+    await steps.removeEdgeNode(page, { clusterName: nodeState.name, listUrl, pollMs, timeoutMs });
+  }
 
   return 'edge-node-deleted';
 }

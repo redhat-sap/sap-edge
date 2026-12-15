@@ -157,6 +157,68 @@ spec:
       description: "Jira issue key to update with deployment results"
       default: ""
 
+    # --- SAP browser automation (optional) ---
+    - name: sapBrowserMode
+      type: string
+      description: "Optional Playwright browser for the ELM and Integration Suite steps: disabled (default; everything by hand), inspect (log in, then record the screens with Playwright Inspector) or auto (Playwright adds the Edge Nodes, puts the zips into the S3 folders, deploys EIC and the test iFlows, and deletes the Edge Nodes at teardown. Unconfirmed cleanup blocks cluster destruction). Needs the taskRunSpecs of the run file"
+      default: "disabled"
+    - name: sapBrowserImage
+      type: string
+      description: "SAP browser runner image to use as is; empty (default): sap-browser-image builds it from hack/sap-browser/Containerfile into eic's Quay when its content-hash tag is missing"
+      default: ""
+    - name: sapElmUrl
+      type: string
+      description: "Direct SAP Edge Lifecycle Management HTTPS URL; required when sapBrowserMode is not disabled"
+      default: ""
+    - name: sapBrowserHA
+      type: string
+      description: "Register the Edge Nodes as highly available in ELM (independent of PostgreSQL HA)"
+      default: "false"
+    - name: sapBrowserSessionMinutes
+      type: string
+      description: "Optional upper bound in minutes for the browser session (1-20160); empty (default): no extra bound, runs until the teardown part ends or the run stops"
+      default: ""
+    - name: sapBrowserLoginMinutes
+      type: string
+      description: "Optional limit in minutes for the interactive OpenShift and SAP login; empty (default): no extra bound, waits until login finishes or the run stops"
+      default: ""
+    - name: sapMplDiagnosticSeconds
+      type: string
+      description: "Seconds to monitor MPL diagnostics before Stop when shared storage is configured (1-600)"
+      default: "5"
+    - name: sapBrowserKeepAliveMinutes
+      type: string
+      description: "Minutes between ELM keep-alive checks in a separate tab while idle in the single browser session (1-1440)"
+      default: "10"
+    - name: oauthProxyImage
+      type: string
+      description: "OpenShift OAuth proxy image that protects the browser Route (registry.redhat.io: the pipeline cluster may have no internal image registry)"
+      default: "registry.redhat.io/openshift4/ose-oauth-proxy-rhel9:v4.20"
+    - name: sapEicSolution
+      type: string
+      description: "Solution the browser selects in ELM for the EIC deployments"
+      default: "Edge Integration Cell (dev)"
+    - name: sapEicKeyAlias
+      type: string
+      description: "Default virtual host key alias of the EIC deployments"
+      default: "slv-ic"
+    - name: sapEicInstallVersion
+      type: string
+      description: "EIC version the browser deploys: exact X.Y.Z, X.Y or auto (2nd-highest release install + highest Round 2 upgrade), or empty (ELM preselected). Hands over if unresolvable"
+      default: ""
+    - name: sapEicUpgradeVersion
+      type: string
+      description: "EIC version for Round 2 upgrade: exact X.Y.Z, X.Y or auto (highest matching release), or empty (none unless sapEicInstallVersion is X.Y or auto)"
+      default: ""
+    - name: sapBrowserSlackNotify
+      type: string
+      default: "false"
+      description: "Send SAP browser reminders to the namespace Slack webhook only when set to \"true\"."
+    - name: sapBrowserAutoApprove
+      type: string
+      description: "When sapBrowserMode is auto, automatically approve approval-elm-eic-iflow-deployed, approval-second-test-round, and approval-route-test-round once ready (approval-teardown remains manual)"
+      default: "true"
+
     # --- Pipeline control ---
     - name: skipTeardown
       type: string
@@ -251,6 +313,21 @@ spec:
         - name: output
           workspace: source
 
+    # =============================================
+    # SAP browser automation (optional, sapBrowserMode)
+    # =============================================
+    - name: sap-browser-image
+      runAfter: [fetch-repository]
+      taskRef: { name: sap-browser-image }
+      params:
+        - name: mode
+          value: $(params.sapBrowserMode)
+        - name: image
+          value: $(params.sapBrowserImage)
+      workspaces:
+        - name: source
+          workspace: source
+
     # Step 2: Create HostedCluster and NodePool
     - name: create-hosted-cluster
       runAfter: [fetch-repository, preflight-check]
@@ -297,6 +374,130 @@ spec:
         - name: source
           workspace: source
 
+    # Grant the runner ServiceAccount get on this run's Secrets (per-run Role
+    # hcp-sap-browser-<hostedClusterName>, deleted by teardown-hosted-cluster)
+    - name: sap-browser-access
+      runAfter: [wait-cluster-ready]
+      taskRef: { name: hcp-sap-browser-access }
+      params:
+        - name: hostedClusterName
+          value: $(params.hostedClusterName)
+        - name: hostedClusterNamespace
+          value: $(params.hostedClusterNamespace)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: hubClusterName
+          value: $(params.hubClusterName)
+        - name: mode
+          value: $(params.sapBrowserMode)
+        - name: cellCount
+          value: "3"
+        - name: edgeNodeCount
+          value: "2"
+      workspaces:
+        - name: source
+          workspace: source
+
+    # Single long-lived browser session (Route link in the log) across both Edge
+    # Nodes and all three EIC cells (deploy, optional upgrade, and teardown).
+    - name: sap-browser-session
+      runAfter: [sap-browser-access]
+      when:
+        - input: $(params.sapBrowserMode)
+          operator: notin
+          values: [disabled]
+        - input: $(tasks.sap-browser-image.results.image)
+          operator: notin
+          values: [""]
+      taskRef: { name: hcp-sap-browser }
+      params:
+        - name: mode
+          value: $(params.sapBrowserMode)
+        - name: phase
+          value: run
+        - name: platform
+          value: hcp-mixed
+        - name: runnerImage
+          value: $(tasks.sap-browser-image.results.image)
+        - name: oauthProxyImage
+          value: $(params.oauthProxyImage)
+        - name: elmUrl
+          value: $(params.sapElmUrl)
+        - name: pipelineRun
+          value: $(context.pipelineRun.name)
+        - name: pipelineRunUID
+          value: $(context.pipelineRun.uid)
+        - name: hostedClusterName
+          value: $(params.hostedClusterName)
+        - name: s3Prefix
+          value: $(params.s3Prefix)
+        - name: cellCount
+          value: "3"
+        - name: datastoreType
+          value: $(params.datastoreType)
+        - name: highAvailability
+          value: $(params.sapBrowserHA)
+        - name: deploymentNamePrefix
+          value: pr-$(params.pullRequestNumber)
+        - name: eicSolution
+          value: $(params.sapEicSolution)
+        - name: eicKeyAlias
+          value: $(params.sapEicKeyAlias)
+        - name: eicInstallVersion
+          value: $(params.sapEicInstallVersion)
+        - name: eicUpgradeVersion
+          value: $(params.sapEicUpgradeVersion)
+        - name: registrySecretName
+          value: $(params.hubClusterName)-quay-robot
+        - name: proxyConfigured
+          value: $(tasks.sap-browser-access.results.proxyConfigured)
+        - name: obcName
+          value: $(params.obcName)
+        - name: clusterEdgeNodeId
+          value: $(tasks.sap-browser-access.results.clusterEdgeNodeId)
+        - name: sessionMinutes
+          value: $(params.sapBrowserSessionMinutes)
+        - name: loginMinutes
+          value: $(params.sapBrowserLoginMinutes)
+        - name: diagnosticSeconds
+          value: $(params.sapMplDiagnosticSeconds)
+        - name: keepAliveMinutes
+          value: $(params.sapBrowserKeepAliveMinutes)
+        - name: skipTeardown
+          value: $(params.skipTeardown)
+        - name: slackNotify
+          value: $(params.sapBrowserSlackNotify)
+        - name: autoApprove
+          value: $(params.sapBrowserAutoApprove)
+      workspaces:
+        - name: source
+          workspace: source
+          subPath: hack/sap-browser
+
+    # Waits for the deploy part of sap-browser-session to write its S3 marker
+    # (or for the TaskRun to finish) before opening approval-elm-eic-iflow-deployed.
+    - name: wait-sap-browser-deploy
+      runAfter: [sap-browser-access]
+      when:
+        - input: $(params.sapBrowserMode)
+          operator: notin
+          values: [disabled]
+        - input: $(tasks.sap-browser-image.results.image)
+          operator: notin
+          values: [""]
+      taskRef: { name: hcp-wait-sap-browser-deploy }
+      params:
+        - name: obcName
+          value: $(params.obcName)
+        - name: s3Prefix
+          value: $(params.s3Prefix)
+        - name: pipelineRun
+          value: $(context.pipelineRun.name)
+        - name: pipelineRunUID
+          value: $(context.pipelineRun.uid)
+        - name: browserTaskName
+          value: sap-browser-session
+
     # Step 3.5: Create NFS StorageClass (nfs-rwx) on the hosted cluster
     - name: create-nfs-storageclass
       runAfter: [wait-cluster-ready]
@@ -339,7 +540,7 @@ spec:
     #         Nodes (first pass): creates edgelm-N and applies CRDs, ClusterRoles,
     #         RoleBindings, etc. The EIC bundles follow in apply-eic-resources.
     - name: apply-elm-resources
-      runAfter: [verify-operators, wait-elm-zip]
+      runAfter: [verify-operators, wait-elm-zip, sap-browser-access]
       taskRef: { name: ossm3-download-and-apply-rbac }
       params:
         - name: hostedClusterName
@@ -814,7 +1015,7 @@ spec:
     # Step 12: Manual approval after confirming the EIC resources in ELM and
     #          deploying iFlows on each EIC cell
     - name: approval-elm-eic-iflow-deployed
-      runAfter: [prepare-namespaces-multi-stack-eic, enable-monitoring]
+      runAfter: [prepare-namespaces-multi-stack-eic, enable-monitoring, wait-sap-browser-deploy]
       taskRef:
         apiVersion: openshift-pipelines.org/v1alpha1
         kind: ApprovalTask
@@ -827,6 +1028,7 @@ spec:
             - kubeadmin
             - kube:admin
             - system:admin
+            - system:serviceaccount:$(context.pipelineRun.namespace):hcp-sap-browser-runner
         - name: description
           value: |
             The ELM and EIC bundles are applied, with the namespaces assigned to each Edge Node's mesh.
@@ -1468,6 +1670,7 @@ spec:
             - kubeadmin
             - kube:admin
             - system:admin
+            - system:serviceaccount:$(context.pipelineRun.namespace):hcp-sap-browser-runner
         - name: description
           value: |
             Review the first round of endpoint tests for all three EICs before approving Round 2.
@@ -1946,6 +2149,7 @@ spec:
             - kubeadmin
             - kube:admin
             - system:admin
+            - system:serviceaccount:$(context.pipelineRun.namespace):hcp-sap-browser-runner
         - name: description
           value: |
             Review the second round of endpoint tests. Round 3 uses the OpenShift Router with TLS passthrough.
@@ -2448,7 +2652,7 @@ spec:
 
     # Step 24: Teardown hosted cluster
     - name: teardown-hosted-cluster
-      runAfter: [approval-teardown]
+      runAfter: [approval-teardown, sap-browser-session]
       when:
         - input: "$(params.skipTeardown)"
           operator: in

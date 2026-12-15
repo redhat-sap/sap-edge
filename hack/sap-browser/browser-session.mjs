@@ -354,19 +354,26 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
     }
   };
 
-  // The node this run created in ELM; teardown deletes only that node.
+  // The node(s) this run created in ELM; teardown deletes only those nodes.
+  const recordKeyFor = (nodeName = clusterName) => (
+    nodeName === clusterName
+      ? recordKey
+      : `${s3Prefix}.browser/edge-node-${nodeName}.json`
+  );
+
   const recordNode = async ({ name, elmId }) => {
-    const file = join(workDir, 'edge-node.json');
+    const file = join(workDir, `edge-node-${name}.json`);
     await writeFile(file, JSON.stringify({ name, elmId }) + '\n', { mode: 0o600 });
-    await s3.put(file, recordKey);
+    await s3.put(file, recordKeyFor(name));
   };
 
-  const readNodeRecord = async () => {
+  const readNodeRecord = async (nodeName = clusterName) => {
     if (!s3) throw new SetupError('No bucket for the Edge Node ownership record in this phase; remove the Edge Node by hand.');
-    if (!await objectExists(recordKey)) return null;
-    const file = join(workDir, 'edge-node-record.json');
+    const key = recordKeyFor(nodeName);
+    if (!await objectExists(key)) return null;
+    const file = join(workDir, `edge-node-record-${nodeName}.json`);
     await rm(file, { force: true });
-    await s3.get(recordKey, file);
+    await s3.get(key, file);
     let record;
     try {
       record = JSON.parse(await readFile(file, 'utf8'));
@@ -376,8 +383,8 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
     if (typeof record?.name !== 'string' || !['string', 'number'].includes(typeof record.elmId)) {
       throw new SetupError('The Edge Node ownership record in the bucket is not valid; continue manually.');
     }
-    // A record for another node name is not this run's record.
-    return record.name === clusterName ? record : null;
+    // A record for another node name is not this node's record.
+    return record.name === nodeName ? record : null;
   };
 
   const waitForMarker = async (key) => {
@@ -620,9 +627,11 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
       }
       await writeStatus(directory, 'automating', metadata);
     };
+    const edgeNodes = profile.edgeNodes ? profile.edgeNodes(options) : undefined;
+    const meshTask = typeof profile.meshTask === 'function' ? profile.meshTask(options) : profile.meshTask;
     const common = {
       artifactConfig: env.SAP_BROWSER_ARTIFACTS,
-      page, steps, isSteps, inputs, s3, s3Prefix, dir: workDir, waitForLogin: relogin, log,
+      page, steps, isSteps, inputs, nodes: edgeNodes, s3, s3Prefix, dir: workDir, waitForLogin: relogin, log,
       diagnosticSeconds: options.diagnosticSeconds,
       pollMs, timeoutMs: flowTimeoutMs(),
     };
@@ -697,10 +706,10 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
         timeoutMs: flowTimeoutMs(),
         clusterEdgeNodeId: options.clusterEdgeNodeId,
         leftoverPolicy: profile.leftoverPolicy,
-        meshTask: profile.meshTask,
+        meshTask,
         loadCells: () => loadCells(),
         waitForTask: (pipelineTaskName) => waitForPipeline(pipelineTaskName),
-        loadKubeconfig: () => profile.loadKubeconfig(read, options),
+        loadKubeconfig: (node) => profile.loadKubeconfig(read, options, node),
         fetchElm: (dir) => fetchElm(s3, dir, { downloadInBrowser: () => steps.downloadElmCli(page, { dir, log }) }),
         elmInit: (elmOptions) => elmInit({ ...elmOptions, log }),
         password: newPassword(),
@@ -841,10 +850,10 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
           ...common,
           clusterEdgeNodeId: options.clusterEdgeNodeId,
           leftoverPolicy: profile.leftoverPolicy,
-          meshTask: profile.meshTask,
+          meshTask,
           loadCells: () => loadCells(),
           waitForTask: (pipelineTaskName) => waitForPipeline(pipelineTaskName),
-          loadKubeconfig: () => profile.loadKubeconfig(read, options),
+          loadKubeconfig: (node) => profile.loadKubeconfig(read, options, node),
           fetchElm: (dir) => fetchElm(s3, dir, { downloadInBrowser: () => steps.downloadElmCli(page, { dir, log }) }),
           elmInit: (elmOptions) => elmInit({ ...elmOptions, log }),
           password: newPassword(),

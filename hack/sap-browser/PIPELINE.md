@@ -6,7 +6,9 @@ cspell:words Containerfile portforward
 
 # SAP browser automation in the pipelines
 
-`hcp-ossm3-single-eic-validation-pipeline` (one Edge Node with one EIC on HCP KubeVirt) can
+`hcp-ossm3-single-eic-validation-pipeline` (one Edge Node with one EIC on HCP KubeVirt) and
+`hcp-ossm3-mixed-edge-node-validation-pipeline` (`platform: hcp-mixed`, two Edge Nodes
+`<cluster>-1` / `<cluster>-2` in `edgelm-1` / `edgelm-2` with three EIC cells across them) can
 drive the SAP Edge Lifecycle Management (ELM) and Integration Suite steps with
 Playwright. Chromium runs on a virtual display in a task pod. You reach it
 through a per-run Route behind the OpenShift OAuth proxy, log in to OpenShift and
