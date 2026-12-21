@@ -1083,18 +1083,10 @@ spec:
         - name: source
           workspace: source
 
-    # Step 14-16 (per cell): ConfigMap -> EndpointSlice fix -> Route
-    #   14: Validate and create ConfigMap cluster-info-hcp-<cluster>-N (host eic-N.<domain>)
-    #   15: Fix EndpointSlice for Hypershift KubeVirt OCP 4.21 bug on the cell's
-    #       gateway service (service-sync may fail to create EndpointSlices for
-    #       LoadBalancer services, breaking MetalLB routing)
-    #   16: Create OpenShift Route for the cell's EIC (passthrough TLS) and
-    #       ConfigMap route-info-hcp-<cluster>-N
-
-    # --- Cell 1 (Edge Node 1: edge-icell-1, istio-gateways-1) ---
-    - name: cell1-validate-and-create-configmap
-      runAfter: [approval-elm-eic-iflow-deployed]
-      taskRef: { name: hcp-validate-and-create-configmap }
+    # Step 14-16 (per cell): ConfigMap, EndpointSlice fix, and passthrough Route
+    - name: cell1-prepare-endpoints
+      runAfter: [approval-elm-eic-iflow-deployed, verify-monitoring]
+      taskRef: { name: hcp-prepare-cell-endpoints }
       params:
         - name: hostedClusterName
           value: $(params.hostedClusterName)
@@ -1108,50 +1100,15 @@ spec:
           value: eic-1
         - name: configMapName
           value: "cluster-info-hcp-$(params.hostedClusterName)-1"
-      workspaces:
-        - name: source
-          workspace: source
-
-    - name: cell1-fix-endpointslice
-      runAfter: [cell1-validate-and-create-configmap, verify-monitoring]
-      taskRef: { name: hcp-fix-endpointslice }
-      params:
-        - name: hostedClusterName
-          value: $(params.hostedClusterName)
-        - name: hostedClusterNamespace
-          value: $(params.hostedClusterNamespace)
-        - name: guestServiceNamespace
-          value: istio-gateways-1
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-      workspaces:
-        - name: source
-          workspace: source
-
-    - name: cell1-create-eic-route
-      runAfter: [cell1-fix-endpointslice]
-      taskRef: { name: hcp-create-eic-route }
-      params:
-        - name: hostedClusterName
-          value: $(params.hostedClusterName)
-        - name: hostedClusterNamespace
-          value: $(params.hostedClusterNamespace)
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-        - name: gatewayNamespace
-          value: istio-gateways-1
-        - name: hostPrefix
-          value: eic-1
         - name: routeConfigMapName
           value: "route-info-hcp-$(params.hostedClusterName)-1"
       workspaces:
         - name: source
           workspace: source
 
-    # --- Cell 2 (Edge Node 1: edge-icell-2, istio-gateways-2) ---
-    - name: cell2-validate-and-create-configmap
-      runAfter: [approval-elm-eic-iflow-deployed]
-      taskRef: { name: hcp-validate-and-create-configmap }
+    - name: cell2-prepare-endpoints
+      runAfter: [approval-elm-eic-iflow-deployed, verify-monitoring]
+      taskRef: { name: hcp-prepare-cell-endpoints }
       params:
         - name: hostedClusterName
           value: $(params.hostedClusterName)
@@ -1165,50 +1122,15 @@ spec:
           value: eic-2
         - name: configMapName
           value: "cluster-info-hcp-$(params.hostedClusterName)-2"
-      workspaces:
-        - name: source
-          workspace: source
-
-    - name: cell2-fix-endpointslice
-      runAfter: [cell2-validate-and-create-configmap, verify-monitoring]
-      taskRef: { name: hcp-fix-endpointslice }
-      params:
-        - name: hostedClusterName
-          value: $(params.hostedClusterName)
-        - name: hostedClusterNamespace
-          value: $(params.hostedClusterNamespace)
-        - name: guestServiceNamespace
-          value: istio-gateways-2
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-      workspaces:
-        - name: source
-          workspace: source
-
-    - name: cell2-create-eic-route
-      runAfter: [cell2-fix-endpointslice]
-      taskRef: { name: hcp-create-eic-route }
-      params:
-        - name: hostedClusterName
-          value: $(params.hostedClusterName)
-        - name: hostedClusterNamespace
-          value: $(params.hostedClusterNamespace)
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-        - name: gatewayNamespace
-          value: istio-gateways-2
-        - name: hostPrefix
-          value: eic-2
         - name: routeConfigMapName
           value: "route-info-hcp-$(params.hostedClusterName)-2"
       workspaces:
         - name: source
           workspace: source
 
-    # --- Cell 3 (Edge Node 2: edge-icell-3, istio-gateways-3) ---
-    - name: cell3-validate-and-create-configmap
-      runAfter: [approval-elm-eic-iflow-deployed]
-      taskRef: { name: hcp-validate-and-create-configmap }
+    - name: cell3-prepare-endpoints
+      runAfter: [approval-elm-eic-iflow-deployed, verify-monitoring]
+      taskRef: { name: hcp-prepare-cell-endpoints }
       params:
         - name: hostedClusterName
           value: $(params.hostedClusterName)
@@ -1222,60 +1144,17 @@ spec:
           value: eic-3
         - name: configMapName
           value: "cluster-info-hcp-$(params.hostedClusterName)-3"
-      workspaces:
-        - name: source
-          workspace: source
-
-    - name: cell3-fix-endpointslice
-      runAfter: [cell3-validate-and-create-configmap, verify-monitoring]
-      taskRef: { name: hcp-fix-endpointslice }
-      params:
-        - name: hostedClusterName
-          value: $(params.hostedClusterName)
-        - name: hostedClusterNamespace
-          value: $(params.hostedClusterNamespace)
-        - name: guestServiceNamespace
-          value: istio-gateways-3
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-      workspaces:
-        - name: source
-          workspace: source
-
-    - name: cell3-create-eic-route
-      runAfter: [cell3-fix-endpointslice]
-      taskRef: { name: hcp-create-eic-route }
-      params:
-        - name: hostedClusterName
-          value: $(params.hostedClusterName)
-        - name: hostedClusterNamespace
-          value: $(params.hostedClusterNamespace)
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-        - name: gatewayNamespace
-          value: istio-gateways-3
-        - name: hostPrefix
-          value: eic-3
         - name: routeConfigMapName
           value: "route-info-hcp-$(params.hostedClusterName)-3"
       workspaces:
         - name: source
           workspace: source
 
-    # Step 17: Endpoint Tests round 1, per cell (parallel, staggered start delays)
-    # NOTE: httpbinipfilter has an IP filter policy. The hub and managed cluster
-    # pod CIDRs must be whitelisted in the iFlow's IP filter settings (each cell).
-    # --- Round 1, cell 1 (cluster-info-hcp-<cluster>-1) ---
-    - name: cell1-test-httpbinipfilter
-      runAfter: [cell1-fix-endpointslice, cell1-create-eic-route]
-      when:
-        - input: "$(params.testHttpbinipfilter)"
-          operator: in
-          values: ["true"]
-      taskRef: { name: endpoint-tests }
+    # Step 17: Endpoint tests round 1, per cell (staggered)
+    - name: cell1-test-round1
+      runAfter: [cell1-prepare-endpoints]
+      taskRef: { name: endpoint-test-suite }
       params:
-        - name: endpointPath
-          value: /httpbinipfilter
         - name: clusterConfigMapName
           value: "cluster-info-hcp-$(params.hostedClusterName)-1"
         - name: eicAuthSecretName
@@ -1284,380 +1163,72 @@ spec:
           value: $(params.publicDNS)
         - name: hubKubeconfigSecretName
           value: $(params.hubClusterName)-kubeconfig
+        - name: testHttpbinipfilter
+          value: $(params.testHttpbinipfilter)
+        - name: testSlvredis
+          value: $(params.testSlvredis)
+        - name: cooldownSeconds
+          value: "30"
+        - name: startDelay
+          value: "0"
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell2-test-round1
+      runAfter: [cell2-prepare-endpoints]
+      taskRef: { name: endpoint-test-suite }
+      params:
+        - name: clusterConfigMapName
+          value: "cluster-info-hcp-$(params.hostedClusterName)-2"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: testHttpbinipfilter
+          value: $(params.testHttpbinipfilter)
+        - name: testSlvredis
+          value: $(params.testSlvredis)
+        - name: cooldownSeconds
+          value: "30"
         - name: startDelay
           value: "2"
       workspaces:
         - name: source
           workspace: source
 
-    - name: cell1-test-http-test1
-      runAfter: [cell1-fix-endpointslice, cell1-create-eic-route]
-      taskRef: { name: endpoint-tests }
+    - name: cell3-test-round1
+      runAfter: [cell3-prepare-endpoints]
+      taskRef: { name: endpoint-test-suite }
       params:
-        - name: endpointPath
-          value: /http/test1
         - name: clusterConfigMapName
-          value: "cluster-info-hcp-$(params.hostedClusterName)-1"
+          value: "cluster-info-hcp-$(params.hostedClusterName)-3"
         - name: eicAuthSecretName
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: $(params.publicDNS)
         - name: hubKubeconfigSecretName
           value: $(params.hubClusterName)-kubeconfig
+        - name: testHttpbinipfilter
+          value: $(params.testHttpbinipfilter)
+        - name: testSlvredis
+          value: $(params.testSlvredis)
+        - name: cooldownSeconds
+          value: "30"
         - name: startDelay
           value: "4"
       workspaces:
         - name: source
           workspace: source
-
-    - name: cell1-test-http-testelster
-      runAfter: [cell1-fix-endpointslice, cell1-create-eic-route]
-      taskRef: { name: endpoint-tests }
-      params:
-        - name: endpointPath
-          value: /http/testelster
-        - name: clusterConfigMapName
-          value: "cluster-info-hcp-$(params.hostedClusterName)-1"
-        - name: eicAuthSecretName
-          value: $(params.eicAuthSecretName)
-        - name: publicDNS
-          value: $(params.publicDNS)
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-        - name: startDelay
-          value: "6"
-      workspaces:
-        - name: source
-          workspace: source
-
-    - name: cell1-test-slvredis
-      runAfter: [cell1-fix-endpointslice, cell1-create-eic-route]
-      when:
-        - input: "$(params.testSlvredis)"
-          operator: in
-          values: ["true"]
-      taskRef: { name: endpoint-tests }
-      params:
-        - name: endpointPath
-          value: /slvredis
-        - name: clusterConfigMapName
-          value: "cluster-info-hcp-$(params.hostedClusterName)-1"
-        - name: eicAuthSecretName
-          value: $(params.eicAuthSecretName)
-        - name: publicDNS
-          value: $(params.publicDNS)
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-      workspaces:
-        - name: source
-          workspace: source
-
-    - name: cell1-test-ratelimit-slvredis
-      runAfter: [cell1-test-slvredis]
-      when:
-        - input: "$(params.testSlvredis)"
-          operator: in
-          values: ["true"]
-      taskRef: { name: rate-limit-test }
-      params:
-        - name: endpointPath
-          value: /slvredis
-        - name: clusterConfigMapName
-          value: "cluster-info-hcp-$(params.hostedClusterName)-1"
-        - name: eicAuthSecretName
-          value: $(params.eicAuthSecretName)
-        - name: publicDNS
-          value: $(params.publicDNS)
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-      workspaces:
-        - name: source
-          workspace: source
-
-    # Cooldown after cell 1's rate-limit test to let the rate limiter window recover
-    - name: cell1-cooldown-after-round1
-      runAfter: [cell1-test-ratelimit-slvredis]
-      when:
-        - input: "$(params.testSlvredis)"
-          operator: in
-          values: ["true"]
-      taskSpec:
-        steps:
-          - name: cooldown
-            image: registry.access.redhat.com/ubi9/ubi-minimal
-            script: |
-              echo "⏳ Cooling down for 30s to let rate limiter recover..."
-              sleep 30
-              echo "✅ Cooldown complete."
-
-    # --- Round 1, cell 2 (cluster-info-hcp-<cluster>-2) ---
-    - name: cell2-test-httpbinipfilter
-      runAfter: [cell2-fix-endpointslice, cell2-create-eic-route]
-      when:
-        - input: "$(params.testHttpbinipfilter)"
-          operator: in
-          values: ["true"]
-      taskRef: { name: endpoint-tests }
-      params:
-        - name: endpointPath
-          value: /httpbinipfilter
-        - name: clusterConfigMapName
-          value: "cluster-info-hcp-$(params.hostedClusterName)-2"
-        - name: eicAuthSecretName
-          value: $(params.eicAuthSecretName)
-        - name: publicDNS
-          value: $(params.publicDNS)
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-        - name: startDelay
-          value: "2"
-      workspaces:
-        - name: source
-          workspace: source
-
-    - name: cell2-test-http-test1
-      runAfter: [cell2-fix-endpointslice, cell2-create-eic-route]
-      taskRef: { name: endpoint-tests }
-      params:
-        - name: endpointPath
-          value: /http/test1
-        - name: clusterConfigMapName
-          value: "cluster-info-hcp-$(params.hostedClusterName)-2"
-        - name: eicAuthSecretName
-          value: $(params.eicAuthSecretName)
-        - name: publicDNS
-          value: $(params.publicDNS)
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-        - name: startDelay
-          value: "4"
-      workspaces:
-        - name: source
-          workspace: source
-
-    - name: cell2-test-http-testelster
-      runAfter: [cell2-fix-endpointslice, cell2-create-eic-route]
-      taskRef: { name: endpoint-tests }
-      params:
-        - name: endpointPath
-          value: /http/testelster
-        - name: clusterConfigMapName
-          value: "cluster-info-hcp-$(params.hostedClusterName)-2"
-        - name: eicAuthSecretName
-          value: $(params.eicAuthSecretName)
-        - name: publicDNS
-          value: $(params.publicDNS)
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-        - name: startDelay
-          value: "6"
-      workspaces:
-        - name: source
-          workspace: source
-
-    - name: cell2-test-slvredis
-      runAfter: [cell2-fix-endpointslice, cell2-create-eic-route]
-      when:
-        - input: "$(params.testSlvredis)"
-          operator: in
-          values: ["true"]
-      taskRef: { name: endpoint-tests }
-      params:
-        - name: endpointPath
-          value: /slvredis
-        - name: clusterConfigMapName
-          value: "cluster-info-hcp-$(params.hostedClusterName)-2"
-        - name: eicAuthSecretName
-          value: $(params.eicAuthSecretName)
-        - name: publicDNS
-          value: $(params.publicDNS)
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-      workspaces:
-        - name: source
-          workspace: source
-
-    - name: cell2-test-ratelimit-slvredis
-      runAfter: [cell2-test-slvredis]
-      when:
-        - input: "$(params.testSlvredis)"
-          operator: in
-          values: ["true"]
-      taskRef: { name: rate-limit-test }
-      params:
-        - name: endpointPath
-          value: /slvredis
-        - name: clusterConfigMapName
-          value: "cluster-info-hcp-$(params.hostedClusterName)-2"
-        - name: eicAuthSecretName
-          value: $(params.eicAuthSecretName)
-        - name: publicDNS
-          value: $(params.publicDNS)
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-      workspaces:
-        - name: source
-          workspace: source
-
-    # Cooldown after cell 2's rate-limit test to let the rate limiter window recover
-    - name: cell2-cooldown-after-round1
-      runAfter: [cell2-test-ratelimit-slvredis]
-      when:
-        - input: "$(params.testSlvredis)"
-          operator: in
-          values: ["true"]
-      taskSpec:
-        steps:
-          - name: cooldown
-            image: registry.access.redhat.com/ubi9/ubi-minimal
-            script: |
-              echo "⏳ Cooling down for 30s to let rate limiter recover..."
-              sleep 30
-              echo "✅ Cooldown complete."
-
-    # --- Round 1, cell 3 (cluster-info-hcp-<cluster>-3) ---
-    - name: cell3-test-httpbinipfilter
-      runAfter: [cell3-fix-endpointslice, cell3-create-eic-route]
-      when:
-        - input: "$(params.testHttpbinipfilter)"
-          operator: in
-          values: ["true"]
-      taskRef: { name: endpoint-tests }
-      params:
-        - name: endpointPath
-          value: /httpbinipfilter
-        - name: clusterConfigMapName
-          value: "cluster-info-hcp-$(params.hostedClusterName)-3"
-        - name: eicAuthSecretName
-          value: $(params.eicAuthSecretName)
-        - name: publicDNS
-          value: $(params.publicDNS)
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-        - name: startDelay
-          value: "2"
-      workspaces:
-        - name: source
-          workspace: source
-
-    - name: cell3-test-http-test1
-      runAfter: [cell3-fix-endpointslice, cell3-create-eic-route]
-      taskRef: { name: endpoint-tests }
-      params:
-        - name: endpointPath
-          value: /http/test1
-        - name: clusterConfigMapName
-          value: "cluster-info-hcp-$(params.hostedClusterName)-3"
-        - name: eicAuthSecretName
-          value: $(params.eicAuthSecretName)
-        - name: publicDNS
-          value: $(params.publicDNS)
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-        - name: startDelay
-          value: "4"
-      workspaces:
-        - name: source
-          workspace: source
-
-    - name: cell3-test-http-testelster
-      runAfter: [cell3-fix-endpointslice, cell3-create-eic-route]
-      taskRef: { name: endpoint-tests }
-      params:
-        - name: endpointPath
-          value: /http/testelster
-        - name: clusterConfigMapName
-          value: "cluster-info-hcp-$(params.hostedClusterName)-3"
-        - name: eicAuthSecretName
-          value: $(params.eicAuthSecretName)
-        - name: publicDNS
-          value: $(params.publicDNS)
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-        - name: startDelay
-          value: "6"
-      workspaces:
-        - name: source
-          workspace: source
-
-    - name: cell3-test-slvredis
-      runAfter: [cell3-fix-endpointslice, cell3-create-eic-route]
-      when:
-        - input: "$(params.testSlvredis)"
-          operator: in
-          values: ["true"]
-      taskRef: { name: endpoint-tests }
-      params:
-        - name: endpointPath
-          value: /slvredis
-        - name: clusterConfigMapName
-          value: "cluster-info-hcp-$(params.hostedClusterName)-3"
-        - name: eicAuthSecretName
-          value: $(params.eicAuthSecretName)
-        - name: publicDNS
-          value: $(params.publicDNS)
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-      workspaces:
-        - name: source
-          workspace: source
-
-    - name: cell3-test-ratelimit-slvredis
-      runAfter: [cell3-test-slvredis]
-      when:
-        - input: "$(params.testSlvredis)"
-          operator: in
-          values: ["true"]
-      taskRef: { name: rate-limit-test }
-      params:
-        - name: endpointPath
-          value: /slvredis
-        - name: clusterConfigMapName
-          value: "cluster-info-hcp-$(params.hostedClusterName)-3"
-        - name: eicAuthSecretName
-          value: $(params.eicAuthSecretName)
-        - name: publicDNS
-          value: $(params.publicDNS)
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-      workspaces:
-        - name: source
-          workspace: source
-
-    # Cooldown after cell 3's rate-limit test to let the rate limiter window recover
-    - name: cell3-cooldown-after-round1
-      runAfter: [cell3-test-ratelimit-slvredis]
-      when:
-        - input: "$(params.testSlvredis)"
-          operator: in
-          values: ["true"]
-      taskSpec:
-        steps:
-          - name: cooldown
-            image: registry.access.redhat.com/ubi9/ubi-minimal
-            script: |
-              echo "⏳ Cooling down for 30s to let rate limiter recover..."
-              sleep 30
-              echo "✅ Cooldown complete."
 
     # Step 18: Manual approval before second round of tests (waits for all three cells)
     - name: approval-second-test-round
       runAfter:
-        - cell1-test-httpbinipfilter
-        - cell1-test-http-test1
-        - cell1-test-http-testelster
-        - cell1-test-slvredis
-        - cell1-cooldown-after-round1
-        - cell2-test-httpbinipfilter
-        - cell2-test-http-test1
-        - cell2-test-http-testelster
-        - cell2-test-slvredis
-        - cell2-cooldown-after-round1
-        - cell3-test-httpbinipfilter
-        - cell3-test-http-test1
-        - cell3-test-http-testelster
-        - cell3-test-slvredis
-        - cell3-cooldown-after-round1
+        - cell1-test-round1
+        - cell2-test-round1
+        - cell3-test-round1
       taskRef:
         apiVersion: openshift-pipelines.org/v1alpha1
         kind: ApprovalTask
@@ -1706,21 +1277,9 @@ spec:
     # uploaded zip and exits cleanly once the gate is approved/rejected.
     - name: watch-eic-upgrade-resources
       runAfter:
-        - cell1-test-httpbinipfilter
-        - cell1-test-http-test1
-        - cell1-test-http-testelster
-        - cell1-test-slvredis
-        - cell1-cooldown-after-round1
-        - cell2-test-httpbinipfilter
-        - cell2-test-http-test1
-        - cell2-test-http-testelster
-        - cell2-test-slvredis
-        - cell2-cooldown-after-round1
-        - cell3-test-httpbinipfilter
-        - cell3-test-http-test1
-        - cell3-test-http-testelster
-        - cell3-test-slvredis
-        - cell3-cooldown-after-round1
+        - cell1-test-round1
+        - cell2-test-round1
+        - cell3-test-round1
       taskRef: { name: ossm3-watch-eic-upgrade-resources }
       params:
         - name: hostedClusterName
@@ -1744,17 +1303,10 @@ spec:
           workspace: source
 
     # Step 19: Second round of endpoint tests, per cell (staggered)
-    # --- Round 2, cell 1 (cluster-info-hcp-<cluster>-1) ---
-    - name: cell1-test-httpbinipfilter-round2
+    - name: cell1-test-round2
       runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
-      when:
-        - input: "$(params.testHttpbinipfilter)"
-          operator: in
-          values: ["true"]
-      taskRef: { name: endpoint-tests }
+      taskRef: { name: endpoint-test-suite }
       params:
-        - name: endpointPath
-          value: /httpbinipfilter
         - name: clusterConfigMapName
           value: "cluster-info-hcp-$(params.hostedClusterName)-1"
         - name: eicAuthSecretName
@@ -1763,380 +1315,72 @@ spec:
           value: $(params.publicDNS)
         - name: hubKubeconfigSecretName
           value: $(params.hubClusterName)-kubeconfig
+        - name: testHttpbinipfilter
+          value: $(params.testHttpbinipfilter)
+        - name: testSlvredis
+          value: $(params.testSlvredis)
+        - name: cooldownSeconds
+          value: "30"
+        - name: startDelay
+          value: "0"
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell2-test-round2
+      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
+      taskRef: { name: endpoint-test-suite }
+      params:
+        - name: clusterConfigMapName
+          value: "cluster-info-hcp-$(params.hostedClusterName)-2"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: $(params.publicDNS)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: testHttpbinipfilter
+          value: $(params.testHttpbinipfilter)
+        - name: testSlvredis
+          value: $(params.testSlvredis)
+        - name: cooldownSeconds
+          value: "30"
         - name: startDelay
           value: "2"
       workspaces:
         - name: source
           workspace: source
 
-    - name: cell1-test-http-test1-round2
+    - name: cell3-test-round2
       runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
-      taskRef: { name: endpoint-tests }
+      taskRef: { name: endpoint-test-suite }
       params:
-        - name: endpointPath
-          value: /http/test1
         - name: clusterConfigMapName
-          value: "cluster-info-hcp-$(params.hostedClusterName)-1"
+          value: "cluster-info-hcp-$(params.hostedClusterName)-3"
         - name: eicAuthSecretName
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: $(params.publicDNS)
         - name: hubKubeconfigSecretName
           value: $(params.hubClusterName)-kubeconfig
+        - name: testHttpbinipfilter
+          value: $(params.testHttpbinipfilter)
+        - name: testSlvredis
+          value: $(params.testSlvredis)
+        - name: cooldownSeconds
+          value: "30"
         - name: startDelay
           value: "4"
       workspaces:
         - name: source
           workspace: source
-
-    - name: cell1-test-http-testelster-round2
-      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
-      taskRef: { name: endpoint-tests }
-      params:
-        - name: endpointPath
-          value: /http/testelster
-        - name: clusterConfigMapName
-          value: "cluster-info-hcp-$(params.hostedClusterName)-1"
-        - name: eicAuthSecretName
-          value: $(params.eicAuthSecretName)
-        - name: publicDNS
-          value: $(params.publicDNS)
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-        - name: startDelay
-          value: "6"
-      workspaces:
-        - name: source
-          workspace: source
-
-    - name: cell1-test-slvredis-round2
-      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
-      when:
-        - input: "$(params.testSlvredis)"
-          operator: in
-          values: ["true"]
-      taskRef: { name: endpoint-tests }
-      params:
-        - name: endpointPath
-          value: /slvredis
-        - name: clusterConfigMapName
-          value: "cluster-info-hcp-$(params.hostedClusterName)-1"
-        - name: eicAuthSecretName
-          value: $(params.eicAuthSecretName)
-        - name: publicDNS
-          value: $(params.publicDNS)
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-      workspaces:
-        - name: source
-          workspace: source
-
-    - name: cell1-test-ratelimit-slvredis-round2
-      runAfter: [cell1-test-slvredis-round2]
-      when:
-        - input: "$(params.testSlvredis)"
-          operator: in
-          values: ["true"]
-      taskRef: { name: rate-limit-test }
-      params:
-        - name: endpointPath
-          value: /slvredis
-        - name: clusterConfigMapName
-          value: "cluster-info-hcp-$(params.hostedClusterName)-1"
-        - name: eicAuthSecretName
-          value: $(params.eicAuthSecretName)
-        - name: publicDNS
-          value: $(params.publicDNS)
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-      workspaces:
-        - name: source
-          workspace: source
-
-    # Cooldown after cell 1's rate-limit test to let the rate limiter window recover
-    - name: cell1-cooldown-after-round2
-      runAfter: [cell1-test-ratelimit-slvredis-round2]
-      when:
-        - input: "$(params.testSlvredis)"
-          operator: in
-          values: ["true"]
-      taskSpec:
-        steps:
-          - name: cooldown
-            image: registry.access.redhat.com/ubi9/ubi-minimal
-            script: |
-              echo "⏳ Cooling down for 30s to let rate limiter recover..."
-              sleep 30
-              echo "✅ Cooldown complete."
-
-    # --- Round 2, cell 2 (cluster-info-hcp-<cluster>-2) ---
-    - name: cell2-test-httpbinipfilter-round2
-      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
-      when:
-        - input: "$(params.testHttpbinipfilter)"
-          operator: in
-          values: ["true"]
-      taskRef: { name: endpoint-tests }
-      params:
-        - name: endpointPath
-          value: /httpbinipfilter
-        - name: clusterConfigMapName
-          value: "cluster-info-hcp-$(params.hostedClusterName)-2"
-        - name: eicAuthSecretName
-          value: $(params.eicAuthSecretName)
-        - name: publicDNS
-          value: $(params.publicDNS)
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-        - name: startDelay
-          value: "2"
-      workspaces:
-        - name: source
-          workspace: source
-
-    - name: cell2-test-http-test1-round2
-      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
-      taskRef: { name: endpoint-tests }
-      params:
-        - name: endpointPath
-          value: /http/test1
-        - name: clusterConfigMapName
-          value: "cluster-info-hcp-$(params.hostedClusterName)-2"
-        - name: eicAuthSecretName
-          value: $(params.eicAuthSecretName)
-        - name: publicDNS
-          value: $(params.publicDNS)
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-        - name: startDelay
-          value: "4"
-      workspaces:
-        - name: source
-          workspace: source
-
-    - name: cell2-test-http-testelster-round2
-      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
-      taskRef: { name: endpoint-tests }
-      params:
-        - name: endpointPath
-          value: /http/testelster
-        - name: clusterConfigMapName
-          value: "cluster-info-hcp-$(params.hostedClusterName)-2"
-        - name: eicAuthSecretName
-          value: $(params.eicAuthSecretName)
-        - name: publicDNS
-          value: $(params.publicDNS)
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-        - name: startDelay
-          value: "6"
-      workspaces:
-        - name: source
-          workspace: source
-
-    - name: cell2-test-slvredis-round2
-      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
-      when:
-        - input: "$(params.testSlvredis)"
-          operator: in
-          values: ["true"]
-      taskRef: { name: endpoint-tests }
-      params:
-        - name: endpointPath
-          value: /slvredis
-        - name: clusterConfigMapName
-          value: "cluster-info-hcp-$(params.hostedClusterName)-2"
-        - name: eicAuthSecretName
-          value: $(params.eicAuthSecretName)
-        - name: publicDNS
-          value: $(params.publicDNS)
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-      workspaces:
-        - name: source
-          workspace: source
-
-    - name: cell2-test-ratelimit-slvredis-round2
-      runAfter: [cell2-test-slvredis-round2]
-      when:
-        - input: "$(params.testSlvredis)"
-          operator: in
-          values: ["true"]
-      taskRef: { name: rate-limit-test }
-      params:
-        - name: endpointPath
-          value: /slvredis
-        - name: clusterConfigMapName
-          value: "cluster-info-hcp-$(params.hostedClusterName)-2"
-        - name: eicAuthSecretName
-          value: $(params.eicAuthSecretName)
-        - name: publicDNS
-          value: $(params.publicDNS)
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-      workspaces:
-        - name: source
-          workspace: source
-
-    # Cooldown after cell 2's rate-limit test to let the rate limiter window recover
-    - name: cell2-cooldown-after-round2
-      runAfter: [cell2-test-ratelimit-slvredis-round2]
-      when:
-        - input: "$(params.testSlvredis)"
-          operator: in
-          values: ["true"]
-      taskSpec:
-        steps:
-          - name: cooldown
-            image: registry.access.redhat.com/ubi9/ubi-minimal
-            script: |
-              echo "⏳ Cooling down for 30s to let rate limiter recover..."
-              sleep 30
-              echo "✅ Cooldown complete."
-
-    # --- Round 2, cell 3 (cluster-info-hcp-<cluster>-3) ---
-    - name: cell3-test-httpbinipfilter-round2
-      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
-      when:
-        - input: "$(params.testHttpbinipfilter)"
-          operator: in
-          values: ["true"]
-      taskRef: { name: endpoint-tests }
-      params:
-        - name: endpointPath
-          value: /httpbinipfilter
-        - name: clusterConfigMapName
-          value: "cluster-info-hcp-$(params.hostedClusterName)-3"
-        - name: eicAuthSecretName
-          value: $(params.eicAuthSecretName)
-        - name: publicDNS
-          value: $(params.publicDNS)
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-        - name: startDelay
-          value: "2"
-      workspaces:
-        - name: source
-          workspace: source
-
-    - name: cell3-test-http-test1-round2
-      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
-      taskRef: { name: endpoint-tests }
-      params:
-        - name: endpointPath
-          value: /http/test1
-        - name: clusterConfigMapName
-          value: "cluster-info-hcp-$(params.hostedClusterName)-3"
-        - name: eicAuthSecretName
-          value: $(params.eicAuthSecretName)
-        - name: publicDNS
-          value: $(params.publicDNS)
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-        - name: startDelay
-          value: "4"
-      workspaces:
-        - name: source
-          workspace: source
-
-    - name: cell3-test-http-testelster-round2
-      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
-      taskRef: { name: endpoint-tests }
-      params:
-        - name: endpointPath
-          value: /http/testelster
-        - name: clusterConfigMapName
-          value: "cluster-info-hcp-$(params.hostedClusterName)-3"
-        - name: eicAuthSecretName
-          value: $(params.eicAuthSecretName)
-        - name: publicDNS
-          value: $(params.publicDNS)
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-        - name: startDelay
-          value: "6"
-      workspaces:
-        - name: source
-          workspace: source
-
-    - name: cell3-test-slvredis-round2
-      runAfter: [approval-second-test-round, watch-eic-upgrade-resources]
-      when:
-        - input: "$(params.testSlvredis)"
-          operator: in
-          values: ["true"]
-      taskRef: { name: endpoint-tests }
-      params:
-        - name: endpointPath
-          value: /slvredis
-        - name: clusterConfigMapName
-          value: "cluster-info-hcp-$(params.hostedClusterName)-3"
-        - name: eicAuthSecretName
-          value: $(params.eicAuthSecretName)
-        - name: publicDNS
-          value: $(params.publicDNS)
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-      workspaces:
-        - name: source
-          workspace: source
-
-    - name: cell3-test-ratelimit-slvredis-round2
-      runAfter: [cell3-test-slvredis-round2]
-      when:
-        - input: "$(params.testSlvredis)"
-          operator: in
-          values: ["true"]
-      taskRef: { name: rate-limit-test }
-      params:
-        - name: endpointPath
-          value: /slvredis
-        - name: clusterConfigMapName
-          value: "cluster-info-hcp-$(params.hostedClusterName)-3"
-        - name: eicAuthSecretName
-          value: $(params.eicAuthSecretName)
-        - name: publicDNS
-          value: $(params.publicDNS)
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-      workspaces:
-        - name: source
-          workspace: source
-
-    # Cooldown after cell 3's rate-limit test to let the rate limiter window recover
-    - name: cell3-cooldown-after-round2
-      runAfter: [cell3-test-ratelimit-slvredis-round2]
-      when:
-        - input: "$(params.testSlvredis)"
-          operator: in
-          values: ["true"]
-      taskSpec:
-        steps:
-          - name: cooldown
-            image: registry.access.redhat.com/ubi9/ubi-minimal
-            script: |
-              echo "⏳ Cooling down for 30s to let rate limiter recover..."
-              sleep 30
-              echo "✅ Cooldown complete."
 
     # Step 20: Manual approval before Route-based tests (round 3, waits for all three cells)
     - name: approval-route-test-round
       runAfter:
-        - cell1-test-httpbinipfilter-round2
-        - cell1-test-http-test1-round2
-        - cell1-test-http-testelster-round2
-        - cell1-test-slvredis-round2
-        - cell1-cooldown-after-round2
-        - cell2-test-httpbinipfilter-round2
-        - cell2-test-http-test1-round2
-        - cell2-test-http-testelster-round2
-        - cell2-test-slvredis-round2
-        - cell2-cooldown-after-round2
-        - cell3-test-httpbinipfilter-round2
-        - cell3-test-http-test1-round2
-        - cell3-test-http-testelster-round2
-        - cell3-test-slvredis-round2
-        - cell3-cooldown-after-round2
+        - cell1-test-round2
+        - cell2-test-round2
+        - cell3-test-round2
       taskRef:
         apiVersion: openshift-pipelines.org/v1alpha1
         kind: ApprovalTask
@@ -2178,20 +1422,11 @@ spec:
         - name: timeout
           value: '336h'
 
-    # Step 21: Route-based Endpoint Tests (round 3, via OpenShift Route, per cell, staggered)
-    # --- Round 3 (Route), cell 1 (route-info-hcp-<cluster>-1) ---
-    - name: cell1-test-httpbinipfilter-route
+    # Step 21: Route-based endpoint tests (round 3, via OpenShift Route, per cell, staggered)
+    - name: cell1-test-route
       runAfter: [approval-route-test-round]
-      when:
-        - input: "$(params.testHttpbinipfilter)"
-          operator: in
-          values: ["true"]
-      taskRef: { name: endpoint-tests-expected-status }
+      taskRef: { name: endpoint-test-suite }
       params:
-        - name: endpointPath
-          value: /httpbinipfilter
-        - name: expectedStatus
-          value: "200"
         - name: clusterConfigMapName
           value: "route-info-hcp-$(params.hostedClusterName)-1"
         - name: eicAuthSecretName
@@ -2200,314 +1435,68 @@ spec:
           value: "true"
         - name: hubKubeconfigSecretName
           value: $(params.hubClusterName)-kubeconfig
+        - name: testHttpbinipfilter
+          value: $(params.testHttpbinipfilter)
+        - name: httpbinipfilterExpectedStatus
+          value: "200"
+        - name: testSlvredis
+          value: $(params.testSlvredis)
+        - name: cooldownSeconds
+          value: "0"
+        - name: startDelay
+          value: "0"
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: cell2-test-route
+      runAfter: [approval-route-test-round]
+      taskRef: { name: endpoint-test-suite }
+      params:
+        - name: clusterConfigMapName
+          value: "route-info-hcp-$(params.hostedClusterName)-2"
+        - name: eicAuthSecretName
+          value: $(params.eicAuthSecretName)
+        - name: publicDNS
+          value: "true"
+        - name: hubKubeconfigSecretName
+          value: $(params.hubClusterName)-kubeconfig
+        - name: testHttpbinipfilter
+          value: $(params.testHttpbinipfilter)
+        - name: httpbinipfilterExpectedStatus
+          value: "200"
+        - name: testSlvredis
+          value: $(params.testSlvredis)
+        - name: cooldownSeconds
+          value: "0"
         - name: startDelay
           value: "2"
       workspaces:
         - name: source
           workspace: source
 
-    - name: cell1-test-http-test1-route
+    - name: cell3-test-route
       runAfter: [approval-route-test-round]
-      taskRef: { name: endpoint-tests }
+      taskRef: { name: endpoint-test-suite }
       params:
-        - name: endpointPath
-          value: /http/test1
         - name: clusterConfigMapName
-          value: "route-info-hcp-$(params.hostedClusterName)-1"
+          value: "route-info-hcp-$(params.hostedClusterName)-3"
         - name: eicAuthSecretName
           value: $(params.eicAuthSecretName)
         - name: publicDNS
           value: "true"
         - name: hubKubeconfigSecretName
           value: $(params.hubClusterName)-kubeconfig
-        - name: startDelay
-          value: "4"
-      workspaces:
-        - name: source
-          workspace: source
-
-    - name: cell1-test-http-testelster-route
-      runAfter: [approval-route-test-round]
-      taskRef: { name: endpoint-tests }
-      params:
-        - name: endpointPath
-          value: /http/testelster
-        - name: clusterConfigMapName
-          value: "route-info-hcp-$(params.hostedClusterName)-1"
-        - name: eicAuthSecretName
-          value: $(params.eicAuthSecretName)
-        - name: publicDNS
-          value: "true"
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-        - name: startDelay
-          value: "6"
-      workspaces:
-        - name: source
-          workspace: source
-
-    - name: cell1-test-slvredis-route
-      runAfter: [approval-route-test-round]
-      when:
-        - input: "$(params.testSlvredis)"
-          operator: in
-          values: ["true"]
-      taskRef: { name: endpoint-tests }
-      params:
-        - name: endpointPath
-          value: /slvredis
-        - name: clusterConfigMapName
-          value: "route-info-hcp-$(params.hostedClusterName)-1"
-        - name: eicAuthSecretName
-          value: $(params.eicAuthSecretName)
-        - name: publicDNS
-          value: "true"
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-      workspaces:
-        - name: source
-          workspace: source
-
-    - name: cell1-test-ratelimit-slvredis-route
-      runAfter: [cell1-test-slvredis-route]
-      when:
-        - input: "$(params.testSlvredis)"
-          operator: in
-          values: ["true"]
-      taskRef: { name: rate-limit-test }
-      params:
-        - name: endpointPath
-          value: /slvredis
-        - name: clusterConfigMapName
-          value: "route-info-hcp-$(params.hostedClusterName)-1"
-        - name: eicAuthSecretName
-          value: $(params.eicAuthSecretName)
-        - name: publicDNS
-          value: "true"
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-      workspaces:
-        - name: source
-          workspace: source
-
-    # --- Round 3 (Route), cell 2 (route-info-hcp-<cluster>-2) ---
-    - name: cell2-test-httpbinipfilter-route
-      runAfter: [approval-route-test-round]
-      when:
-        - input: "$(params.testHttpbinipfilter)"
-          operator: in
-          values: ["true"]
-      taskRef: { name: endpoint-tests-expected-status }
-      params:
-        - name: endpointPath
-          value: /httpbinipfilter
-        - name: expectedStatus
+        - name: testHttpbinipfilter
+          value: $(params.testHttpbinipfilter)
+        - name: httpbinipfilterExpectedStatus
           value: "200"
-        - name: clusterConfigMapName
-          value: "route-info-hcp-$(params.hostedClusterName)-2"
-        - name: eicAuthSecretName
-          value: $(params.eicAuthSecretName)
-        - name: publicDNS
-          value: "true"
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-        - name: startDelay
-          value: "2"
-      workspaces:
-        - name: source
-          workspace: source
-
-    - name: cell2-test-http-test1-route
-      runAfter: [approval-route-test-round]
-      taskRef: { name: endpoint-tests }
-      params:
-        - name: endpointPath
-          value: /http/test1
-        - name: clusterConfigMapName
-          value: "route-info-hcp-$(params.hostedClusterName)-2"
-        - name: eicAuthSecretName
-          value: $(params.eicAuthSecretName)
-        - name: publicDNS
-          value: "true"
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
+        - name: testSlvredis
+          value: $(params.testSlvredis)
+        - name: cooldownSeconds
+          value: "0"
         - name: startDelay
           value: "4"
-      workspaces:
-        - name: source
-          workspace: source
-
-    - name: cell2-test-http-testelster-route
-      runAfter: [approval-route-test-round]
-      taskRef: { name: endpoint-tests }
-      params:
-        - name: endpointPath
-          value: /http/testelster
-        - name: clusterConfigMapName
-          value: "route-info-hcp-$(params.hostedClusterName)-2"
-        - name: eicAuthSecretName
-          value: $(params.eicAuthSecretName)
-        - name: publicDNS
-          value: "true"
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-        - name: startDelay
-          value: "6"
-      workspaces:
-        - name: source
-          workspace: source
-
-    - name: cell2-test-slvredis-route
-      runAfter: [approval-route-test-round]
-      when:
-        - input: "$(params.testSlvredis)"
-          operator: in
-          values: ["true"]
-      taskRef: { name: endpoint-tests }
-      params:
-        - name: endpointPath
-          value: /slvredis
-        - name: clusterConfigMapName
-          value: "route-info-hcp-$(params.hostedClusterName)-2"
-        - name: eicAuthSecretName
-          value: $(params.eicAuthSecretName)
-        - name: publicDNS
-          value: "true"
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-      workspaces:
-        - name: source
-          workspace: source
-
-    - name: cell2-test-ratelimit-slvredis-route
-      runAfter: [cell2-test-slvredis-route]
-      when:
-        - input: "$(params.testSlvredis)"
-          operator: in
-          values: ["true"]
-      taskRef: { name: rate-limit-test }
-      params:
-        - name: endpointPath
-          value: /slvredis
-        - name: clusterConfigMapName
-          value: "route-info-hcp-$(params.hostedClusterName)-2"
-        - name: eicAuthSecretName
-          value: $(params.eicAuthSecretName)
-        - name: publicDNS
-          value: "true"
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-      workspaces:
-        - name: source
-          workspace: source
-
-    # --- Round 3 (Route), cell 3 (route-info-hcp-<cluster>-3) ---
-    - name: cell3-test-httpbinipfilter-route
-      runAfter: [approval-route-test-round]
-      when:
-        - input: "$(params.testHttpbinipfilter)"
-          operator: in
-          values: ["true"]
-      taskRef: { name: endpoint-tests-expected-status }
-      params:
-        - name: endpointPath
-          value: /httpbinipfilter
-        - name: expectedStatus
-          value: "200"
-        - name: clusterConfigMapName
-          value: "route-info-hcp-$(params.hostedClusterName)-3"
-        - name: eicAuthSecretName
-          value: $(params.eicAuthSecretName)
-        - name: publicDNS
-          value: "true"
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-        - name: startDelay
-          value: "2"
-      workspaces:
-        - name: source
-          workspace: source
-
-    - name: cell3-test-http-test1-route
-      runAfter: [approval-route-test-round]
-      taskRef: { name: endpoint-tests }
-      params:
-        - name: endpointPath
-          value: /http/test1
-        - name: clusterConfigMapName
-          value: "route-info-hcp-$(params.hostedClusterName)-3"
-        - name: eicAuthSecretName
-          value: $(params.eicAuthSecretName)
-        - name: publicDNS
-          value: "true"
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-        - name: startDelay
-          value: "4"
-      workspaces:
-        - name: source
-          workspace: source
-
-    - name: cell3-test-http-testelster-route
-      runAfter: [approval-route-test-round]
-      taskRef: { name: endpoint-tests }
-      params:
-        - name: endpointPath
-          value: /http/testelster
-        - name: clusterConfigMapName
-          value: "route-info-hcp-$(params.hostedClusterName)-3"
-        - name: eicAuthSecretName
-          value: $(params.eicAuthSecretName)
-        - name: publicDNS
-          value: "true"
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-        - name: startDelay
-          value: "6"
-      workspaces:
-        - name: source
-          workspace: source
-
-    - name: cell3-test-slvredis-route
-      runAfter: [approval-route-test-round]
-      when:
-        - input: "$(params.testSlvredis)"
-          operator: in
-          values: ["true"]
-      taskRef: { name: endpoint-tests }
-      params:
-        - name: endpointPath
-          value: /slvredis
-        - name: clusterConfigMapName
-          value: "route-info-hcp-$(params.hostedClusterName)-3"
-        - name: eicAuthSecretName
-          value: $(params.eicAuthSecretName)
-        - name: publicDNS
-          value: "true"
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
-      workspaces:
-        - name: source
-          workspace: source
-
-    - name: cell3-test-ratelimit-slvredis-route
-      runAfter: [cell3-test-slvredis-route]
-      when:
-        - input: "$(params.testSlvredis)"
-          operator: in
-          values: ["true"]
-      taskRef: { name: rate-limit-test }
-      params:
-        - name: endpointPath
-          value: /slvredis
-        - name: clusterConfigMapName
-          value: "route-info-hcp-$(params.hostedClusterName)-3"
-        - name: eicAuthSecretName
-          value: $(params.eicAuthSecretName)
-        - name: publicDNS
-          value: "true"
-        - name: hubKubeconfigSecretName
-          value: $(params.hubClusterName)-kubeconfig
       workspaces:
         - name: source
           workspace: source
@@ -2515,21 +1504,9 @@ spec:
     # Step 22: Update Jira with test results (after all three cells' Route-round tests)
     - name: update-jira-test-results
       runAfter:
-        - cell1-test-httpbinipfilter-route
-        - cell1-test-http-test1-route
-        - cell1-test-http-testelster-route
-        - cell1-test-slvredis-route
-        - cell1-test-ratelimit-slvredis-route
-        - cell2-test-httpbinipfilter-route
-        - cell2-test-http-test1-route
-        - cell2-test-http-testelster-route
-        - cell2-test-slvredis-route
-        - cell2-test-ratelimit-slvredis-route
-        - cell3-test-httpbinipfilter-route
-        - cell3-test-http-test1-route
-        - cell3-test-http-testelster-route
-        - cell3-test-slvredis-route
-        - cell3-test-ratelimit-slvredis-route
+        - cell1-test-route
+        - cell2-test-route
+        - cell3-test-route
       when:
         - input: "$(params.jiraIssueKey)"
           operator: notin
@@ -2578,19 +1555,19 @@ spec:
             * Endpoint tests (3 rounds, per cell): See the PipelineRun for task status
 
             *Endpoint Tasks (Round 1 - LoadBalancer):*
-            * Cell 1: cell1-test-httpbinipfilter, cell1-test-http-test1, cell1-test-http-testelster, cell1-test-slvredis, cell1-test-ratelimit-slvredis
-            * Cell 2: cell2-test-httpbinipfilter, cell2-test-http-test1, cell2-test-http-testelster, cell2-test-slvredis, cell2-test-ratelimit-slvredis
-            * Cell 3: cell3-test-httpbinipfilter, cell3-test-http-test1, cell3-test-http-testelster, cell3-test-slvredis, cell3-test-ratelimit-slvredis
+            * Cell 1: cell1-test-round1
+            * Cell 2: cell2-test-round1
+            * Cell 3: cell3-test-round1
 
             *Endpoint Tasks (Round 2 - LoadBalancer):*
-            * Cell 1: cell1-test-httpbinipfilter-round2, cell1-test-http-test1-round2, cell1-test-http-testelster-round2, cell1-test-slvredis-round2, cell1-test-ratelimit-slvredis-round2
-            * Cell 2: cell2-test-httpbinipfilter-round2, cell2-test-http-test1-round2, cell2-test-http-testelster-round2, cell2-test-slvredis-round2, cell2-test-ratelimit-slvredis-round2
-            * Cell 3: cell3-test-httpbinipfilter-round2, cell3-test-http-test1-round2, cell3-test-http-testelster-round2, cell3-test-slvredis-round2, cell3-test-ratelimit-slvredis-round2
+            * Cell 1: cell1-test-round2
+            * Cell 2: cell2-test-round2
+            * Cell 3: cell3-test-round2
 
             *Endpoint Tasks (Round 3 - OpenShift Route):*
-            * Cell 1: cell1-test-httpbinipfilter-route, cell1-test-http-test1-route, cell1-test-http-testelster-route, cell1-test-slvredis-route, cell1-test-ratelimit-slvredis-route
-            * Cell 2: cell2-test-httpbinipfilter-route, cell2-test-http-test1-route, cell2-test-http-testelster-route, cell2-test-slvredis-route, cell2-test-ratelimit-slvredis-route
-            * Cell 3: cell3-test-httpbinipfilter-route, cell3-test-http-test1-route, cell3-test-http-testelster-route, cell3-test-slvredis-route, cell3-test-ratelimit-slvredis-route
+            * Cell 1: cell1-test-route
+            * Cell 2: cell2-test-route
+            * Cell 3: cell3-test-route
 
             *Pipeline Details:*
             * *Repository:* $(params.repoUrl)
