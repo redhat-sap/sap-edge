@@ -1,0 +1,67 @@
+# SPDX-FileCopyrightText: 2026 SAP edge team
+# SPDX-FileContributor: Manjun Jiao (@mjiao)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: hcp-prepare-cell-endpoints
+spec:
+  description: >-
+    Validates a cell gateway on a hosted cluster, creates its endpoint test
+    ConfigMap, patches dual-IP or missing EndpointSlices on the hub cluster,
+    and creates the OpenShift passthrough Route with its Route test ConfigMap.
+  params:
+    - name: hostedClusterName
+      type: string
+    - name: hostedClusterNamespace
+      type: string
+      default: "clusters"
+    - name: hubKubeconfigSecretName
+      type: string
+      default: ""
+    - name: gatewayNamespace
+      type: string
+    - name: hostPrefix
+      type: string
+      default: "eic"
+    - name: configMapName
+      type: string
+    - name: routeConfigMapName
+      type: string
+    - name: guestServiceName
+      type: string
+      default: "istio-ingressgateway"
+  workspaces:
+    - name: source
+  steps:
+    - name: prepare-cell-endpoints
+      image: registry.access.redhat.com/ubi9/ubi
+      imagePullPolicy: IfNotPresent
+      timeout: "45m"
+      workingDir: $(workspaces.source.path)
+      env:
+        - name: HOSTED_CLUSTER_NAME
+          value: $(params.hostedClusterName)
+        - name: HOSTED_CLUSTER_NAMESPACE
+          value: $(params.hostedClusterNamespace)
+        - name: HUB_KUBECONFIG_SECRET
+          value: $(params.hubKubeconfigSecretName)
+        - name: GATEWAY_NAMESPACE
+          value: $(params.gatewayNamespace)
+        - name: HOST_PREFIX
+          value: $(params.hostPrefix)
+        - name: CONFIGMAP_NAME
+          value: $(params.configMapName)
+        - name: ROUTE_CONFIGMAP_NAME
+          value: $(params.routeConfigMapName)
+        - name: GUEST_SERVICE_NAME
+          value: $(params.guestServiceName)
+        - name: WORKSPACE_SOURCE
+          value: $(workspaces.source.path)
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+        chmod +x ./hack/hcp-prepare-cell-endpoints.sh
+        exec ./hack/hcp-prepare-cell-endpoints.sh

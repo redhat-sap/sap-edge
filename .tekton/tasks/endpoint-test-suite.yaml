@@ -1,0 +1,82 @@
+# SPDX-FileCopyrightText: 2026 SAP edge team
+# SPDX-FileContributor: Manjun Jiao (@mjiao)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: endpoint-test-suite
+spec:
+  description: >-
+    Runs a full cell endpoint test suite (basic endpoints, optional IP filter
+    and Redis/rate-limit checks, and optional cooldown) in a single task.
+  params:
+    - name: clusterConfigMapName
+      type: string
+    - name: eicAuthSecretName
+      type: string
+    - name: publicDNS
+      type: string
+      default: "false"
+    - name: hubKubeconfigSecretName
+      type: string
+      default: ""
+    - name: testHttpbinipfilter
+      type: string
+      default: "true"
+    - name: httpbinipfilterExpectedStatus
+      type: string
+      default: ""
+    - name: testSlvredis
+      type: string
+      default: "true"
+    - name: cooldownSeconds
+      type: string
+      default: "0"
+    - name: startDelay
+      type: string
+      default: "0"
+    - name: maxRetries
+      type: string
+      default: "3"
+    - name: retryDelay
+      type: string
+      default: "10"
+  workspaces:
+    - name: source
+  steps:
+    - name: run-endpoint-suite
+      image: registry.access.redhat.com/ubi9/ubi
+      imagePullPolicy: IfNotPresent
+      workingDir: $(workspaces.source.path)
+      env:
+        - name: HOST
+          valueFrom: { configMapKeyRef: { name: $(params.clusterConfigMapName), key: host } }
+        - name: INGRESS_IP
+          valueFrom: { configMapKeyRef: { name: $(params.clusterConfigMapName), key: ingressIP } }
+        - name: AUTH_KEY
+          valueFrom: { secretKeyRef: { name: $(params.eicAuthSecretName), key: authKey } }
+        - name: PUBLIC_DNS
+          value: $(params.publicDNS)
+        - name: HUB_KUBECONFIG_SECRET
+          value: $(params.hubKubeconfigSecretName)
+        - name: TEST_HTTPBINIPFILTER
+          value: $(params.testHttpbinipfilter)
+        - name: HTTPBINIPFILTER_EXPECTED_STATUS
+          value: $(params.httpbinipfilterExpectedStatus)
+        - name: TEST_SLVREDIS
+          value: $(params.testSlvredis)
+        - name: COOLDOWN_SECONDS
+          value: $(params.cooldownSeconds)
+        - name: START_DELAY
+          value: $(params.startDelay)
+        - name: MAX_RETRIES
+          value: $(params.maxRetries)
+        - name: RETRY_DELAY
+          value: $(params.retryDelay)
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+        chmod +x ./edge-integration-cell/run_endpoint_test_suite.sh
+        exec ./edge-integration-cell/run_endpoint_test_suite.sh
