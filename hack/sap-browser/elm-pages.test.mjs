@@ -2409,6 +2409,7 @@ test('upgrade_skips_when_auto_spec_has_no_matching_or_higher_version', async () 
 
 test('deploy_ui5_combobox_and_inline_step1_properties', () => deployUi5('Other', 'nfs-rwx'));
 test('deploy_ui5_sets_cloud_connector_virtual_host_when_configured', () => deployUi5('Other', 'nfs-rwx', undefined, 'integration-cell-api-1:8080'));
+test('deploy_ui5_switches_away_from_incompatible_preselected_version', () => deployUi5('Other', 'nfs-rwx', 'incompatible-version'));
 test('deploy_rosa_internal_without_shared_storage', () => deployUi5('AWS', ''));
 test('deploy_aro_internal_with_shared_storage', () => deployUi5('Azure', 'azurefile-csi'));
 
@@ -2684,7 +2685,25 @@ async function deployUi5(provider, storageClass, resetMode, cloudConnectorVirtua
         document.querySelector('#shared-fs').click();
       });
     }
-    if (resetMode) {
+    if (resetMode === 'incompatible-version') {
+      await page.evaluate(() => {
+        const next = document.querySelector('#step1-next');
+        const props = document.querySelector('#solution-properties-section');
+        next.style.display = 'none';
+        const banner = document.createElement('div');
+        banner.id = 'props-error';
+        banner.textContent = 'The solution properties cannot be displayed. For more information, please see the error message below.';
+        props.after(banner);
+        document.querySelectorAll('#versions-popover li').forEach(li => {
+          li.addEventListener('click', () => {
+            if (li.textContent !== '8.50.1') {
+              banner.remove();
+              next.style.display = '';
+            }
+          });
+        });
+      });
+    } else if (resetMode) {
       await page.evaluate(mode => {
         const namespaces = document.querySelector('#namespaces-section');
         const properties = document.querySelector('#solution-properties-section');
@@ -2769,7 +2788,7 @@ async function deployUi5(provider, storageClass, resetMode, cloudConnectorVirtua
       return;
     }
     const resolved = await deploy();
-    if (resetMode) {
+    if (resetMode && resetMode !== 'incompatible-version') {
       assert.equal(logs.filter(line => line.includes('Re-entering')).length, resetMode === 'commit' ? 0 : 1);
       assert.equal(await page.locator('#step1-next').getAttribute('data-clicks'), resetMode === 'reject' ? '2' : '1');
       assert.ok(logs.every(line => !line.includes(cell.eic.virtualHost) && !line.includes(cell.eic.keyAlias) && (!cloudConnectorVirtualHost || !line.includes(cloudConnectorVirtualHost))));
