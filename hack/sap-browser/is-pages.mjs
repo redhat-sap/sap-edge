@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 SAP edge team
 // SPDX-License-Identifier: Apache-2.0
+// cspell:ignore networkidle
 
 import { openDropdown, resolveComboTrigger, selectDropdownOption } from './elm-pages.mjs';
+import { SetupError } from './inputs.mjs';
 import { runMplDiagnostic } from './mpl-diagnostics.mjs';
 import { setBoxState } from './registration.mjs';
 
@@ -177,41 +179,7 @@ async function selectRuntimeLocationAll(page) {
   }
 }
 
-async function clickOptionCheckbox(opt) {
-  const cb = opt.locator('[role="checkbox"], input[type="checkbox"], .sapMCb').first();
-  if (await cb.isVisible().catch(() => false)) {
-    await cb.click();
-    return;
-  }
-  await opt.click();
-}
-
-async function configureKeystoreRuntimes(page, runtimes) {
-  const runtimesTrigger = await resolveComboTrigger(page, null, 'Runtimes');
-  let dropdown = await openDropdown(page, runtimesTrigger);
-
-  if (dropdown.mode !== 'popover' || !dropdown.list) {
-    for (let i = 0; i < runtimes.length; i++) {
-      if (i > 0) {
-        dropdown = await openDropdown(page, runtimesTrigger);
-      }
-      const want = runtimeName(runtimes[i]);
-      const opt = dropdown.list
-        ? dropdown.list.getByText(want, { exact: true }).first()
-        : page.getByRole('option', { name: want, exact: true }).first();
-      await opt.click();
-    }
-    return { deselectedCount: 0 };
-  }
-
-  const popoverList = page.locator('#sap-ui-static .sapMPopover, .sapMPopover')
-    .filter({ visible: true })
-    .locator('[role="listbox"], .sapMSelectList, .sapMListUl')
-    .filter({ has: page.locator('li[role="option"], li.sapMLIB, [role="option"]') })
-    .last();
-  await popoverList.waitFor({ state: 'visible', timeout: 2000 }).catch(() => {});
-  const activeList = (await popoverList.isVisible().catch(() => false)) ? popoverList : dropdown.list;
-
+async function readRuntimeOptions(activeList) {
   const optionRows = activeList.locator('li[role="option"], li.sapMLIB, [role="option"]');
   const items = await optionRows.evaluateAll((els) => els.map((el, index) => {
     const text = (el.innerText || '').trim();
@@ -226,32 +194,188 @@ async function configureKeystoreRuntimes(page, runtimes) {
       const r = Number(colorMatch[1]);
       const g = Number(colorMatch[2]);
       const b = Number(colorMatch[3]);
-      return r >= 140 && g <= 90 && b <= 90 && (r - g) >= 80 && (r - b) >= 80;
+      return r >= 130 && g <= 100 && b <= 100 && (r - g) >= 60 && (r - b) >= 60;
     });
     return { index, text, checked, isRed };
   }));
+  return { optionRows, items };
+}
 
-  // Deselect deleted runtimes highlighted in red so deploying does not fail on stale targets.
-  let deselectedCount = 0;
-  for (const item of items) {
-    if (item.isRed && item.checked) {
-      await clickOptionCheckbox(optionRows.nth(item.index));
-      deselectedCount += 1;
+async function getVisibleRuntimesPopover(page, fallbackList) {
+  const popoverList = page.locator('#sap-ui-static .sapMPopover, .sapMPopover')
+    .filter({ visible: true })
+    .locator('[role="listbox"], .sapMSelectList, .sapMListUl')
+    .filter({ has: page.locator('li[role="option"], li.sapMLIB, [role="option"]') })
+    .last();
+  if (await popoverList.isVisible().catch(() => false)) {
+    return popoverList;
+  }
+  if (fallbackList && await fallbackList.isVisible().catch(() => false)) {
+    return fallbackList;
+  }
+  return null;
+}
+
+async function ensureRuntimesPopoverOpen(page, runtimesTrigger, fallbackList) {
+  const current = await getVisibleRuntimesPopover(page, fallbackList);
+  if (current) return current;
+  const reopened = await openDropdown(page, runtimesTrigger);
+  const after = await getVisibleRuntimesPopover(page, reopened.list ?? fallbackList);
+  if (!after) {
+    throw new SetupError('Could not open Runtimes dropdown in Edit Keystore.');
+  }
+  return after;
+}
+
+async function isOptionChecked(optionLocator) {
+  return optionLocator.evaluate((el) => el.getAttribute('aria-selected') === 'true'
+    || Boolean(el.querySelector('[role="checkbox"][aria-checked="true"], input[type="checkbox"]:checked, .sapMCbMarkChecked')))
+    .catch(() => null);
+}
+
+async function toggleOptionToState(page, optionLocator, desiredChecked) {
+  await optionLocator.scrollIntoViewIfNeeded().catch(() => {});
+  const initial = await isOptionChecked(optionLocator);
+  if (initial === desiredChecked) return true;
+
+  const waitForState = async (timeoutMs = 1000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const state = await isOptionChecked(optionLocator);
+      if (state === desiredChecked || (state === null && !desiredChecked)) {
+        return true;
+      }
+      await page.waitForTimeout(80);
     }
+    return false;
+  };
+
+  const cb = optionLocator.locator('.sapMCbBg, [role="checkbox"], input[type="checkbox"], .sapMCb').first();
+  if (await cb.isVisible().catch(() => false)) {
+    await cb.click();
+    if (await waitForState(1000)) return true;
   }
 
+  // Row may have disappeared from DOM after unchecking, or popover needed a row click.
+  if (await optionLocator.isVisible().catch(() => false)) {
+    await optionLocator.click();
+    if (await waitForState(1000)) return true;
+  } else if (!desiredChecked) {
+    return true;
+  }
+  return false;
+}
+
+async function configureKeystoreRuntimes(page, runtimes, { log } = {}) {
+  const runtimesTrigger = await resolveComboTrigger(page, null, 'Runtimes');
+  let dropdown = await openDropdown(page, runtimesTrigger);
+
+  if (dropdown.mode !== 'popover' || !dropdown.list) {
+    for (let i = 0; i < runtimes.length; i++) {
+      if (i > 0) {
+        dropdown = await openDropdown(page, runtimesTrigger);
+      }
+      const want = runtimeName(runtimes[i]);
+      const opt = dropdown.list
+        ? dropdown.list.getByText(want, { exact: true }).first()
+        : page.getByRole('option', { name: want, exact: true }).first();
+      await opt.click();
+    }
+    return { deselectedCount: 0, selectedCount: runtimes.length };
+  }
+
+  const popoverList = page.locator('#sap-ui-static .sapMPopover, .sapMPopover')
+    .filter({ visible: true })
+    .locator('[role="listbox"], .sapMSelectList, .sapMListUl')
+    .filter({ has: page.locator('li[role="option"], li.sapMLIB, [role="option"]') })
+    .last();
+  await popoverList.waitFor({ state: 'visible', timeout: 2000 }).catch(() => {});
+
+  // Dynamically uncheck deleted runtimes highlighted in red (unchecking may mutate DOM indexes).
+  let deselectedCount = 0;
+  for (let iteration = 0; iteration < 25; iteration++) {
+    const activeList = await ensureRuntimesPopoverOpen(page, runtimesTrigger, dropdown.list);
+    const { optionRows, items } = await readRuntimeOptions(activeList);
+    const redCheckedItems = items.filter((item) => item.isRed && item.checked);
+    if (redCheckedItems.length === 0) break;
+
+    const target = optionRows.nth(redCheckedItems[0].index);
+    const beforeCount = redCheckedItems.length;
+    await target.scrollIntoViewIfNeeded().catch(() => {});
+    const cb = target.locator('.sapMCbBg, [role="checkbox"], input[type="checkbox"], .sapMCb').first();
+    if (await cb.isVisible().catch(() => false)) {
+      await cb.click();
+    } else {
+      await target.click();
+    }
+
+    let reduced = false;
+    const deadline = Date.now() + 1200;
+    while (Date.now() < deadline) {
+      const current = await getVisibleRuntimesPopover(page, dropdown.list);
+      if (!current) {
+        reduced = true;
+        break;
+      }
+      const after = await readRuntimeOptions(current);
+      if (after.items.filter((item) => item.isRed && item.checked).length < beforeCount) {
+        reduced = true;
+        break;
+      }
+      await page.waitForTimeout(80);
+    }
+
+    if (!reduced && await target.isVisible().catch(() => false)) {
+      await target.click();
+      const retryDeadline = Date.now() + 1200;
+      while (Date.now() < retryDeadline) {
+        const current = await getVisibleRuntimesPopover(page, dropdown.list);
+        if (!current) {
+          reduced = true;
+          break;
+        }
+        const after = await readRuntimeOptions(current);
+        if (after.items.filter((item) => item.isRed && item.checked).length < beforeCount) {
+          reduced = true;
+          break;
+        }
+        await page.waitForTimeout(80);
+      }
+    }
+
+    if (!reduced) {
+      throw new SetupError('Could not deselect deleted runtime from Edit Keystore.');
+    }
+    deselectedCount += 1;
+  }
+
+  // Select and verify every target runtime from live DOM state.
+  let selectedCount = 0;
   for (const runtime of runtimes) {
     const want = runtimeName(runtime);
+    const activeList = await ensureRuntimesPopoverOpen(page, runtimesTrigger, dropdown.list);
+    const { optionRows, items } = await readRuntimeOptions(activeList);
     const match = items.find((item) => !item.isRed && item.text === want);
     if (match) {
       if (!match.checked) {
-        await clickOptionCheckbox(optionRows.nth(match.index));
+        const toggled = await toggleOptionToState(page, optionRows.nth(match.index), true);
+        if (!toggled) {
+          throw new SetupError(`Could not select runtime ${runtime} in Edit Keystore.`);
+        }
       }
+      selectedCount += 1;
     } else {
       const fallbackOpt = activeList.getByRole('option', { name: want, exact: true })
         .or(activeList.getByText(want, { exact: true }))
         .first();
-      await fallbackOpt.click();
+      if (!(await fallbackOpt.isVisible().catch(() => false))) {
+        throw new SetupError(`Runtime ${runtime} was not found in Edit Keystore.`);
+      }
+      const toggled = await toggleOptionToState(page, fallbackOpt, true);
+      if (!toggled) {
+        throw new SetupError(`Could not select runtime ${runtime} in Edit Keystore.`);
+      }
+      selectedCount += 1;
     }
   }
 
@@ -270,14 +394,23 @@ async function configureKeystoreRuntimes(page, runtimes) {
       await openPopover.waitFor({ state: 'hidden', timeout: 2000 }).catch(() => {});
     }
   }
-  return { deselectedCount };
+  if (await openPopover.isVisible().catch(() => false)) {
+    const readonlyName = page.getByRole('textbox', { name: 'Name', exact: true }).first();
+    if (await readonlyName.isVisible().catch(() => false)) {
+      await readonlyName.click({ timeout: 2000 }).catch(() => {});
+      await openPopover.waitFor({ state: 'hidden', timeout: 2000 }).catch(() => {});
+    }
+  }
+  log?.(`Keystore runtimes updated: deselected ${deselectedCount} deleted runtime(s), verified ${selectedCount}/${runtimes.length} target runtime(s).`);
+  return { deselectedCount, selectedCount };
 }
 
-async function confirmKeystoreRemovalIfPrompted(page, { expected }) {
+async function confirmKeystoreRemovalIfPrompted(page, { expected, log }) {
+  const isMock = page.url().startsWith('about:');
   const confirmText = page.getByText('Confirm the removal of the existing keystore', { exact: true }).first();
   await confirmText.waitFor({
     state: 'visible',
-    timeout: expected ? 5000 : (page.url().startsWith('about:') ? 100 : 1000),
+    timeout: expected ? (isMock ? 3000 : 15000) : (isMock ? 100 : 2000),
   }).catch(() => {});
 
   if (!(await confirmText.isVisible().catch(() => false))) {
@@ -297,8 +430,24 @@ async function confirmKeystoreRemovalIfPrompted(page, { expected }) {
   }
 
   const confirmBtn = page.getByRole('button', { name: 'Confirm', exact: true }).first();
+  const enableDeadline = Date.now() + 5000;
+  while (Date.now() < enableDeadline && !(await confirmBtn.isEnabled().catch(() => false))) {
+    await page.waitForTimeout(100);
+  }
+  if (!(await confirmBtn.isEnabled().catch(() => false))) {
+    await confirmText.click();
+    const retryDeadline = Date.now() + 5000;
+    while (Date.now() < retryDeadline && !(await confirmBtn.isEnabled().catch(() => false))) {
+      await page.waitForTimeout(100);
+    }
+  }
+
   await confirmBtn.click();
-  await confirmText.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
+  await confirmText.waitFor({ state: 'hidden', timeout: isMock ? 3000 : 15000 }).catch(() => {});
+  if (await confirmText.isVisible().catch(() => false)) {
+    throw new SetupError('Keystore removal confirmation dialog did not close after clicking Confirm.');
+  }
+  log?.('Confirmed keystore removal dialog.');
 }
 
 function escapeRegex(value) {
@@ -395,7 +544,7 @@ export const isPages = {
     }));
   },
 
-  async deployKeystore(page, { runtimes }) {
+  async deployKeystore(page, { runtimes, log }) {
     await withNewsDialogHandler(page, async () => {
       await dismissShellDialogs(page);
 
@@ -487,13 +636,38 @@ export const isPages = {
       }
 
       // Deselect deleted red runtimes and select all target runtimes from Runtimes combobox
-      const { deselectedCount } = await configureKeystoreRuntimes(page, runtimes);
+      const { deselectedCount } = await configureKeystoreRuntimes(page, runtimes, { log });
+
+      const isMock = page.url().startsWith('about:');
+      const editDialog = page.locator('.sapMDialog, [role="dialog"], dialog')
+        .filter({ has: page.getByText('Edit Keystore', { exact: true }) })
+        .filter({ visible: true })
+        .first();
+      const hadEditDialog = await editDialog.isVisible().catch(() => false);
+      const deployBtn = hadEditDialog
+        ? editDialog.getByRole('button', { name: 'Deploy', exact: true }).first()
+        : page.getByRole('button', { name: 'Deploy', exact: true }).first();
 
       // Click Deploy
-      await page.getByRole('button', { name: 'Deploy', exact: true }).click();
+      await deployBtn.click();
 
       // Confirm removal when deselected runtimes trigger the Confirmation dialog
-      await confirmKeystoreRemovalIfPrompted(page, { expected: deselectedCount > 0 });
+      await confirmKeystoreRemovalIfPrompted(page, { expected: deselectedCount > 0, log });
+
+      if (hadEditDialog) {
+        await editDialog.waitFor({ state: 'hidden', timeout: isMock ? 3000 : 30000 }).catch(() => {});
+        if (await editDialog.isVisible().catch(() => false)) {
+          throw new SetupError('Edit Keystore dialog did not close after Deploy; keystore deployment did not complete.');
+        }
+      }
+
+      if (!isMock) {
+        const busy = page.locator('.sapUiLocalBusyIndicator, .sapMBusyDialog').filter({ visible: true }).first();
+        await busy.waitFor({ state: 'hidden', timeout: 15000 }).catch(() => {});
+        await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => {});
+        await page.waitForTimeout(2000);
+        log?.('Keystore deployment submitted.');
+      }
 
       // Handle notifications dialog if it appears - wait briefly for it
       await page.waitForTimeout(100);
