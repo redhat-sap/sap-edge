@@ -243,6 +243,21 @@ async function ensureElmBundleForInitializedNode(s3, { s3Prefix, dir, clusterNam
   log?.(`Reused archived ELM bundle ${filename} for initialized Edge Node ${clusterName}.`);
 }
 
+const NODE_HASH = /#\/clusters\/([^/?#]+)/;
+const isRunningOp = (status) => status && (status.operation === 'Running' || status.operation === 'In Progress');
+
+async function gotoNodeUrl(page, url, options) {
+  const prevId = (typeof page.url === 'function' ? page.url() : '').match(NODE_HASH)?.[1];
+  const nextId = String(url).match(NODE_HASH)?.[1];
+  await (options ? page.goto(url, options) : page.goto(url));
+  // Same-origin hash-only navigation out of an Edge Node detail view (#/clusters/A -> #/clusters/B
+  // or back to the list) resolves immediately in SAP UI5 while the DOM still holds node A's
+  // All Deployments table. Reloading clears stale rows so subsequent checks wait for the new page.
+  if (prevId && prevId !== nextId && typeof page.reload === 'function') {
+    await page.reload({ waitUntil: 'domcontentloaded' });
+  }
+}
+
 function deploymentRef(clusterName, { deployment, legacyDeployment }) {
   return { clusterName, deployment, legacyDeployment };
 }
@@ -262,11 +277,17 @@ async function ensureEicBundleForDeployedCell(s3, { s3Prefix, dir, cell, cellCou
   const nonElmArchived = (await s3.list(`${s3Prefix}archive/`))
     .filter((entry) => /\/restricted-resources-[^/]+\.zip$/i.test(entry.key) && !/Edge_Lifecycle_Management/i.test(entry.key));
   const escapedDeployment = cell.deployment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const deploymentPattern = new RegExp(`(?<![\\w-])${escapedDeployment}(?![\\w-])`);
+  const deploymentPattern = new RegExp(`^restricted-resources-${escapedDeployment}(?:-\\d+\\.\\d+|\\.zip$)`, 'i');
+  const exactVersion = version ? `restricted-resources-${cell.deployment}-${version}.zip` : null;
   const matching = nonElmArchived.filter((entry) => expected
     ? basename(entry.key) === expected : deploymentPattern.test(basename(entry.key)));
+  const exactMatching = !expected && exactVersion
+    ? matching.filter((entry) => basename(entry.key) === exactVersion)
+    : [];
   const candidates = sortEntriesNewestFirst(
-    !expected && cellCount === 1 && !matching.length ? nonElmArchived : matching,
+    exactMatching.length
+      ? exactMatching
+      : (!expected && cellCount === 1 && !matching.length ? nonElmArchived : matching),
   );
 
   if (candidates.length === 0) {
@@ -309,7 +330,7 @@ export async function runDeployFlow(ctx) {
 
   const returnToList = async () => {
     if (typeof page.goto === 'function') {
-      await page.goto(listUrl, { waitUntil: 'domcontentloaded' });
+      await gotoNodeUrl(page, listUrl, { waitUntil: 'domcontentloaded' });
     }
   };
 
@@ -318,7 +339,7 @@ export async function runDeployFlow(ctx) {
 
   const makeReopenNode = (nodeState) => async () => {
     if (nodeState.nodeUrl) {
-      await page.goto(nodeState.nodeUrl);
+      await gotoNodeUrl(page, nodeState.nodeUrl);
     } else {
       await steps.openEdgeNode(page, nodeState.name);
       captureNodeUrl(nodeState);
@@ -434,8 +455,6 @@ export async function runDeployFlow(ctx) {
   // Step 9: Load cells
   const cells = await loadCells();
   const cellsForNode = (nodeName) => (multiNode ? cells.filter((c) => c.edgeNodeName === nodeName) : cells);
-
-  const isRunningOp = (status) => status && (status.operation === 'Running' || status.operation === 'In Progress');
 
   // Phase C: Deploy EICs and upload all EIC zips before wait-eic-zip unblocks.
   let resolvedInstallVersion = null;
@@ -574,7 +593,7 @@ export async function runUpgradeFlow({ page, steps, inputs, cells, version, s3, 
 
   const makeReopenNode = (group) => async () => {
     if (group.nodeUrl) {
-      await page.goto(group.nodeUrl);
+      await gotoNodeUrl(page, group.nodeUrl);
     } else {
       await steps.openEdgeNode(page, group.nodeName);
       captureNodeUrl(group);
@@ -588,7 +607,7 @@ export async function runUpgradeFlow({ page, steps, inputs, cells, version, s3, 
     const group = groups[gi];
     const reopenNode = makeReopenNode(group);
     if (gi > 0 && typeof page.goto === 'function') {
-      await withLogin(page, steps, () => page.goto(listUrl, { waitUntil: 'domcontentloaded' }), { waitForLogin, reopen: async () => {} });
+      await withLogin(page, steps, () => gotoNodeUrl(page, listUrl, { waitUntil: 'domcontentloaded' }), { waitForLogin, reopen: async () => {} });
     }
     await withLogin(page, steps, () => steps.openEdgeNode(page, group.nodeName), { waitForLogin, reopen: async () => {} });
     captureNodeUrl(group);
@@ -652,7 +671,7 @@ export async function runUpgradeFlow({ page, steps, inputs, cells, version, s3, 
             await waitForMarker(markerPath);
             await withLogin(page, steps, () => steps.resumeEicDeployment(page, { clusterName: group.nodeName, deployment: cell.deployment }), { waitForLogin, reopen: reopenNode });
             handledPrepared.add(cell.deployment);
-          } else if (status.operation !== 'Successful' && status.operation !== 'Prepared') {
+          } else if (status.operation !== 'Successful' && status.operation !== 'Prepared' && !isRunningOp(status)) {
             throw new SetupError(`EIC deployment ${cell.deployment} has unknown operation ${status.operation}; continue manually`);
           }
         }
@@ -681,7 +700,7 @@ export async function runTeardownFlow({ page, steps, isSteps, diagnosticSeconds,
 
   const makeReopenNode = (nodeState) => async () => {
     if (nodeState.nodeUrl) {
-      await page.goto(nodeState.nodeUrl);
+      await gotoNodeUrl(page, nodeState.nodeUrl);
     } else {
       await steps.openEdgeNode(page, nodeState.name);
       captureNodeUrl(nodeState);
@@ -710,7 +729,7 @@ export async function runTeardownFlow({ page, steps, isSteps, diagnosticSeconds,
     const node = nodeList[ni];
     const nodeState = { name: node.name, nodeUrl: null, expectedId: null, cells: cellsForNode(node.name) };
     if (ni > 0 && typeof page.goto === 'function') {
-      await withLogin(page, steps, () => page.goto(listUrl, { waitUntil: 'domcontentloaded' }), { waitForLogin, reopen: async () => {} });
+      await withLogin(page, steps, () => gotoNodeUrl(page, listUrl, { waitUntil: 'domcontentloaded' }), { waitForLogin, reopen: async () => {} });
     }
     const state = await withLogin(page, steps, () => steps.edgeNodeState(page, node.name), { waitForLogin, reopen: makeReopen(nodeState) });
     captureNodeUrl(nodeState);
