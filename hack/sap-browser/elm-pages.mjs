@@ -975,12 +975,12 @@ export const elmPages = {
         let operation = labeled?.[1].trim();
         if (!labeled) {
           const columns = rowText.slice(versionMatch.index + versionMatch[0].length);
-          operation = columns.match(/\b(Initial|Prepared|Successful|In Progress|Failed)\b/i)?.[1];
+          operation = columns.match(/\b(Initial|Prepared|Successful|In Progress|Running|Failed)\b/i)?.[1];
           // Older ELM layouts expose only the initial preparation state.
           if (!operation && (runtime === 'Initial' || runtime === 'Prepared')) operation = runtime;
         }
         // A matching row with no operation yet must never trigger a second deployment.
-        if (!operation || operation === 'Running') return undefined;
+        if (!operation) return undefined;
         return { operation, status: runtime ?? operation, version: versionMatch[1] };
       }
     }

@@ -3104,6 +3104,26 @@ test('Running is the object status, even with an inline last operation column', 
   } finally { await page.close(); }
 });
 
+test('Running is accepted when it is the explicit Last Operation Status or inline column', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.setContent(`
+      <table role="grid" aria-label="All Deployments"><tbody>
+        <tr><td>pr-178-eic-1</td><td>8.49.19</td></tr>
+        <tr class="sapMListTblSubRow"><td><div>Last Operation Status:</div><div>Running</div></td></tr>
+      </tbody></table>`);
+    assert.deepEqual(await elmPages.eicDeploymentStatus(page, { deployment: 'pr-178-eic-1' }),
+      { operation: 'Running', status: 'Running', version: '8.49.19' });
+
+    await page.setContent(`
+      <table role="grid" aria-label="All Deployments"><tbody>
+        <tr><td>pr-178-eic-1</td><td>8.49.19</td><td>Running</td></tr>
+      </tbody></table>`);
+    assert.deepEqual(await elmPages.eicDeploymentStatus(page, { deployment: 'pr-178-eic-1' }),
+      { operation: 'Running', status: 'Running', version: '8.49.19' });
+  } finally { await page.close(); }
+});
+
 test('before deploy waits for a delayed UI5 operation row on an existing Running EIC', async () => {
   const page = await browser.newPage();
   try {

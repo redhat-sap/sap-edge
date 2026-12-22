@@ -4440,3 +4440,73 @@ test('teardown_mixed_two_edge_nodes_three_cells', async () => {
     ['remove', 'hcp-c1-2'],
   ]);
 });
+
+test('deploy_skips_deploy_and_resume_when_eic_already_running', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'elm-flow-running-'));
+  const calls = [];
+  let statusCalls = 0;
+  try {
+    const res = await runDeployFlow({
+      page: makeFakePage(calls),
+      inputs: { clusterName: 'hcp-c1', registry: {}, highAvailability: false, proxy: null },
+      clusterEdgeNodeId: '101',
+      leftoverPolicy: 'hand-over',
+      readNodeRecord: async () => ({ name: 'hcp-c1', elmId: '101' }),
+      loadCells: async () => [{ component: 'edge-icell', deployment: 'pr-178-eic', eic: { version: '8.49.19' } }],
+      s3: {
+        async list(prefix) {
+          if (prefix.endsWith('elm/')) return [{ key: 'p/elm/restricted-resources-Edge_Lifecycle_Management-1.66.0.zip' }];
+          if (prefix.endsWith('edge-icell/')) return [];
+          return [{ key: 'p/archive/restricted-resources-pr-178-eic-8.49.19.zip', lastModified: '2026-12-22T10:00:00Z' }];
+        },
+        async get(key, dest) {
+          calls.push(['s3.get', key]);
+          await writeFile(dest, 'zip');
+        },
+        async put(file, key) {
+          calls.push(['s3.put', key]);
+        },
+      },
+      s3Prefix: 'p/',
+      dir,
+      waitForTask: async () => {},
+      meshTask: 'configure-mesh-eic',
+      loadKubeconfig: async () => '',
+      fetchElm: async () => '',
+      elmInit: async () => {},
+      password: 'pw',
+      recordNode: async () => {},
+      waitForLogin: async () => {},
+      artifactConfig: '[{"pkg":"P","artifact":"A"}]',
+      steps: makeFakeSteps({
+        async edgeNodeState() { return 'initialized'; },
+        async edgeNodeElmId() { return '101'; },
+        async eicDeploymentStatus() {
+          statusCalls += 1;
+          return statusCalls <= 3
+            ? { operation: 'Running', status: 'Running', version: '8.49.19' }
+            : { operation: 'Successful', status: 'Running', version: '8.49.19' };
+        },
+        async deployEic() { calls.push(['deployEic']); },
+        async downloadEicZip() { calls.push(['downloadEicZip']); return join(dir, 'unused.zip'); },
+        async resumeEicDeployment() { calls.push(['resumeEicDeployment']); },
+      }),
+      isSteps: {
+        async deployKeystore() {},
+        async runtimeReady() { return true; },
+        async artifactStates() { return { A: 'Started' }; },
+        async deployArtifact() {},
+      },
+      pollMs: 1,
+      timeoutMs: 100,
+      log: () => {},
+    });
+    assert.equal(res, 'deployed');
+    assert.ok(!calls.some((entry) => Array.isArray(entry) && entry[0] === 'deployEic'));
+    assert.ok(!calls.some((entry) => Array.isArray(entry) && entry[0] === 'downloadEicZip'));
+    assert.ok(!calls.some((entry) => Array.isArray(entry) && entry[0] === 'resumeEicDeployment'));
+    assert.ok(calls.some((entry) => Array.isArray(entry) && entry[0] === 's3.put' && entry[1] === 'p/edge-icell/restricted-resources-pr-178-eic-8.49.19.zip'));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
