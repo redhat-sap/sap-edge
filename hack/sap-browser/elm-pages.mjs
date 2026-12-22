@@ -701,18 +701,22 @@ export const elmPages = {
     const deployBtn = page.getByRole('button', { name: 'Deploy Solution', exact: true });
     await deployBtn.click();
 
+    const nextBtn = page.getByRole('button', { name: 'Next Step', exact: true });
+    const propsError = page.getByText('The solution properties cannot be displayed', { exact: false }).first();
+
     // Handle solution: if provided and not empty, check if it's offered
     if (cell.eic.solution) {
-      const nextBtn = page.getByRole('button', { name: 'Next Step', exact: true });
       for (let attempt = 1; attempt <= 2; attempt++) {
         const solutionCombo = await resolveComboTrigger(page, '[id$="--solutionsList-arrow"]', 'Solution');
         await selectDropdownOption(page, solutionCombo, cell.eic.solution, {
           notOfferedMessage: `Solution ${cell.eic.solution} is not offered by ELM.`,
         });
-        // Selecting a solution loads versions and Solution Properties asynchronously,
-        // which can overwrite Deployment Name and only then reveals Next Step.
+        // Selecting a solution loads versions and Solution Properties asynchronously.
+        // If the preselected version is incompatible with the node's Kubernetes version,
+        // ELM hides Next Step and renders an error banner instead — wait for either so
+        // version selection can still switch to a compatible version below.
         try {
-          await nextBtn.waitFor({ state: 'visible', timeout: attempt === 1 ? 25000 : 45000 });
+          await nextBtn.or(propsError).first().waitFor({ state: 'visible', timeout: attempt === 1 ? 25000 : 45000 });
           break;
         } catch (error) {
           if (attempt === 2 || error.name !== 'TimeoutError') throw error;
@@ -739,6 +743,19 @@ export const elmPages = {
       }
     }
     // If version is empty, keep the preselected version
+
+    if (cell.eic.solution || cell.eic.version) {
+      try {
+        await nextBtn.waitFor({ state: 'visible', timeout: await propsError.isVisible() ? 30000 : 60000 });
+      } catch (error) {
+        if (error.name === 'TimeoutError' && await propsError.isVisible()) {
+          throw new SetupError(
+            `ELM cannot display Solution Properties for EIC version ${resolvedVersions.installVersion || 'preselected'}. Check Kubernetes version compatibility.`,
+          );
+        }
+        throw error;
+      }
+    }
 
     // Commit the deployment name before UI5 redraws the inline namespace form.
     const deploymentName = page.getByRole('textbox', { name: 'Deployment Name', exact: true });
