@@ -2694,9 +2694,12 @@ async function deployUi5(provider, storageClass, resetMode, cloudConnectorVirtua
         banner.id = 'props-error';
         banner.textContent = 'The solution properties cannot be displayed. For more information, please see the error message below.';
         props.after(banner);
+        const dates = { '8.50.1': '2026-12-10', '8.49.19': '2026-12-02', '8.49.18': '2026-11-11' };
         document.querySelectorAll('#versions-popover li').forEach(li => {
+          const ver = li.textContent.trim();
+          if (dates[ver]) li.textContent = `${ver} ${dates[ver]}`;
           li.addEventListener('click', () => {
-            if (li.textContent !== '8.50.1') {
+            if (!li.textContent.trim().startsWith('8.50.1')) {
               banner.remove();
               next.style.display = '';
             }
@@ -2794,7 +2797,7 @@ async function deployUi5(provider, storageClass, resetMode, cloudConnectorVirtua
       assert.ok(logs.every(line => !line.includes(cell.eic.virtualHost) && !line.includes(cell.eic.keyAlias) && (!cloudConnectorVirtualHost || !line.includes(cloudConnectorVirtualHost))));
     }
     assert.deepEqual(resolved, { installVersion: '8.49.18', upgradeVersion: '8.49.19' });
-    assert.equal(await page.locator('#version-clicked').innerText(), '8.49.18');
+    assert.equal(await page.locator('#version-clicked').innerText(), resetMode === 'incompatible-version' ? '8.49.18 2026-11-11' : '8.49.18');
     assert.equal(await page.locator('#deployment-name').inputValue(), 'pr-176-eic');
     assert.equal(await page.locator('#main-ns').inputValue(), 'edge-icell');
     assert.equal(await page.locator('#vhost').inputValue(), cell.eic.virtualHost);
