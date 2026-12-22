@@ -146,7 +146,7 @@ spec:
     # - name: sapBrowserImage
     #   value: "quay.example.com/example-team/sap-browser:YOUR_TAG"
     - name: sapEicInstallVersion
-      value: "8.48.19"
+      value: "8.49.19"
     - name: sapEicUpgradeVersion
       value: ""
     # - name: sapBrowserKeepAliveMinutes

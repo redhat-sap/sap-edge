@@ -284,16 +284,31 @@ async function readListOptionTexts(list) {
   return [];
 }
 
-async function clickDropdownOption(page, { list, mode }, value, { notOfferedMessage } = {}) {
+async function clickDropdownOption(page, { list, mode }, value, { notOfferedMessage, matchPrefixToken = false } = {}) {
+  const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pattern = matchPrefixToken ? new RegExp(`^\\s*${escapeRegExp(value)}(?:\\s|$)`) : null;
   let option;
   if (mode === 'popover') {
     option = list.getByRole('option', { name: value, exact: true })
-      .or(list.getByText(value, { exact: true }))
-      .first();
+      .or(list.getByText(value, { exact: true }));
+    if (pattern) {
+      option = option
+        .or(list.locator('[role="option"], li').filter({ hasText: pattern }))
+        .or(list.getByText(pattern));
+    }
+    option = option.first();
   } else if (mode === 'inline') {
-    option = list.getByText(value, { exact: true }).first();
+    option = list.getByText(value, { exact: true });
+    if (pattern) {
+      option = option.or(list.getByText(pattern));
+    }
+    option = option.first();
   } else {
-    option = page.getByRole('option', { name: value, exact: true }).first();
+    option = page.getByRole('option', { name: value, exact: true });
+    if (pattern) {
+      option = option.or(page.getByRole('option', { name: pattern }));
+    }
+    option = option.first();
   }
 
   if (notOfferedMessage) {
@@ -735,10 +750,11 @@ export const elmPages = {
         const offered = await readListOptionTexts(dropdown.list);
         resolvedVersions = resolveEicVersionPair(offered, cell.eic.version);
         log?.(`Resolved EIC versions for "${cell.eic.version}": install ${resolvedVersions.installVersion}, upgrade ${resolvedVersions.upgradeVersion}`);
-        await clickDropdownOption(page, dropdown, resolvedVersions.installVersion);
+        await clickDropdownOption(page, dropdown, resolvedVersions.installVersion, { matchPrefixToken: true });
       } else {
         await clickDropdownOption(page, dropdown, cell.eic.version, {
           notOfferedMessage: `EIC version ${cell.eic.version} is not offered by ELM.`,
+          matchPrefixToken: true,
         });
       }
     }
