@@ -435,6 +435,8 @@ export async function runDeployFlow(ctx) {
   const cells = await loadCells();
   const cellsForNode = (nodeName) => (multiNode ? cells.filter((c) => c.edgeNodeName === nodeName) : cells);
 
+  const isRunningOp = (status) => status && (status.operation === 'Running' || status.operation === 'In Progress');
+
   // Phase C: Deploy EICs and upload all EIC zips before wait-eic-zip unblocks.
   let resolvedInstallVersion = null;
   for (const nodeState of nodeStates) {
@@ -472,8 +474,8 @@ export async function runDeployFlow(ctx) {
         }
       } else if (status.operation === 'Initial' || status.operation === 'Prepared') {
         // Initial/Prepared: skip deployEic, will download zip and resume
-      } else if (status.operation === 'Successful') {
-        // Successful: skip deployEic and zip/resume (handled below)
+      } else if (status.operation === 'Successful' || isRunningOp(status)) {
+        // Successful/Running/In Progress: skip deployEic and zip/resume (handled below)
       } else {
         throw new SetupError(`EIC deployment ${cell.deployment} has unknown operation ${status.operation}; continue manually`);
       }
@@ -482,7 +484,7 @@ export async function runDeployFlow(ctx) {
     for (const cell of nodeCells) {
       const status = await withLogin(page, steps, () => steps.eicDeploymentStatus(page, deploymentRef(nodeState.name, cell)), { waitForLogin, reopen: reopenNode });
 
-      if (!status || status.operation !== 'Successful') {
+      if (!status || (status.operation !== 'Successful' && !isRunningOp(status))) {
         const eicZipPath = await withLogin(page, steps, () => steps.downloadEicZip(page, { clusterName: nodeState.name, deployment: cell.deployment, dir }), { waitForLogin, reopen: reopenNode });
         await uploadBundle(s3, { file: eicZipPath, s3Prefix, component: cell.component });
         log?.(`Uploaded EIC bundle ${basename(eicZipPath)} for ${cell.deployment}.`);
@@ -506,7 +508,7 @@ export async function runDeployFlow(ctx) {
     for (const cell of nodeCells) {
       const status = await withLogin(page, steps, () => steps.eicDeploymentStatus(page, deploymentRef(nodeState.name, cell)), { waitForLogin, reopen: reopenNode });
 
-      if (!status || status.operation !== 'Successful') {
+      if (!status || (status.operation !== 'Successful' && !isRunningOp(status))) {
         log?.(`Resuming EIC deployment ${cell.deployment}.`);
         await withLogin(page, steps, () => steps.resumeEicDeployment(page, { clusterName: nodeState.name, deployment: cell.deployment }), { waitForLogin, reopen: reopenNode });
       }
