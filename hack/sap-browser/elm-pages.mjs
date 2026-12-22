@@ -185,13 +185,16 @@ async function advanceSolutionProperties(page, eic, mainNsBox, log) {
 }
 
 export async function resolveComboTrigger(page, arrowSelector, labelName) {
-  if (arrowSelector) {
-    const arrow = page.locator(arrowSelector);
-    if (await arrow.count() > 0) {
-      return arrow.first();
-    }
-  }
   const combobox = page.getByRole('combobox', { name: labelName }).first();
+  if (arrowSelector) {
+    const arrow = page.locator(arrowSelector).first();
+    await arrow.or(combobox).first().waitFor({ state: 'visible' }).catch(() => {});
+    if (await arrow.count() > 0) {
+      return arrow;
+    }
+  } else {
+    await combobox.waitFor({ state: 'visible' }).catch(() => {});
+  }
   // In SAP UI5 sap.m.ComboBox, clicking the <input role="combobox"> only focuses text;
   // clicking its sibling arrow icon inside the .sapMInputBase/.sapMSlt wrapper opens the popover.
   const siblingArrow = combobox
@@ -700,13 +703,22 @@ export const elmPages = {
 
     // Handle solution: if provided and not empty, check if it's offered
     if (cell.eic.solution) {
-      const solutionCombo = await resolveComboTrigger(page, '[id$="--solutionsList-arrow"]', 'Solution');
-      await selectDropdownOption(page, solutionCombo, cell.eic.solution, {
-        notOfferedMessage: `Solution ${cell.eic.solution} is not offered by ELM.`,
-      });
-      // Selecting a solution loads versions and Solution Properties asynchronously,
-      // which can overwrite Deployment Name and only then reveals Next Step.
-      await page.getByRole('button', { name: 'Next Step', exact: true }).waitFor({ state: 'visible', timeout: 60000 });
+      const nextBtn = page.getByRole('button', { name: 'Next Step', exact: true });
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        const solutionCombo = await resolveComboTrigger(page, '[id$="--solutionsList-arrow"]', 'Solution');
+        await selectDropdownOption(page, solutionCombo, cell.eic.solution, {
+          notOfferedMessage: `Solution ${cell.eic.solution} is not offered by ELM.`,
+        });
+        // Selecting a solution loads versions and Solution Properties asynchronously,
+        // which can overwrite Deployment Name and only then reveals Next Step.
+        try {
+          await nextBtn.waitFor({ state: 'visible', timeout: attempt === 1 ? 25000 : 45000 });
+          break;
+        } catch (error) {
+          if (attempt === 2 || error.name !== 'TimeoutError') throw error;
+          log?.(`Next Step not visible after selecting solution ${cell.eic.solution}; retrying selection.`);
+        }
+      }
     }
     // If solution is empty, keep the preselected solution
 
