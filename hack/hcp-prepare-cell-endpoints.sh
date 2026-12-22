@@ -76,7 +76,10 @@ echo "✅ Hosted cluster kubeconfig extracted"
 
 # Use hosted cluster kubeconfig for Phase 1
 export KUBECONFIG="${HOSTED_KUBECONFIG}"
-[[ -f "${WORKSPACE_SOURCE}/.kubeconfig-rewrite.sh" ]] && source "${WORKSPACE_SOURCE}/.kubeconfig-rewrite.sh" "${HOSTED_KUBECONFIG}"
+if [[ -f "${WORKSPACE_SOURCE}/.kubeconfig-rewrite.sh" ]]; then
+  # shellcheck source=/dev/null
+  source "${WORKSPACE_SOURCE}/.kubeconfig-rewrite.sh" "${HOSTED_KUBECONFIG}"
+fi
 
 echo ""
 echo "=== Phase 1: Validate cluster and create endpoint test ConfigMap ==="

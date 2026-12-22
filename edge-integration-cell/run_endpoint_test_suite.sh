@@ -80,14 +80,15 @@ test_endpoint() {
 
   if [[ -n "${HUB_KUBECONFIG_SECRET}" ]]; then
     for attempt in $(seq 1 "${MAX_RETRIES}"); do
-      local pod_name="curl-test-$(date +%s)-${RANDOM}-${attempt}"
+      local pod_name
+      pod_name="curl-test-$(date +%s)-${RANDOM}-${attempt}"
       echo "======== Sending request to https://${HOST}${endpoint_path} via remote pod (attempt ${attempt}/${MAX_RETRIES}) ========"
       if result=$(oc run "${pod_name}" -n default --rm -i --restart=Never \
         --image=registry.access.redhat.com/ubi9/ubi \
         --image-pull-policy=IfNotPresent \
         -- curl --fail -k -s --show-error --connect-timeout 10 --max-time 30 --request GET \
         -H "Authorization: Basic ${AUTH_KEY}" \
-        ${RESOLVE_OPT} \
+        ${CURL_RESOLVE_ARGS[@]+"${CURL_RESOLVE_ARGS[@]}"} \
         "https://${HOST}${endpoint_path}" 2>&1); then
         echo "${result}"
         echo "✅ Endpoint succeeded: ${endpoint_path}"
@@ -138,7 +139,8 @@ test_endpoint_expected_status() {
 
   if [[ -n "${HUB_KUBECONFIG_SECRET}" ]]; then
     for attempt in $(seq 1 "${MAX_RETRIES}"); do
-      local pod_name="curl-test-$(date +%s)-${RANDOM}-${attempt}"
+      local pod_name
+      pod_name="curl-test-$(date +%s)-${RANDOM}-${attempt}"
       echo "🚀 Running curl via remote pod ${pod_name} (attempt ${attempt}/${MAX_RETRIES})..."
       local oc_output
       oc_output=$(oc run "${pod_name}" -n default --rm -i --restart=Never \
@@ -147,7 +149,7 @@ test_endpoint_expected_status() {
         -- curl -k -s -o /dev/null -w "%{http_code}" \
         --connect-timeout 10 --max-time 30 \
         -H "Authorization: Basic ${AUTH_KEY}" \
-        ${RESOLVE_OPT} \
+        ${CURL_RESOLVE_ARGS[@]+"${CURL_RESOLVE_ARGS[@]}"} \
         "https://${HOST}${endpoint_path}" 2>&1) || true
       echo "📋 Remote pod finished"
       echo "📋 Raw output: ${oc_output}"
@@ -206,7 +208,8 @@ test_rate_limit() {
   echo "▶️ Running rate limit test for endpoint: ${endpoint_path}"
 
   if [[ -n "${HUB_KUBECONFIG_SECRET}" ]]; then
-    local pod_name="ratelimit-test-$(date +%s)-${RANDOM}"
+    local pod_name
+    pod_name="ratelimit-test-$(date +%s)-${RANDOM}"
     echo "--- Launching rate-limit test in remote pod ${pod_name} ---"
 
     oc run "${pod_name}" -n default --rm -i --restart=Never \
