@@ -4510,3 +4510,115 @@ test('deploy_skips_deploy_and_resume_when_eic_already_running', async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('deploy_mixed_rerun_reloads_on_node_switch_and_reuses_exact_archived_bundles', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'elm-flow-mixed-rerun-'));
+  const events = [];
+  const uploaded = [];
+  const listUrl = 'https://example.com/#/clusters';
+  const nodeUrls = {
+    'hcp-c1-1': 'https://example.com/#/clusters/101',
+    'hcp-c1-2': 'https://example.com/#/clusters/102',
+  };
+  let currentUrl = listUrl;
+  let currentNode = null;
+  const page = {
+    url() { return currentUrl; },
+    async goto(url) {
+      events.push(['goto', url]);
+      currentUrl = url;
+      if (url === nodeUrls['hcp-c1-1']) currentNode = 'hcp-c1-1';
+      if (url === nodeUrls['hcp-c1-2']) currentNode = 'hcp-c1-2';
+    },
+    async reload() {
+      events.push(['reload', currentUrl]);
+    },
+  };
+  const nodes = [
+    { name: 'hcp-c1-1', mainNamespace: 'edgelm-1', elmComponent: 'elm-1', kubeconfigTask: 'stack1-generate-sa-based-kubeconfig' },
+    { name: 'hcp-c1-2', mainNamespace: 'edgelm-2', elmComponent: 'elm-2', kubeconfigTask: 'stack2-generate-sa-based-kubeconfig' },
+  ];
+  const cells = [
+    { component: 'edge-icell-1', deployment: 'pr-178-eic-1', edgeNodeName: 'hcp-c1-1', eic: { version: '8.49.19' } },
+    { component: 'edge-icell-2', deployment: 'pr-178-eic-2', edgeNodeName: 'hcp-c1-1', eic: { version: '8.49.19' } },
+    { component: 'edge-icell-3', deployment: 'pr-178-eic-3', edgeNodeName: 'hcp-c1-2', eic: { version: '8.49.19' } },
+  ];
+  const archived = [
+    { key: 'p/archive/restricted-resources-Edge_Lifecycle_Management-1.66.0-rc.2.zip', lastModified: '2026-12-22T09:00:00Z' },
+    { key: 'p/archive/restricted-resources-pr-178-eic-1-8.49.19.zip', lastModified: '2026-12-22T10:00:00Z' },
+    { key: 'p/archive/restricted-resources-pr-178-eic-1-services-1.44.1.zip', lastModified: '2026-12-22T10:05:00Z' },
+    { key: 'p/archive/restricted-resources-pr-178-eic-10-8.49.19.zip', lastModified: '2026-12-22T10:05:00Z' },
+    { key: 'p/archive/restricted-resources-pr-178-eic-2-8.49.19.zip', lastModified: '2026-12-22T10:01:00Z' },
+    { key: 'p/archive/restricted-resources-pr-178-eic-3-8.49.19.zip', lastModified: '2026-12-22T10:02:00Z' },
+  ];
+  try {
+    const res = await runDeployFlow({
+      page,
+      inputs: { clusterName: 'hcp-c1', registry: {}, highAvailability: false, proxy: null },
+      nodes,
+      clusterEdgeNodeId: '',
+      leftoverPolicy: 'hand-over',
+      readNodeRecord: async (name) => ({ name, elmId: name === 'hcp-c1-1' ? '101' : '102' }),
+      loadCells: async () => cells,
+      s3: {
+        async list(prefix) {
+          if (prefix.endsWith('archive/')) return archived;
+          return [];
+        },
+        async get(key, dest) {
+          await writeFile(dest, key);
+        },
+        async put(file, key) {
+          uploaded.push(key);
+        },
+      },
+      s3Prefix: 'p/',
+      dir,
+      waitForTask: async () => {},
+      meshTask: 'prepare-namespaces-multi-stack-eic',
+      loadKubeconfig: async () => '',
+      fetchElm: async () => '',
+      elmInit: async () => {},
+      password: 'pw',
+      recordNode: async () => {},
+      waitForLogin: async () => {},
+      artifactConfig: '[{"pkg":"P","artifact":"A"}]',
+      steps: makeFakeSteps({
+        async edgeNodeState(p, name) {
+          currentNode = name;
+          currentUrl = nodeUrls[name];
+          return 'initialized';
+        },
+        async edgeNodeElmId() { return currentNode === 'hcp-c1-1' ? '101' : '102'; },
+        async eicDeploymentStatus(p, { deployment }) {
+          events.push(['status', currentNode, deployment]);
+          return { operation: 'Successful', status: 'Running', version: '8.49.19' };
+        },
+        async deployEic() { events.push(['deployEic']); },
+      }),
+      isSteps: {
+        async deployKeystore() {},
+        async runtimeReady() { return true; },
+        async artifactStates() { return { A: 'Started' }; },
+        async deployArtifact() {},
+      },
+      pollMs: 1,
+      timeoutMs: 100,
+      log: () => {},
+    });
+    assert.equal(res, 'deployed');
+    assert.ok(!events.some(([type]) => type === 'deployEic'));
+    const switchIdx = events.findIndex(([type, url]) => type === 'goto' && url === nodeUrls['hcp-c1-2']);
+    assert.ok(switchIdx >= 0, 'should navigate to node 2');
+    assert.deepEqual(events[switchIdx + 1], ['reload', nodeUrls['hcp-c1-2']], 'must reload after cross-node hash switch');
+    assert.deepEqual(uploaded, [
+      'p/elm-1/restricted-resources-Edge_Lifecycle_Management-1.66.0-rc.2.zip',
+      'p/elm-2/restricted-resources-Edge_Lifecycle_Management-1.66.0-rc.2.zip',
+      'p/edge-icell-1/restricted-resources-pr-178-eic-1-8.49.19.zip',
+      'p/edge-icell-2/restricted-resources-pr-178-eic-2-8.49.19.zip',
+      'p/edge-icell-3/restricted-resources-pr-178-eic-3-8.49.19.zip',
+    ]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
