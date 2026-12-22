@@ -116,7 +116,7 @@ export async function runIntegrationFlow({
   // Deploy keystore to all runtimes
   const runtimes = cells.map(cell => cell.deployment);
   log?.(`Deploying keystore to runtimes: ${runtimes.join(', ')}.`);
-  await withLogin(page, steps, () => isSteps.deployKeystore(page, { runtimes }), { waitForLogin, reopen: reopenIS });
+  await withLogin(page, steps, () => isSteps.deployKeystore(page, { runtimes, log }), { waitForLogin, reopen: reopenIS });
 
   // Per cell: wait for runtime ready, check existing states, and deploy each artifact one by one.
   for (const cell of cells) {
