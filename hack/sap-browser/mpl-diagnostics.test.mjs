@@ -12,7 +12,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function diagnosticPage(t, { selected = 'pr-1-eic', next = 'Running', stopped = 'Completed', direct = false, alert = false } = {}) {
+async function diagnosticPage(t, { selected = 'pr-1-eic', next = 'Running', stopped = 'Completed', direct = false, alert = false, diagnosticsPath = '/shell/admincockpit/Diagnostics/pr1eic' } = {}) {
   const page = await browser.newPage();
   t.after(() => page.close());
   page.setDefaultTimeout(2500);
@@ -70,7 +70,7 @@ async function diagnosticPage(t, { selected = 'pr-1-eic', next = 'Running', stop
           state.textContent = 'Stopping';
         }
       </script>
-    ` : '<a href="/shell/admincockpit/Diagnostics/pr1eic">Diagnostics</a>') });
+    ` : `<a href="${diagnosticsPath}">Diagnostics</a>`) });
   });
   await page.goto('https://example.com/elm');
   return page;
@@ -119,4 +119,12 @@ test('a transient SAP alert between refreshes fails validation and stops the run
     deployment: 'pr-1-eic', diagnosticSeconds: 2, pollMs: 1200, transitionMs: 5000, log() {},
   }), /SAP reported a diagnostic error/);
   assert.equal(await page.evaluate(() => stops), 1);
+});
+
+test('MPL accepts trailing comma in Diagnostics URL', async t => {
+  const page = await diagnosticPage(t, { direct: true, diagnosticsPath: '/shell/admincockpit/Diagnostics/pr1eic,' });
+  await run(page);
+  const result = await page.evaluate(() => ({ started, stops }));
+  assert.equal(result.started, 1);
+  assert.equal(result.stops, 1);
 });
