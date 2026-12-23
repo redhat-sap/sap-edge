@@ -53,6 +53,8 @@ for label, path in (("A", sys.argv[1]), ("B", sys.argv[2])):
     for n in ("1", "2"):
         check(task_param(tasks[f"cell{n}-get-all-accesses"], "instance") == f"eic-{n}",
               f"{label}: cell{n}-get-all-accesses must use instance eic-{n}")
+    check(task_param(tasks["deploy-postgres"], "instances") == "eic-1 eic-2",
+          f"{label}: deploy-postgres must provision instances 'eic-1 eic-2'")
 
     if label == "A":
         for n in ("1", "2"):
@@ -73,6 +75,8 @@ for label, path in (("A", sys.argv[1]), ("B", sys.argv[2])):
                   f"B: cell{n}-get-all-accesses must store edgelm-{n}-kubeconfig")
 
 _, mixed = load(sys.argv[3])
+check(task_param(mixed["deploy-postgres"], "instances") == "eic-1 eic-2 eic-3",
+      "Mixed: deploy-postgres must provision instances 'eic-1 eic-2 eic-3'")
 cell_tasks = [
     {name.split("-", 1)[1] for name in mixed if name.startswith(f"cell{cell}-")}
     for cell in (1, 2, 3)

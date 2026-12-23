@@ -36,7 +36,7 @@ spec:
       default: ""
     - name: instance
       type: string
-      description: "Optional EIC instance suffix for the Redis/Valkey namespace (Postgres remains shared). Also suffixes the credentials Secret (eic-credentials-hcp-<cluster>-<instance>) and the certificate files written to the workspace (e.g. external_redis_tls_certificate_<instance>.pem)."
+      description: "Optional EIC instance suffix for the Redis/Valkey namespace and the isolated PostgreSQL database/user edgedb-<instance> (Secret edgedb-pguser-edgedb-<instance>) inside the shared PostgresCluster. Also suffixes the credentials Secret (eic-credentials-hcp-<cluster>-<instance>) and the certificate files written to the workspace (e.g. external_redis_tls_certificate_<instance>.pem)."
       default: ""
     - name: elmKubeconfigFile
       type: string
@@ -81,7 +81,7 @@ spec:
         echo "=============================================="
         echo ""
 
-        # Compute instance suffix for datastore namespaces (Postgres is always shared)
+        # Compute instance suffix for datastore namespaces and per-instance PostgreSQL database/secret
         if [[ -n "${INSTANCE}" ]]; then
           INSTANCE_SUFFIX="-${INSTANCE}"
         else
@@ -176,7 +176,7 @@ spec:
           echo "=====================================Postgres========================================="
 
           PG_NAMESPACE="sap-eic-external-postgres"
-          PG_SECRET="edgedb-pguser-edgedb"
+          PG_SECRET="edgedb-pguser-edgedb${INSTANCE_SUFFIX}"
 
           if oc get secret "${PG_SECRET}" -n "${PG_NAMESPACE}" &>/dev/null; then
             PG_HOST=$(oc get secret "${PG_SECRET}" -n "${PG_NAMESPACE}" -o jsonpath="{.data.host}" | base64 --decode)
@@ -210,9 +210,8 @@ spec:
               fi
             fi
           else
-            echo "⚠️ PostgreSQL secret not found in ${PG_NAMESPACE}"
-            echo -n "N/A" > $(results.postgres-host.path)
-            echo -n "N/A" > $(results.postgres-port.path)
+            echo "❌ PostgreSQL secret '${PG_SECRET}' not found in ${PG_NAMESPACE}"
+            exit 1
           fi
 
           echo ""

@@ -650,14 +650,15 @@ spec:
 
     # =============================================
     # Phase 3: Deploy EIC Services (after both per-stack kubeconfigs)
-    #   Shared PostgreSQL for all cells; one Redis/Valkey per EIC cell
-    #   (instance eic-N -> namespace sap-eic-external-<datastore>-eic-N).
+    #   Shared PostgresCluster with an isolated database/user edgedb-eic-N per
+    #   cell; one Redis/Valkey per EIC cell (instance eic-N -> namespace
+    #   sap-eic-external-<datastore>-eic-N).
     #   Cells 1 and 2 run on Edge Node 1. Cell 3 runs on Edge Node 2.
     #   Ready before wait-eic-zip: deploying EIC in ELM needs these credentials.
     # =============================================
 
-    # Step 9: Deploy PostgreSQL on hosted cluster (shared by all EIC cells,
-    #         parallel with Redis/Valkey)
+    # Step 9: Deploy PostgreSQL on hosted cluster (shared PostgresCluster with
+    #         isolated database edgedb-eic-N per EIC cell, parallel with Redis/Valkey)
     - name: deploy-postgres
       runAfter: [stack1-generate-sa-based-kubeconfig, stack2-generate-sa-based-kubeconfig]
       taskRef: { name: hcp-deploy-postgres }
@@ -670,6 +671,8 @@ spec:
           value: $(params.postgresVersion)
         - name: postgresHA
           value: $(params.postgresHA)
+        - name: instances
+          value: "eic-1 eic-2 eic-3"
         - name: hubKubeconfigSecretName
           value: $(params.hubClusterName)-kubeconfig
       workspaces:
