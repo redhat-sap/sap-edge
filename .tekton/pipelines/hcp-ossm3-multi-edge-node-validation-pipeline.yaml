@@ -437,6 +437,8 @@ spec:
           value: $(params.postgresVersion)
         - name: postgresHA
           value: $(params.postgresHA)
+        - name: instances
+          value: "eic-1 eic-2"
         - name: hubKubeconfigSecretName
           value: $(params.hubClusterName)-kubeconfig
       workspaces:

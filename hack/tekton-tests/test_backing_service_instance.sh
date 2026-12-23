@@ -208,6 +208,130 @@ fi
 echo "✅ PASS: valkey_cluster_instance"
 
 # ----------------------------------------------------------------------------
+# hcp-deploy-postgres: optional space-separated instances param
+# ----------------------------------------------------------------------------
+# Test case: postgres_defaults
+# No instances param → calls deploy_postgres.sh once without -i, result is edgedb
+echo ""
+echo "Test: postgres_defaults"
+echo "--------------------------------------------"
+
+FAKE_OC_LOG=$(tmp_file)
+FAKE_OC_RULES=$(tmp_file)
+WORKSPACE_DIR=$(tmp_dir)
+RESULTS_DIR=$(tmp_dir)
+
+mkdir -p "${WORKSPACE_DIR}/edge-integration-cell"
+cat > "${WORKSPACE_DIR}/edge-integration-cell/deploy_postgres.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> deploy_pg_args.log
+EOF
+chmod +x "${WORKSPACE_DIR}/edge-integration-cell/deploy_postgres.sh"
+
+PG_DEPLOY_LOG="${WORKSPACE_DIR}/edge-integration-cell/deploy_pg_args.log"
+
+cat > "${FAKE_OC_RULES}" <<'EOF'
+get secret c1-admin-kubeconfig -n clusters*	0	{"data":{"kubeconfig":"YWJjCg=="}}
+get nodes*	0	node1
+get svc -n sap-eic-external-postgres*	0	edgedb-primary
+EOF
+
+export FAKE_OC_LOG FAKE_OC_RULES
+
+# shellcheck disable=SC2016
+run_task ../../.tekton/tasks/hcp-deploy-postgres-task.yaml \
+  --param hostedClusterName=c1 \
+  --param hostedClusterNamespace=clusters \
+  --workspace-dir source="${WORKSPACE_DIR}" \
+  --results-dir "${RESULTS_DIR}" \
+  --from 'echo "🔍 Verifying access to hosted cluster..."' \
+  --to '# Display connection info' \
+  --drop '# Verify the deploy_postgres.sh script exists' 'chmod +x "${DEPLOY_SCRIPT}"' \
+  --drop '# Wait a moment for services to be created' 'sleep 5'
+
+assert_rc 0
+
+if [[ "$(wc -l < "${PG_DEPLOY_LOG}" | tr -d ' ')" -ne 1 ]]; then
+  echo "❌ FAIL: deploy_postgres.sh should be called exactly once"
+  cat "${PG_DEPLOY_LOG}"
+  exit 1
+fi
+if grep -qF -- "-i " "${PG_DEPLOY_LOG}"; then
+  echo "❌ FAIL: deploy_postgres.sh should not be called with -i when instances is empty"
+  cat "${PG_DEPLOY_LOG}"
+  exit 1
+fi
+PG_DB_RESULT=$(cat "${RESULTS_DIR}/postgres-database")
+if [[ "${PG_DB_RESULT}" != "edgedb" ]]; then
+  echo "❌ FAIL: postgres-database should be 'edgedb', got '${PG_DB_RESULT}'"
+  exit 1
+fi
+
+echo "✅ PASS: postgres_defaults"
+
+# Test case: postgres_instances
+# instances="eic-1 eic-2 eic-3" → calls deploy_postgres.sh 3 times with -i eic-N
+echo ""
+echo "Test: postgres_instances"
+echo "--------------------------------------------"
+
+FAKE_OC_LOG=$(tmp_file)
+FAKE_OC_RULES=$(tmp_file)
+WORKSPACE_DIR=$(tmp_dir)
+RESULTS_DIR=$(tmp_dir)
+
+mkdir -p "${WORKSPACE_DIR}/edge-integration-cell"
+cat > "${WORKSPACE_DIR}/edge-integration-cell/deploy_postgres.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> deploy_pg_args.log
+EOF
+chmod +x "${WORKSPACE_DIR}/edge-integration-cell/deploy_postgres.sh"
+
+PG_DEPLOY_LOG="${WORKSPACE_DIR}/edge-integration-cell/deploy_pg_args.log"
+
+cat > "${FAKE_OC_RULES}" <<'EOF'
+get secret c1-admin-kubeconfig -n clusters*	0	{"data":{"kubeconfig":"YWJjCg=="}}
+get nodes*	0	node1
+get svc -n sap-eic-external-postgres*	0	edgedb-primary
+EOF
+
+export FAKE_OC_LOG FAKE_OC_RULES
+
+# shellcheck disable=SC2016
+run_task ../../.tekton/tasks/hcp-deploy-postgres-task.yaml \
+  --param hostedClusterName=c1 \
+  --param hostedClusterNamespace=clusters \
+  --param instances="eic-1 eic-2 eic-3" \
+  --workspace-dir source="${WORKSPACE_DIR}" \
+  --results-dir "${RESULTS_DIR}" \
+  --from 'echo "🔍 Verifying access to hosted cluster..."' \
+  --to '# Display connection info' \
+  --drop '# Verify the deploy_postgres.sh script exists' 'chmod +x "${DEPLOY_SCRIPT}"' \
+  --drop '# Wait a moment for services to be created' 'sleep 5'
+
+assert_rc 0
+
+if [[ "$(wc -l < "${PG_DEPLOY_LOG}" | tr -d ' ')" -ne 3 ]]; then
+  echo "❌ FAIL: deploy_postgres.sh should be called 3 times"
+  cat "${PG_DEPLOY_LOG}"
+  exit 1
+fi
+for inst in eic-1 eic-2 eic-3; do
+  if ! grep -qE -- "-i ${inst}$" "${PG_DEPLOY_LOG}"; then
+    echo "❌ FAIL: deploy_postgres.sh missing call for -i ${inst}"
+    cat "${PG_DEPLOY_LOG}"
+    exit 1
+  fi
+done
+PG_DB_RESULT=$(cat "${RESULTS_DIR}/postgres-database")
+if [[ "${PG_DB_RESULT}" != "edgedb-eic-1 edgedb-eic-2 edgedb-eic-3" ]]; then
+  echo "❌ FAIL: postgres-database should be 'edgedb-eic-1 edgedb-eic-2 edgedb-eic-3', got '${PG_DB_RESULT}'"
+  exit 1
+fi
+
+echo "✅ PASS: postgres_instances"
+
+# ----------------------------------------------------------------------------
 # hcp-get-all-accesses: per-instance credentials Secret and certificate files
 # ----------------------------------------------------------------------------
 # Fixtures are base64-encoded at runtime (keeps cspell quiet).
@@ -215,21 +339,45 @@ PG_ROOT_CA_B64=$(printf 'pg-root-ca' | base64)
 REDIS_PASS_B64=$(printf 'redis-pass' | base64)
 VALKEY_PASS_B64=$(printf 'valkey-pass' | base64)
 
+# Append PostgreSQL connection secret rules for an optional instance ($2) to $1.
+append_pg_secret_rules() {
+  local file="$1"
+  local inst="${2:-}"
+  local suffix="${inst:+-${inst}}"
+  local secret="edgedb-pguser-edgedb${suffix}"
+  local db_b64
+  db_b64=$(printf 'edgedb%s' "${suffix}" | base64 | tr -d '\n')
+  cat >> "${file}" <<EOF
+get secret ${secret} -n sap-eic-external-postgres -o jsonpath={.data.host}	0	cGctaG9zdA==
+get secret ${secret} -n sap-eic-external-postgres -o jsonpath={.data.port}	0	NTQzMg==
+get secret ${secret} -n sap-eic-external-postgres -o jsonpath={.data.dbname}	0	${db_b64}
+get secret ${secret} -n sap-eic-external-postgres -o jsonpath={.data.user}	0	${db_b64}
+get secret ${secret} -n sap-eic-external-postgres -o jsonpath={.data.password}	0	cGFzc3dvcmQ=
+get secret ${secret} -n sap-eic-external-postgres*	0
+EOF
+}
+
 # Write the shared hosted-cluster + PostgreSQL rules to $1.
+# Pass one or more instance names to populate per-instance secrets;
+# pass "none" to omit all PG secret rules; omit extra args for the default secret.
 write_pg_rules() {
-  cat > "$1" <<EOF
+  local file="$1"
+  shift
+  cat > "${file}" <<EOF
 get secret c1-admin-kubeconfig -n clusters*	0	{"data":{"kubeconfig":"YWJjCg=="}}
 get nodes*	0	node1
 get ingresses.config.openshift.io cluster -o jsonpath={.spec.domain}	0	apps.c1.example.com
-get secret edgedb-pguser-edgedb -n sap-eic-external-postgres -o jsonpath={.data.host}	0	cGctaG9zdA==
-get secret edgedb-pguser-edgedb -n sap-eic-external-postgres -o jsonpath={.data.port}	0	NTQzMg==
-get secret edgedb-pguser-edgedb -n sap-eic-external-postgres -o jsonpath={.data.dbname}	0	ZWRnZWRi
-get secret edgedb-pguser-edgedb -n sap-eic-external-postgres -o jsonpath={.data.user}	0	ZWRnZWRi
-get secret edgedb-pguser-edgedb -n sap-eic-external-postgres -o jsonpath={.data.password}	0	cGFzc3dvcmQ=
-get secret edgedb-pguser-edgedb -n sap-eic-external-postgres*	0
 get secret pgo-root-cacert -n sap-eic-external-postgres -o json	0	{"data":{"root.crt":"${PG_ROOT_CA_B64}"}}
 get secret pgo-root-cacert -n sap-eic-external-postgres*	0
 EOF
+  if [[ "$#" -eq 0 ]]; then
+    append_pg_secret_rules "${file}" ""
+  elif [[ "$1" != "none" ]]; then
+    local inst
+    for inst in "$@"; do
+      append_pg_secret_rules "${file}" "${inst}"
+    done
+  fi
 }
 
 # Append the Redis rules for namespace $2 (cert content $3) to $1.
@@ -280,8 +428,9 @@ assert_workspace_file() {
 
 # Test case: accesses_instance
 # datastoreType=redis instance=eic-2 → Redis from sap-eic-external-redis-eic-2,
-# shared Postgres; Secret eic-credentials-hcp-c1-eic-2 with instance-specific
-# certificate files; the Edge Node's edgelm-kubeconfig (topology A) as kubeconfig.
+# isolated Postgres database/user edgedb-eic-2 (Secret edgedb-pguser-edgedb-eic-2);
+# Secret eic-credentials-hcp-c1-eic-2 with instance-specific certificate files;
+# the Edge Node's edgelm-kubeconfig (topology A) as kubeconfig.
 echo ""
 echo "Test: accesses_instance"
 echo "--------------------------------------------"
@@ -292,15 +441,18 @@ WORKSPACE_DIR=$(tmp_dir)
 RESULTS_DIR=$(tmp_dir)
 echo "restricted-kubeconfig" > "${WORKSPACE_DIR}/edgelm-kubeconfig"
 
-write_pg_rules "${FAKE_OC_RULES}"
+write_pg_rules "${FAKE_OC_RULES}" eic-2
 write_redis_rules "${FAKE_OC_RULES}" sap-eic-external-redis-eic-2 "redis-cert-eic-2"
 export FAKE_OC_LOG FAKE_OC_RULES
 
 run_accesses --param datastoreType=redis --param instance=eic-2
 assert_rc 0
 
-# Postgres stays shared; Redis comes from the instance namespace
-assert_called "get secret edgedb-pguser-edgedb -n sap-eic-external-postgres"
+# Postgres and Redis both come from the instance
+assert_called "get secret edgedb-pguser-edgedb-eic-2 -n sap-eic-external-postgres"
+assert_not_called "get secret edgedb-pguser-edgedb -n sap-eic-external-postgres"
+assert_called "postgres-dbname=edgedb-eic-2( |$)"
+assert_called "postgres-user=edgedb-eic-2( |$)"
 assert_called "get RedisEnterpriseDatabase redb -n sap-eic-external-redis-eic-2"
 assert_called "get secret redb-secret -n sap-eic-external-redis-eic-2"
 assert_not_called "get RedisEnterpriseDatabase redb -n sap-eic-external-redis "
@@ -377,7 +529,7 @@ RESULTS_DIR=$(tmp_dir)
 echo "kubeconfig-edge-node-1" > "${WORKSPACE_DIR}/edgelm-1-kubeconfig"
 echo "kubeconfig-edge-node-2" > "${WORKSPACE_DIR}/edgelm-2-kubeconfig"
 
-write_pg_rules "${FAKE_OC_RULES}"
+write_pg_rules "${FAKE_OC_RULES}" eic-1 eic-2
 write_valkey_rules "${FAKE_OC_RULES}" sap-eic-external-valkey-eic-1 "valkey-ca-eic-1"
 write_valkey_rules "${FAKE_OC_RULES}" sap-eic-external-valkey-eic-2 "valkey-ca-eic-2"
 export FAKE_OC_LOG FAKE_OC_RULES
@@ -400,9 +552,13 @@ CREATE_1=$(grep "^create secret generic eic-credentials-hcp-c1-eic-1 " "${FAKE_O
   || fail "Secret eic-credentials-hcp-c1-eic-1 not created"
 CREATE_2=$(grep "^create secret generic eic-credentials-hcp-c1-eic-2 " "${FAKE_OC_LOG}") \
   || fail "Secret eic-credentials-hcp-c1-eic-2 not created"
+[[ "${CREATE_1}" == *"postgres-dbname=edgedb-eic-1"* ]] || fail "eic-1 Secret: wrong Postgres dbname"
+[[ "${CREATE_1}" == *"postgres-user=edgedb-eic-1"* ]] || fail "eic-1 Secret: wrong Postgres user"
 [[ "${CREATE_1}" == *"valkey-tls-cert=external_valkey_tls_certificate_eic-1.pem"* ]] || fail "eic-1 Secret: wrong Valkey cert file"
 [[ "${CREATE_1}" == *"kubeconfig=edgelm-1-kubeconfig"* ]] || fail "eic-1 Secret: wrong kubeconfig file"
 [[ "${CREATE_1}" == *"valkey-address=valkey.sap-eic-external-valkey-eic-1.svc"* ]] || fail "eic-1 Secret: wrong Valkey address"
+[[ "${CREATE_2}" == *"postgres-dbname=edgedb-eic-2"* ]] || fail "eic-2 Secret: wrong Postgres dbname"
+[[ "${CREATE_2}" == *"postgres-user=edgedb-eic-2"* ]] || fail "eic-2 Secret: wrong Postgres user"
 [[ "${CREATE_2}" == *"valkey-tls-cert=external_valkey_tls_certificate_eic-2.pem"* ]] || fail "eic-2 Secret: wrong Valkey cert file"
 [[ "${CREATE_2}" == *"kubeconfig=edgelm-2-kubeconfig"* ]] || fail "eic-2 Secret: wrong kubeconfig file"
 [[ "${CREATE_2}" == *"valkey-address=valkey.sap-eic-external-valkey-eic-2.svc"* ]] || fail "eic-2 Secret: wrong Valkey address"
@@ -421,7 +577,7 @@ FAKE_OC_RULES=$(tmp_file)
 WORKSPACE_DIR=$(tmp_dir)
 RESULTS_DIR=$(tmp_dir)
 
-write_pg_rules "${FAKE_OC_RULES}"
+write_pg_rules "${FAKE_OC_RULES}" eic-1
 write_redis_rules "${FAKE_OC_RULES}" sap-eic-external-redis-eic-1 "redis-cert-eic-1"
 export FAKE_OC_LOG FAKE_OC_RULES
 
@@ -465,7 +621,7 @@ FAKE_OC_LOG=$(tmp_file)
 FAKE_OC_RULES=$(tmp_file)
 WORKSPACE_DIR=$(tmp_dir)
 RESULTS_DIR=$(tmp_dir)
-write_pg_rules "${FAKE_OC_RULES}"
+write_pg_rules "${FAKE_OC_RULES}" eic-2
 write_redis_rules "${FAKE_OC_RULES}" sap-eic-external-redis-eic-2 "redis-cert-eic-2"
 export FAKE_OC_LOG FAKE_OC_RULES
 TASK_CWD="${WORKSPACE_DIR}" run_task ../../.tekton/tasks/hcp-get-all-accesses-task.yaml \
@@ -509,6 +665,36 @@ grep -qF "Could not read the ingress domain of hosted cluster c1" <<< "${TASK_OU
 assert_not_called "^create secret"
 
 echo "✅ PASS: ingress_domain_stored"
+
+# Test case: accesses_missing_pg_secret
+# Missing per-instance PG secret must fail loudly instead of writing N/A
+echo ""
+echo "Test: accesses_missing_pg_secret"
+echo "--------------------------------------------"
+
+FAKE_OC_LOG=$(tmp_file)
+FAKE_OC_RULES=$(tmp_file)
+WORKSPACE_DIR=$(tmp_dir)
+RESULTS_DIR=$(tmp_dir)
+write_pg_rules "${FAKE_OC_RULES}" none
+printf 'get secret edgedb-pguser-edgedb-eic-2 -n sap-eic-external-postgres*\t1\n' >> "${FAKE_OC_RULES}"
+write_redis_rules "${FAKE_OC_RULES}" sap-eic-external-redis-eic-2 "redis-cert-eic-2"
+export FAKE_OC_LOG FAKE_OC_RULES
+TASK_CWD="${WORKSPACE_DIR}" run_task ../../.tekton/tasks/hcp-get-all-accesses-task.yaml \
+  --param hostedClusterName=c1 \
+  --param datastoreType=redis \
+  --param instance=eic-2 \
+  --workspace-dir source="${WORKSPACE_DIR}" \
+  --results-dir "${RESULTS_DIR}" \
+  --from 'echo "🔍 Verifying access to hosted cluster..."' \
+  --to '# Switch back to hosted cluster' \
+  --drop 'Install required packages' 'oc version --client'
+[[ "${TASK_RC}" -ne 0 ]] || fail "missing PG secret must fail the task"
+grep -qF "PostgreSQL secret 'edgedb-pguser-edgedb-eic-2' not found" <<< "${TASK_OUT}" \
+  || { echo "${TASK_OUT}"; fail "missing PG secret error not printed"; }
+assert_not_called "^create secret"
+
+echo "✅ PASS: accesses_missing_pg_secret"
 
 echo ""
 echo "✅ ALL TESTS PASSED"

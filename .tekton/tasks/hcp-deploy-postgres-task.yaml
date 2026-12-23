@@ -29,6 +29,10 @@ spec:
       type: string
       description: "Deploy PostgreSQL in HA mode (3 replicas with anti-affinity)"
       default: "false"
+    - name: instances
+      type: string
+      description: "Optional space-separated EIC instance names (e.g. 'eic-1 eic-2 eic-3') to provision isolated databases/users edgedb-<instance> inside the shared PostgresCluster. Leave empty for single-EIC default database 'edgedb'."
+      default: ""
     - name: skipWait
       type: string
       description: "Skip waiting for PostgreSQL readiness"
@@ -61,6 +65,7 @@ spec:
         CLUSTER_NS="$(params.hostedClusterNamespace)"
         PG_NAMESPACE="$(params.postgresNamespace)"
         PG_VERSION="$(params.postgresVersion)"
+        PG_INSTANCES="$(params.instances)"
         SKIP_WAIT="$(params.skipWait)"
         HUB_KUBECONFIG_SECRET="$(params.hubKubeconfigSecretName)"
 
@@ -71,6 +76,7 @@ spec:
         echo "Cluster Namespace: ${CLUSTER_NS}"
         echo "PostgreSQL Namespace: ${PG_NAMESPACE}"
         echo "PostgreSQL Version: ${PG_VERSION}"
+        echo "Instances: ${PG_INSTANCES:-<default>}"
         echo "Skip Wait: ${SKIP_WAIT}"
         echo "=========================================="
 
@@ -157,7 +163,18 @@ spec:
           DEPLOY_ARGS+=("--skip-wait")
         fi
 
-        bash deploy_postgres.sh "${DEPLOY_ARGS[@]}"
+        if [[ -n "${PG_INSTANCES}" ]]; then
+          read -ra INSTANCE_LIST <<< "${PG_INSTANCES}"
+          PG_DATABASE=""
+          for inst in "${INSTANCE_LIST[@]}"; do
+            echo "🐘 Provisioning PostgreSQL instance '${inst}' (database/user: edgedb-${inst})..."
+            bash deploy_postgres.sh "${DEPLOY_ARGS[@]}" -i "${inst}"
+            PG_DATABASE="${PG_DATABASE:+${PG_DATABASE} }edgedb-${inst}"
+          done
+        else
+          bash deploy_postgres.sh "${DEPLOY_ARGS[@]}"
+          PG_DATABASE="edgedb"
+        fi
 
         echo "----------------------------------------"
         echo ""
@@ -175,7 +192,6 @@ spec:
 
         PG_HOST="${PG_SERVICE}.${PG_NAMESPACE}.svc.cluster.local"
         PG_PORT="5432"
-        PG_DATABASE="edgedb"
 
         # Write results
         echo "${PG_HOST}" > $(results.postgres-host.path)
