@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 SAP edge team
 // SPDX-License-Identifier: Apache-2.0
+// cspell:ignore MSLI describedby
 
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
@@ -1742,6 +1743,239 @@ test('deploy_keystore_fails_when_edit_dialog_stays_open_after_deploy', async () 
     await assert.rejects(
       isPages.deployKeystore(page, { runtimes: ['pr-178-eic-1'] }),
       /Edit Keystore dialog did not close after Deploy/,
+    );
+  } finally { await page.close(); }
+});
+
+test('deploy_keystore_captures_runtime_location_ids_and_reuses_them', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  const requestedUrls = [];
+  const logs = [];
+  try {
+    await page.route('https://tenant.test/**', (route) => {
+      const url = route.request().url();
+      requestedUrls.push(url);
+      if (url.includes('/shell/monitoring/Keystore/')) {
+        route.fulfill({
+          contentType: 'text/html',
+          body: `
+            <style>
+              div, button, li { min-height: 20px; padding: 4px; }
+              #edit-keystore-dialog { position: fixed; left: 0; right: 0; top: 0; height: 180px; background: white; z-index: 150; }
+              .sapMPopover { position: fixed; left: 0; right: 0; top: 120px; bottom: 0; background: white; z-index: 200; }
+              .sapMCb { display: inline-block; width: 16px; height: 16px; border: 1px solid #333; }
+              .sapMCbMarkChecked { background: blue; }
+              #deploy-btn { position: fixed; left: 20px; top: 150px; z-index: 160; }
+            </style>
+            <button id="edit-btn">Edit</button>
+            <div id="edit-keystore-dialog" class="sapMDialog" style="display: none">
+              <h2>Edit Keystore</h2>
+              <div class="sapMInputBase">
+                <input role="combobox" aria-label="Runtimes" readonly>
+                <span id="runtimes-arrow" class="sapMInputBaseIcon">v</span>
+              </div>
+              <button id="deploy-btn">Deploy</button>
+            </div>
+            <div id="sap-ui-static">
+              <div id="runtimes-popover" class="sapMPopover" hidden>
+                <ul role="listbox">
+                  <li role="option" data-id="pr178-1" aria-selected="false" aria-describedby="desc-pr178-1">
+                    <span class="sapMCb" role="checkbox" aria-checked="false"></span>
+                    <span class="sapMSLITitleOnly">Edge Integration Cell - pr-178-eic-1</span>
+                  </li>
+                  <li role="option" data-id="pr167" aria-selected="true" aria-describedby="desc-pr167">
+                    <span class="sapMCb sapMCbMarkChecked" role="checkbox" aria-checked="true"></span>
+                    <span class="sapMSLITitleOnly">Edge Integration Cell - pr-167-eic2</span>
+                  </li>
+                </ul>
+                <span id="desc-pr178-1" hidden>pr178eic6 / State: Active</span>
+                <span id="desc-pr167" hidden>pr167eic2 / State: Deactivated</span>
+              </div>
+            </div>
+            <script>
+              document.getElementById('edit-btn').onclick = () => {
+                document.getElementById('edit-keystore-dialog').style.display = 'block';
+              };
+              document.getElementById('runtimes-arrow').onclick = () => {
+                const pop = document.getElementById('runtimes-popover');
+                pop.hidden = !pop.hidden;
+              };
+              document.querySelectorAll('#runtimes-popover li [role="checkbox"]').forEach(cb => {
+                cb.onclick = () => {
+                  const li = cb.closest('li');
+                  const next = cb.getAttribute('aria-checked') !== 'true';
+                  cb.setAttribute('aria-checked', String(next));
+                  cb.classList.toggle('sapMCbMarkChecked', next);
+                  li.setAttribute('aria-selected', String(next));
+                };
+              });
+              document.getElementById('deploy-btn').onclick = () => {
+                document.getElementById('edit-keystore-dialog').style.display = 'none';
+              };
+            </script>
+          `,
+        });
+        return;
+      }
+      if (url.includes('/shell/admincockpit/StatusInfo/pr178eic6')) {
+        route.fulfill({
+          contentType: 'text/html',
+          body: `
+            <div role="main">
+              <div><span>Default Virtual Host Status</span><span>Available</span></div>
+              <div><span>Default Virtual Host</span><span>eic-1.apps.cluster.example.com</span></div>
+              <div><span>External IP</span><span>10.60.0.123</span></div>
+            </div>
+          `,
+        });
+        return;
+      }
+      if (url.includes('/shell/admincockpit/pr178eic6')) {
+        route.fulfill({
+          contentType: 'text/html',
+          body: `
+            <div role="main">
+              <button id="refresh-btn">Refresh</button>
+              <div><span>Default Virtual Host Status</span><span>Available</span></div>
+            </div>
+          `,
+        });
+        return;
+      }
+      if (url.includes('/shell/monitoring/Artifacts/')) {
+        route.fulfill({
+          contentType: 'text/html',
+          body: '<table role="grid"><tbody><tr class="sapMListTblRow"><td>ipfilterAPI</td><td>Started</td></tr></tbody></table>',
+        });
+        return;
+      }
+      route.fulfill({ contentType: 'text/html', body: '<div>Home</div>' });
+    });
+
+    await page.goto('https://tenant.test/shell/home');
+    await isPages.deployKeystore(page, { runtimes: ['pr-178-eic-1'], log: (m) => logs.push(m) });
+    assert.ok(logs.some((m) => m.includes('deselected 1 deleted runtime(s)')));
+    assert.ok(logs.some((m) => m.includes('Resolved runtime location ID for pr-178-eic-1: pr178eic6')));
+
+    const ready = await isPages.runtimeReady(page, { deployment: 'pr-178-eic-1', log: (m) => logs.push(m) });
+    assert.equal(ready, true);
+
+    const states = await isPages.artifactStates(page, {
+      deployment: 'pr-178-eic-1',
+      artifacts: [{ pkg: 'ExampleApis', artifact: 'ipfilterAPI' }],
+    });
+    assert.deepEqual(states, { ipfilterAPI: 'Started' });
+    assert.ok(requestedUrls.some((u) => u.endsWith('/shell/admincockpit/pr178eic6')));
+    assert.ok(requestedUrls.some((u) => u.endsWith('/shell/admincockpit/StatusInfo/pr178eic6')));
+    assert.ok(requestedUrls.some((u) => u.includes('/shell/monitoring/Artifacts/') && u.includes('pr178eic6')));
+    assert.equal(requestedUrls.some((u) => u.includes('pr178eic1')), false);
+  } finally { await page.close(); }
+});
+
+test('runtime_ready_resolves_recreated_location_id_via_operate_combobox', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  const requestedUrls = [];
+  const logs = [];
+  try {
+    await page.route('https://tenant.test/**', (route) => {
+      const url = route.request().url();
+      requestedUrls.push(url);
+      if (url.includes('/shell/admincockpit/pr178eic1')) {
+        route.fulfill({
+          contentType: 'text/html',
+          body: `
+            <div role="main">
+              <div class="sapMInputBase">
+                <input role="combobox" aria-label="Edge Integration Cell" value="old-runtime" readonly>
+                <span id="eic-arrow" class="sapMInputBaseIcon">v</span>
+              </div>
+              <div>Service unavailable</div>
+            </div>
+            <div id="sap-ui-static">
+              <div id="eic-popover" class="sapMPopover" hidden>
+                <ul role="listbox">
+                  <li role="option">pr-178-eic-1</li>
+                </ul>
+              </div>
+            </div>
+            <script>
+              document.getElementById('eic-arrow').onclick = () => {
+                document.getElementById('eic-popover').hidden = false;
+              };
+              document.querySelector('#eic-popover li').onclick = () => {
+                window.location.href = '/shell/admincockpit/pr178eic6';
+              };
+            </script>
+          `,
+        });
+        return;
+      }
+      if (url.includes('/shell/admincockpit/StatusInfo/pr178eic6')) {
+        route.fulfill({
+          contentType: 'text/html',
+          body: `
+            <div role="main">
+              <div><span>Default Virtual Host Status</span><span>Available</span></div>
+              <div><span>Default Virtual Host</span><span>eic-1.apps.cluster.example.com</span></div>
+              <div><span>External IP</span><span>10.60.0.123</span></div>
+            </div>
+          `,
+        });
+        return;
+      }
+      if (url.includes('/shell/admincockpit/pr178eic6')) {
+        route.fulfill({
+          contentType: 'text/html',
+          body: `
+            <div role="main">
+              <button id="refresh-btn">Refresh</button>
+              <div><span>Default Virtual Host Status</span><span>Available</span></div>
+            </div>
+          `,
+        });
+        return;
+      }
+      if (url.includes('/shell/monitoring/Artifacts/')) {
+        route.fulfill({
+          contentType: 'text/html',
+          body: '<table role="grid"><tbody><tr class="sapMListTblRow"><td>ipfilterAPI</td><td>Started</td></tr></tbody></table>',
+        });
+        return;
+      }
+      route.fulfill({ contentType: 'text/html', body: '<div>Home</div>' });
+    });
+
+    await page.goto('https://tenant.test/shell/home');
+    const ready = await isPages.runtimeReady(page, { deployment: 'pr-178-eic-1', log: (m) => logs.push(m) });
+    assert.equal(ready, true);
+    assert.ok(logs.some((m) => m.includes('Resolved runtime location ID for pr-178-eic-1 via Operate: pr178eic6')));
+
+    const states = await isPages.artifactStates(page, {
+      deployment: 'pr-178-eic-1',
+      artifacts: [{ pkg: 'ExampleApis', artifact: 'ipfilterAPI' }],
+    });
+    assert.deepEqual(states, { ipfilterAPI: 'Started' });
+    assert.ok(requestedUrls.some((u) => u.includes('/shell/monitoring/Artifacts/') && u.includes('pr178eic6')));
+  } finally { await page.close(); }
+});
+
+test('deploy_keystore_fails_fast_when_edit_dialog_does_not_open', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  try {
+    await page.setContent(`
+      <div role="treeitem">Monitor</div>
+      <div role="treeitem">Integrations and APIs</div>
+      <div>Keystore 25 Entries</div>
+      <span id="keystore--selRuntimeLocation-labelText">All</span>
+      <button id="edit-btn">Edit</button>
+    `);
+
+    await assert.rejects(
+      isPages.deployKeystore(page, { runtimes: ['pr-178-eic-1'] }),
+      /Could not open Edit Keystore dialog/,
     );
   } finally { await page.close(); }
 });
