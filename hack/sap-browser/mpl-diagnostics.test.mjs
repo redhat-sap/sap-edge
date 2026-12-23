@@ -128,3 +128,81 @@ test('MPL accepts trailing comma in Diagnostics URL', async t => {
   assert.equal(result.started, 1);
   assert.equal(result.stops, 1);
 });
+
+test('MPL handles live UI5 NavContainer duplicates, nested menus, and Item Selection checkboxes', async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  page.setDefaultTimeout(3000);
+  await page.route('https://example.com/**', route => {
+    const isDiag = route.request().url().includes('/Diagnostics/');
+    return route.fulfill({
+      contentType: 'text/html',
+      body: isDiag ? `
+        <div id="operate-stale">
+          <input role="combobox" aria-label="Edge Integration Cell:" value="stale-cell">
+          <button>Refresh</button>
+        </div>
+        <div id="diag-active">
+          <input role="combobox" aria-label="Edge Integration Cell:" value="pr-1-eic">
+          <button onclick="document.getElementById('createPopover').hidden=false">Create Diagnostic Task \ue1ef</button>
+          <div id="createPopover" class="sapMPopover" role="dialog" hidden>
+            <div role="menu">
+              <div role="menuitem" onclick="document.getElementById('createPopover').hidden=true;document.getElementById('creation').showModal()">Message Processing Log (MPL)</div>
+              <div role="menuitem">Thread Dump</div>
+            </div>
+          </div>
+          <dialog id="creation">
+            <h1>Create Message Processing Log Diagnostic Task</h1>
+            <label>Name<input id="taskName" value="Message Processing Log Diagnostic Task"></label>
+            <ul role="list" aria-label="Scope">
+              <li role="listitem"><input type="checkbox" aria-label="Item Selection"><span>Create and collect Message Processing Log</span></li>
+              <li role="listitem"><input type="checkbox" aria-label="Item Selection"><span>Access Message Processing Log</span></li>
+              <li role="listitem"><input type="checkbox" aria-label="Item Selection"><span>Database Logging</span></li>
+            </ul>
+            <button onclick="start()">Create and Run</button>
+          </dialog>
+          <button onclick="refresh()">Refresh</button>
+          <table role="grid"><tbody>
+            <tr id="task" hidden>
+              <td>Message Processing Log (MPL)</td><td id="taskId"></td><td id="state">Pending</td>
+              <td><button onclick="document.getElementById('actionsPopover').hidden=false">Actions</button></td>
+            </tr>
+          </tbody></table>
+          <div id="actionsPopover" class="sapMPopover" hidden>
+            <div role="menu">
+              <div role="menuitem" onclick="document.getElementById('actionsPopover').hidden=true;document.getElementById('stopDialog').showModal()">Stop</div>
+            </div>
+          </div>
+          <dialog id="stopDialog">Stop task?<button onclick="endTask()">Yes</button></dialog>
+        </div>
+        <script>
+          var started = 0, stops = 0, polls = 0, checkedCount = 0;
+          function start() {
+            checkedCount = document.querySelectorAll('#creation input[type="checkbox"]:checked').length;
+            if (checkedCount !== 3) return;
+            started++;
+            taskId.textContent = taskName.value;
+            creation.close();
+            task.hidden = false;
+          }
+          function refresh() {
+            polls++;
+            state.textContent = stops ? 'Completed' : 'Running';
+          }
+          function endTask() {
+            stops++;
+            stopDialog.close();
+            state.textContent = 'Stopping';
+          }
+        </script>
+      ` : `
+        <input role="combobox" aria-label="Edge Integration Cell:" value="pr-1-eic">
+        <a href="/shell/admincockpit/Diagnostics/pr1eic,">Diagnostics</a>
+      `,
+    });
+  });
+  await page.goto('https://example.com/elm');
+  await run(page);
+  const result = await page.evaluate(() => ({ started, stops, checkedCount }));
+  assert.deepEqual(result, { started: 1, stops: 1, checkedCount: 3 });
+});
