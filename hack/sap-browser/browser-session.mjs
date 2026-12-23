@@ -17,7 +17,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
 import { inClusterClient } from './cluster-reader.mjs';
 import { fetchElmCli, runElmInit } from './elm-cli.mjs';
-import { runDeployFlow, runTeardownFlow, runUpgradeFlow } from './elm-flow.mjs';
+import { runDeployFlow, runDiagnosticsFlow, runTeardownFlow, runUpgradeFlow } from './elm-flow.mjs';
 import { contextPassword, elmPages, isAutoVersionSpec } from './elm-pages.mjs';
 import { SetupError } from './inputs.mjs';
 import { isPages } from './is-pages.mjs';
@@ -275,7 +275,13 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
     loginPollMs,
     loginRetryDelayMs = 1000,
   } = deps;
-  const flows = { deploy: runDeployFlow, upgrade: runUpgradeFlow, teardown: runTeardownFlow, ...deps.flows };
+  const flows = {
+    deploy: runDeployFlow,
+    upgrade: runUpgradeFlow,
+    diagnostics: deps.flows ? undefined : runDiagnosticsFlow,
+    teardown: runTeardownFlow,
+    ...deps.flows,
+  };
   const client = deps.client ?? inClusterClient(options.namespace);
   const read = (kind, name) => client.get(kind, name);
   const { directory, mode, phase, clusterName, pipelineRun, pipelineRunUID, s3Prefix } = options;
@@ -810,6 +816,32 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
       }
 
       currentPart = 'teardown';
+      let diagnosticsCompleted = false;
+      const runPostTestDiagnostics = async () => {
+        if (!flows.diagnostics || diagnosticsCompleted) return;
+        const diagCells = await ensureCells();
+        if (!diagCells.some((cell) => cell.eic?.sharedFsStorageClass)) return;
+        log('All endpoint tests finished; running MPL diagnostics before teardown approval.');
+        await writeStatus(directory, 'automating', metadata);
+        try {
+          await returnToElm();
+          await flows.diagnostics({
+            ...common,
+            timeoutMs: flowTimeoutMs(),
+            cells: diagCells,
+            readNodeRecord,
+          });
+          diagnosticsCompleted = true;
+          log('Post-test MPL diagnostics passed; waiting for manual teardown approval.');
+        } catch (error) {
+          if (abort.signal.aborted) throw abort.signal.reason;
+          logError('Post-test MPL diagnostics failed; continuing to wait for teardown approval.');
+          logDetails(error, logError);
+        } finally {
+          await writeStatus(directory, 'waiting-for-pipeline', { ...metadata, pipelineTask: gates.teardown });
+        }
+      };
+
       await writeStatus(directory, 'waiting-for-pipeline', { ...metadata, pipelineTask: gates.teardown });
       const teardownGateState = await waitForGate(read, {
         pipelineRun,
@@ -817,7 +849,10 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
         approvalTaskName: gates.teardown,
         signal: abort.signal,
         intervalMs: waitIntervalMs,
-        onPending: options.skipTeardown ? undefined : () => notify('teardown'),
+        onPending: async () => {
+          await runPostTestDiagnostics();
+          if (!options.skipTeardown) await notify('teardown');
+        },
         onWait: () => keepAlive.tick(gates.teardown, 'waiting-for-pipeline'),
       });
 
@@ -831,6 +866,7 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
           timeoutMs: flowTimeoutMs(),
           cells: teardownCells,
           readNodeRecord,
+          skipDiagnostics: diagnosticsCompleted,
         });
         if (!flowOutcomes.teardown.includes(result)) throw new SetupError('ELM cleanup was not confirmed.');
         partOutcomes.teardown = result;

@@ -684,7 +684,7 @@ export async function runUpgradeFlow({ page, steps, inputs, cells, version, s3, 
   return 'upgraded';
 }
 
-export async function runTeardownFlow({ page, steps, isSteps, diagnosticSeconds, inputs, nodes, cells, readNodeRecord, waitForLogin, log, pollMs, timeoutMs }) {
+async function inspectPresentNodes({ page, steps, inputs, nodes, cells, readNodeRecord, waitForLogin }) {
   const { clusterName } = inputs;
   const nodeList = nodes?.length ? nodes : [{ name: clusterName }];
   const multiNode = nodeList.length > 1;
@@ -745,10 +745,10 @@ export async function runTeardownFlow({ page, steps, isSteps, diagnosticSeconds,
     presentNodes.push(nodeState);
   }
 
-  if (presentNodes.length === 0) {
-    return 'nothing-to-delete';
-  }
+  return { presentNodes, multiNode, listUrl, makeReopenNode, makeReopen, verifyOwnership };
+}
 
+async function runSharedFsDiagnostics({ page, steps, isSteps, diagnosticSeconds, presentNodes, multiNode, makeReopenNode, makeReopen, verifyOwnership, waitForLogin, log }) {
   // Validate all shared filesystems before deleting anything. Never replay Create and Run on login failure.
   for (const nodeState of presentNodes) {
     const reopenNode = makeReopenNode(nodeState);
@@ -766,6 +766,31 @@ export async function runTeardownFlow({ page, steps, isSteps, diagnosticSeconds,
       await reopenNode();
       await verifyOwnership(nodeState, nodeState.expectedId);
     }
+  }
+}
+
+export async function runDiagnosticsFlow({ page, steps, isSteps, diagnosticSeconds, inputs, nodes, cells, readNodeRecord, waitForLogin, log }) {
+  if (!cells.some((cell) => cell.eic?.sharedFsStorageClass)) {
+    return 'skipped';
+  }
+  const inspected = await inspectPresentNodes({ page, steps, inputs, nodes, cells, readNodeRecord, waitForLogin });
+  if (inspected.presentNodes.length === 0) {
+    return 'skipped';
+  }
+  await runSharedFsDiagnostics({ page, steps, isSteps, diagnosticSeconds, ...inspected, waitForLogin, log });
+  return 'diagnostics-passed';
+}
+
+export async function runTeardownFlow({ page, steps, isSteps, diagnosticSeconds, inputs, nodes, cells, readNodeRecord, waitForLogin, log, pollMs, timeoutMs, skipDiagnostics = false }) {
+  const inspected = await inspectPresentNodes({ page, steps, inputs, nodes, cells, readNodeRecord, waitForLogin });
+  const { presentNodes, multiNode, listUrl, makeReopenNode, makeReopen, verifyOwnership } = inspected;
+
+  if (presentNodes.length === 0) {
+    return 'nothing-to-delete';
+  }
+
+  if (!skipDiagnostics) {
+    await runSharedFsDiagnostics({ page, steps, isSteps, diagnosticSeconds, ...inspected, waitForLogin, log });
   }
 
   // Delete each node's EIC deployments, wait until gone, verify ownership, and remove the Edge Node.

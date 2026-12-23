@@ -990,3 +990,75 @@ test('hcp_mixed_chained_session_records_per_node_ownership_and_auto_approves_tes
     'approval-route-test-round',
   ]);
 }));
+
+test('chained_runs_post_test_diagnostics_when_teardown_pending_and_skips_duplicate_on_approve', async () => folderTest(async (directory) => {
+  const cluster = createFakeCluster({ 'approval-teardown': null });
+  const events = [];
+  let pendingReads = 0;
+  let seenSkipDiagnostics = null;
+  const h = harness({
+    cluster,
+    flows: {
+      async diagnostics() {
+        events.push('flow:diagnostics');
+        return 'diagnostics-passed';
+      },
+      async teardown(ctx) {
+        seenSkipDiagnostics = ctx.skipDiagnostics;
+        events.push('flow:teardown');
+        return 'edge-node-deleted';
+      },
+    },
+    deps: {
+      async slackPost(url, request) {
+        const text = JSON.parse(request.body).text;
+        if (text.includes('approval-teardown')) events.push('notify:teardown');
+        return { ok: true };
+      },
+    },
+  });
+  h.deps.client.get = async (kind, name) => {
+    if (kind === 'customrun' && name === 'cr-approval-teardown' && ++pendingReads === 2) {
+      cluster.setGate('approval-teardown', 'True');
+    }
+    return cluster.get(kind, name);
+  };
+
+  const outcome = await main(environment(directory, { ...slackEnv }), h.deps);
+  assert.equal(outcome, 'edge-node-deleted');
+  assert.deepEqual(events, ['flow:diagnostics', 'notify:teardown', 'flow:teardown']);
+  assert.equal(seenSkipDiagnostics, true);
+
+  // Even when SKIP_TEARDOWN is true, post-test MPL diagnostics run while teardown is skipped.
+  const skipDir = await mkdtemp(join(tmpdir(), 'sap-session-skip-diag-'));
+  try {
+    const skipCluster = createFakeCluster({ 'approval-teardown': null });
+    const skipEvents = [];
+    let skipReads = 0;
+    const h2 = harness({
+      cluster: skipCluster,
+      flows: {
+        async diagnostics() {
+          skipEvents.push('flow:diagnostics');
+          return 'diagnostics-passed';
+        },
+        async teardown() {
+          skipEvents.push('flow:teardown');
+          return 'edge-node-deleted';
+        },
+      },
+    });
+    h2.deps.client.get = async (kind, name) => {
+      if (kind === 'customrun' && name === 'cr-approval-teardown' && ++skipReads === 2) {
+        skipCluster.setGate('approval-teardown', 'False');
+      }
+      return skipCluster.get(kind, name);
+    };
+
+    const skipOutcome = await main(environment(skipDir, { SKIP_TEARDOWN: 'true' }), h2.deps);
+    assert.equal(skipOutcome, 'deployed');
+    assert.deepEqual(skipEvents, ['flow:diagnostics']);
+  } finally {
+    await rm(skipDir, { recursive: true, force: true });
+  }
+}));
