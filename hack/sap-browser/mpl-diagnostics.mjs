@@ -27,9 +27,11 @@ async function checkCell(page, deployment) {
 
 async function createTask(page, name) {
   await page.getByRole('button', { name: /^Create Diagnostic Task/ }).click();
-  await page.locator(menu).getByText(taskType, { exact: true }).filter({ visible: true }).click();
+  await page.locator(menu).getByText(/^Message Processing Log(?:\s*\(MPL\))?$/i).filter({ visible: true }).click();
   const dialog = page.locator(dialogs).filter({ hasText: 'Create Message Processing Log Diagnostic Task' });
-  const field = dialog.getByRole('textbox', { name: /^Name[\s:*]*$/i });
+  const field = dialog.getByRole('textbox', { name: /^Name[\s:*]*$/i })
+    .or(dialog.locator('input[type="text"], input:not([type])'))
+    .first();
   await field.fill(name);
   for (const label of scopes) {
     // UI5 exposes each box as "Item Selection", with the scope text in the same list item.
@@ -67,7 +69,11 @@ export async function runMplDiagnostic(page, {
   await link.waitFor({ state: 'visible' });
   await checkCell(page, deployment);
   await link.click();
-  await page.waitForURL(url => url.origin === operate.origin && url.pathname === `/shell/admincockpit/Diagnostics/${locationId}`);
+  const diagnosticsBase = `/shell/admincockpit/Diagnostics/${locationId}`;
+  await page.waitForURL(url => url.origin === operate.origin
+    && (url.pathname === diagnosticsBase
+      || url.pathname.startsWith(`${diagnosticsBase},`)
+      || url.pathname.startsWith(`${diagnosticsBase}/`)));
   await checkCell(page, deployment);
 
   const row = page.locator('tr, [role="row"]').filter({ has: page.getByText(name, { exact: true }) })
