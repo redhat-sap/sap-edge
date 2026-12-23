@@ -104,6 +104,10 @@ spec:
       type: string
       description: "Skip the EIC pass and its validation: no EIC zip wait and Edge Integration Cell deployment, no client IP preservation, no ConfigMap and endpoint tests, no Jira update; skips directly to teardown approval (true/false)"
       default: "false"
+    - name: skipElmValidation
+      type: string
+      description: "Skip the ELM pass: no restricted-resources folders, no ELM zip wait and Edge Node registration, no Service Mesh operator and mesh setup; skips directly to teardown approval. The EIC pass and endpoint tests are skipped too (they need the Edge Node), so this is the cluster-only mode (true/false)"
+      default: "false"
 
     # --- Jira parameters ---
     - name: jiraSecretName
@@ -347,7 +351,8 @@ spec:
     # upload instructions. Named after the cluster, which is already unique per
     # run (Terraform state key, ICR namespace): two ROKS runs in one PR never
     # share a folder. Archive earlier zips before creating the folder markers
-    # (each run needs fresh uploads).
+    # (each run needs fresh uploads). No `when`: wait-elm-zip and wait-eic-zip
+    # consume its uploadPlan result (a skipped producer would cascade its skip).
     - name: prepare-restricted-resources-prefix
       runAfter: [preflight-check]
       taskRef: { name: ossm3-prepare-restricted-resources-prefix }
@@ -365,6 +370,10 @@ spec:
     # the upload plan of prepare-restricted-resources-prefix (folders, console
     # and aws s3 cp steps), which has no `when` (no skip cascade)
     - name: wait-elm-zip
+      when:
+        - input: $(params.skipElmValidation)
+          operator: in
+          values: ["false"]
       runAfter: [prepare-restricted-resources-prefix]
       taskRef: { name: ossm3-wait-for-restricted-resources }
       params:
@@ -381,6 +390,10 @@ spec:
 
     # Install Service Mesh 3.x operator on target cluster
     - name: verify-operators
+      when:
+        - input: $(params.skipElmValidation)
+          operator: in
+          values: ["false"]
       runAfter: [validate-and-get-access]
       taskRef: { name: ossm3-verify-operators }
       params:
@@ -399,6 +412,10 @@ spec:
     # cluster's pre-run Edge Node ID is read before the ELM zip is applied,
     # also when the zip was uploaded by hand early
     - name: apply-elm-resources
+      when:
+        - input: $(params.skipElmValidation)
+          operator: in
+          values: ["false"]
       runAfter: [verify-operators, wait-elm-zip, sap-browser-access]
       taskRef: { name: ossm3-download-and-apply-rbac }
       params:
@@ -420,6 +437,10 @@ spec:
     # (edgelm); the EIC namespaces do not exist yet and are skipped — they are
     # configured after the EIC bundle (prepare-namespaces-eic)
     - name: prepare-namespaces
+      when:
+        - input: $(params.skipElmValidation)
+          operator: in
+          values: ["false"]
       runAfter: [apply-elm-resources]
       taskRef: { name: ossm3-prepare-namespaces }
       params:
@@ -434,6 +455,10 @@ spec:
     # Configure OpenShift Service Mesh 3.x: control plane, and edgelm joins the
     # mesh before elm init starts the ELM pods (EIC namespaces: configure-mesh-eic)
     - name: configure-mesh
+      when:
+        - input: $(params.skipElmValidation)
+          operator: in
+          values: ["false"]
       runAfter: [prepare-namespaces]
       taskRef: { name: ossm3-configure-mesh }
       params:
@@ -447,6 +472,10 @@ spec:
 
     # Generate SA-based restricted kubeconfig for ELM registration
     - name: generate-sa-based-kubeconfig
+      when:
+        - input: $(params.skipElmValidation)
+          operator: in
+          values: ["false"]
       runAfter: [configure-mesh]
       taskRef: { name: ossm3-generate-sa-based-kubeconfig }
       params:

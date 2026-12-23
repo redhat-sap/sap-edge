@@ -146,6 +146,8 @@ spec:
       value: "true"
     - name: skipAutomatedTests
       value: "true"
+    - name: skipElmValidation
+      value: "true"
     - name: jiraSecretName
       value: "jira-secret-mj"
     - name: jiraIssueKey
