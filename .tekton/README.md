@@ -413,6 +413,14 @@ prerequisites still apply. The image task returns an empty result without a
 build. No optional EIC services, OSSM3, SAP session, ZIP handling, upgrades,
 tests or Jira updates run. Check for existing SAP registrations and workloads
 before approving deletion of a reused cluster. This mode does no SAP cleanup.
+
+The **ROKS** pipeline has two levels: `skipEicValidation: "true"` still runs the
+ELM pass (restricted-resources folders, ELM zip wait, Edge Node registration,
+Service Mesh setup), `skipElmValidation: "true"` skips that too and goes
+straight from the cluster and registry setup to the teardown approval
+(`skipEicValidation` and `skipAutomatedTests` are then implied, but set them
+anyway). `preflight-check` and `prepare-restricted-resources-prefix` always run:
+they validate the credentials Secret and refresh the OBC folders.
 To receive one [Slack reminder](../hack/sap-browser/PIPELINE.md#slack-reminders-for-sap-browser-sessions)
 when `approval-teardown` is pending, set `sapBrowserSlackNotify` to `"true"`.
 The ARO HCP and ROSA examples enable it and set both skip flags to `"true"`. For a
