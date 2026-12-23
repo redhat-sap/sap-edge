@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 SAP edge team
 // SPDX-License-Identifier: Apache-2.0
-// cspell:ignore networkidle
+// cspell:ignore networkidle MSLI describedby
 
 import { openDropdown, resolveComboTrigger, selectDropdownOption } from './elm-pages.mjs';
 import { SetupError } from './inputs.mjs';
@@ -13,6 +13,22 @@ export function runtimeName(deployment) {
 
 export function runtimeLocationId(deployment) {
   return deployment.replace(/-/g, '');
+}
+
+const resolvedLocationIds = new WeakMap();
+
+function rememberLocationId(page, deployment, locationId) {
+  if (!page || !deployment || !locationId) return;
+  let map = resolvedLocationIds.get(page);
+  if (!map) {
+    map = new Map();
+    resolvedLocationIds.set(page, map);
+  }
+  map.set(deployment, locationId);
+}
+
+function getLocationId(page, deployment) {
+  return resolvedLocationIds.get(page)?.get(deployment) || runtimeLocationId(deployment);
 }
 
 const NEWS_DIALOG_TEXT = /News and Announcements|What's New/i;
@@ -181,23 +197,43 @@ async function selectRuntimeLocationAll(page) {
 
 async function readRuntimeOptions(activeList) {
   const optionRows = activeList.locator('li[role="option"], li.sapMLIB, [role="option"]');
-  const items = await optionRows.evaluateAll((els) => els.map((el, index) => {
-    const text = (el.innerText || '').trim();
-    const checked = el.getAttribute('aria-selected') === 'true'
-      || Boolean(el.querySelector('[role="checkbox"][aria-checked="true"], input[type="checkbox"]:checked, .sapMCbMarkChecked'));
-    const nodes = [el, ...el.querySelectorAll('span, div, bdi, label, p, a')];
-    const isRed = nodes.some((node) => {
-      if (!(node.innerText || '').trim()) return false;
-      if (/(?:^|\b)(?:error|negative|deleted)(?:\b|$)/i.test(node.className || '')) return true;
-      const colorMatch = getComputedStyle(node).color.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/i);
-      if (!colorMatch) return false;
-      const r = Number(colorMatch[1]);
-      const g = Number(colorMatch[2]);
-      const b = Number(colorMatch[3]);
-      return r >= 130 && g <= 100 && b <= 100 && (r - g) >= 60 && (r - b) >= 60;
+  const items = await optionRows.evaluateAll((els) => {
+    const ignoredIds = new Set(['id', 'runtime', 'cell', 'state', 'active', 'deactivated']);
+    return els.map((el, index) => {
+      const labelNode = el.querySelector('.sapMSLITitleOnly, .sapMSelectListItemText, .sapMSLITitle');
+      const rawText = (el.innerText || '').trim();
+      const text = ((labelNode?.innerText || '').trim()) || rawText.split(/\r?\n/)[0].trim();
+      const describedText = (el.getAttribute('aria-describedby') || '')
+        .split(/\s+/)
+        .filter(Boolean)
+        .map((id) => document.getElementById(id)?.innerText || document.getElementById(id)?.textContent || '')
+        .join(' ');
+      const metaText = [
+        el.getAttribute('title') || '',
+        el.getAttribute('aria-description') || '',
+        describedText,
+        rawText,
+      ].join(' ');
+      const locMatch = metaText.match(/\b([a-z][a-z0-9]+)\s*(?:\/|\||-|,)?\s*State\s*:\s*(Active|Deactivated)\b/i);
+      const candidateId = locMatch?.[1]?.toLowerCase() || '';
+      const locationId = candidateId && !ignoredIds.has(candidateId) ? candidateId : '';
+      const checked = el.getAttribute('aria-selected') === 'true'
+        || Boolean(el.querySelector('[role="checkbox"][aria-checked="true"], input[type="checkbox"]:checked, .sapMCbMarkChecked'));
+      const nodes = [el, ...el.querySelectorAll('span, div, bdi, label, p, a')];
+      const isDeactivated = /State\s*:\s*Deactivated\b/i.test(metaText);
+      const isRed = isDeactivated || nodes.some((node) => {
+        if (!(node.innerText || '').trim()) return false;
+        if (/(?:^|\b)(?:error|negative|deleted)(?:\b|$)/i.test(node.className || '')) return true;
+        const colorMatch = getComputedStyle(node).color.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/i);
+        if (!colorMatch) return false;
+        const r = Number(colorMatch[1]);
+        const g = Number(colorMatch[2]);
+        const b = Number(colorMatch[3]);
+        return r >= 130 && g <= 100 && b <= 100 && (r - g) >= 60 && (r - b) >= 60;
+      });
+      return { index, text, checked, isRed, locationId };
     });
-    return { index, text, checked, isRed };
-  }));
+  });
   return { optionRows, items };
 }
 
@@ -233,6 +269,28 @@ async function isOptionChecked(optionLocator) {
     .catch(() => null);
 }
 
+async function boundedClick(page, locator, { timeout = 5000 } = {}) {
+  try {
+    await locator.click({ timeout });
+    return true;
+  } catch {
+    await dismissShellDialogs(page);
+    if (!(await locator.isVisible().catch(() => false))) {
+      return false;
+    }
+    try {
+      await locator.click({ timeout });
+      return true;
+    } catch {
+      if (!(await locator.isVisible().catch(() => false))) {
+        return false;
+      }
+      await locator.click({ force: true, timeout }).catch(() => {});
+      return true;
+    }
+  }
+}
+
 async function toggleOptionToState(page, optionLocator, desiredChecked) {
   await optionLocator.scrollIntoViewIfNeeded().catch(() => {});
   const initial = await isOptionChecked(optionLocator);
@@ -252,13 +310,13 @@ async function toggleOptionToState(page, optionLocator, desiredChecked) {
 
   const cb = optionLocator.locator('.sapMCbBg, [role="checkbox"], input[type="checkbox"], .sapMCb').first();
   if (await cb.isVisible().catch(() => false)) {
-    await cb.click();
+    await boundedClick(page, cb);
     if (await waitForState(1000)) return true;
   }
 
   // Row may have disappeared from DOM after unchecking, or popover needed a row click.
   if (await optionLocator.isVisible().catch(() => false)) {
-    await optionLocator.click();
+    await boundedClick(page, optionLocator);
     if (await waitForState(1000)) return true;
   } else if (!desiredChecked) {
     return true;
@@ -304,9 +362,9 @@ async function configureKeystoreRuntimes(page, runtimes, { log } = {}) {
     await target.scrollIntoViewIfNeeded().catch(() => {});
     const cb = target.locator('.sapMCbBg, [role="checkbox"], input[type="checkbox"], .sapMCb').first();
     if (await cb.isVisible().catch(() => false)) {
-      await cb.click();
+      await boundedClick(page, cb);
     } else {
-      await target.click();
+      await boundedClick(page, target);
     }
 
     let reduced = false;
@@ -326,7 +384,7 @@ async function configureKeystoreRuntimes(page, runtimes, { log } = {}) {
     }
 
     if (!reduced && await target.isVisible().catch(() => false)) {
-      await target.click();
+      await boundedClick(page, target);
       const retryDeadline = Date.now() + 1200;
       while (Date.now() < retryDeadline) {
         const current = await getVisibleRuntimesPopover(page, dropdown.list);
@@ -357,6 +415,12 @@ async function configureKeystoreRuntimes(page, runtimes, { log } = {}) {
     const { optionRows, items } = await readRuntimeOptions(activeList);
     const match = items.find((item) => !item.isRed && item.text === want);
     if (match) {
+      if (match.locationId) {
+        rememberLocationId(page, runtime, match.locationId);
+        if (match.locationId !== runtimeLocationId(runtime)) {
+          log?.(`Resolved runtime location ID for ${runtime}: ${match.locationId}.`);
+        }
+      }
       if (!match.checked) {
         const toggled = await toggleOptionToState(page, optionRows.nth(match.index), true);
         if (!toggled) {
@@ -400,6 +464,10 @@ async function configureKeystoreRuntimes(page, runtimes, { log } = {}) {
       await readonlyName.click({ timeout: 2000 }).catch(() => {});
       await openPopover.waitFor({ state: 'hidden', timeout: 2000 }).catch(() => {});
     }
+  }
+  if (await openPopover.isVisible().catch(() => false)) {
+    await page.keyboard.press('Escape').catch(() => {});
+    await openPopover.waitFor({ state: 'hidden', timeout: 2000 }).catch(() => {});
   }
   log?.(`Keystore runtimes updated: deselected ${deselectedCount} deleted runtime(s), verified ${selectedCount}/${runtimes.length} target runtime(s).`);
   return { deselectedCount, selectedCount };
@@ -540,7 +608,7 @@ function isConfiguredEndpointValue(value) {
 export const isPages = {
   async runMplDiagnostic(page, options) {
     return withNewsDialogHandler(page, () => runMplDiagnostic(page, {
-      ...options, locationId: runtimeLocationId(options.deployment),
+      ...options, locationId: getLocationId(page, options.deployment),
     }));
   },
 
@@ -626,14 +694,36 @@ export const isPages = {
       const editDialogReady = page.getByRole('combobox', { name: 'Runtimes' }).first()
         .or(page.getByText('Edit Keystore', { exact: true }).first());
       const editWaitMs = page.url().startsWith('about:') ? 1000 : 3000;
+      let dialogOpened = false;
       for (let attempt = 0; attempt < 4; attempt++) {
         await clickDismissingDialogs(page, editBtn);
-        const opened = await editDialogReady.first().waitFor({ state: 'visible', timeout: editWaitMs }).then(() => true, () => false);
-        if (opened) {
+        dialogOpened = await editDialogReady.first().waitFor({ state: 'visible', timeout: editWaitMs }).then(() => true, () => false);
+        if (dialogOpened) {
           break;
         }
         await dismissShellDialogs(page);
       }
+
+      if (!dialogOpened) {
+        await dismissShellDialogs(page);
+        if (!page.url().startsWith('about:')) {
+          const closeDetailBtn = page.locator('[role="main"] button[title="Decline"]').filter({ visible: true }).first();
+          if (await closeDetailBtn.isVisible().catch(() => false)) {
+            await clickDismissingDialogs(page, closeDetailBtn);
+          }
+        }
+        if (await editBtn.isVisible().catch(() => false)) {
+          await clickDismissingDialogs(page, editBtn);
+          dialogOpened = await editDialogReady.first().waitFor({ state: 'visible', timeout: editWaitMs }).then(() => true, () => false);
+        }
+      }
+
+      if (!dialogOpened) {
+        throw new SetupError('Could not open Edit Keystore dialog.');
+      }
+
+      log?.('Opened Edit Keystore dialog.');
+      await dismissShellDialogs(page);
 
       // Deselect deleted red runtimes and select all target runtimes from Runtimes combobox
       const { deselectedCount } = await configureKeystoreRuntimes(page, runtimes, { log });
@@ -648,8 +738,21 @@ export const isPages = {
         ? editDialog.getByRole('button', { name: 'Deploy', exact: true }).first()
         : page.getByRole('button', { name: 'Deploy', exact: true }).first();
 
-      // Click Deploy
-      await deployBtn.click();
+      // Click Deploy (retry once after closing any lingering popover / shell dialog if intercepted).
+      try {
+        await deployBtn.click({ timeout: 10000 });
+      } catch {
+        const lingeringPopover = page.locator('#sap-ui-static .sapMPopover, .sapMPopover')
+          .filter({ visible: true })
+          .filter({ has: page.locator('li[role="option"], li.sapMLIB, [role="option"]') })
+          .last();
+        if (await lingeringPopover.isVisible().catch(() => false)) {
+          await page.keyboard.press('Escape').catch(() => {});
+          await lingeringPopover.waitFor({ state: 'hidden', timeout: 2000 }).catch(() => {});
+        }
+        await dismissShellDialogs(page);
+        await deployBtn.click({ timeout: 10000 });
+      }
 
       // Confirm removal when deselected runtimes trigger the Confirmation dialog
       await confirmKeystoreRemovalIfPrompted(page, { expected: deselectedCount > 0, log });
@@ -682,14 +785,14 @@ export const isPages = {
     });
   },
 
-  async runtimeReady(page, { deployment }) {
+  async runtimeReady(page, { deployment, log }) {
     return await withNewsDialogHandler(page, async () => {
       if (!page.url().startsWith('about:')) {
-        const locId = runtimeLocationId(deployment);
-        const overviewPath = `/shell/admincockpit/${locId}`;
-        const statusInfoPath = `/shell/admincockpit/StatusInfo/${locId}`;
-        const overviewUrl = new URL(overviewPath, page.url()).href;
-        const statusInfoUrl = new URL(statusInfoPath, page.url()).href;
+        let locId = getLocationId(page, deployment);
+        let overviewPath = `/shell/admincockpit/${locId}`;
+        let statusInfoPath = `/shell/admincockpit/StatusInfo/${locId}`;
+        let overviewUrl = new URL(overviewPath, page.url()).href;
+        let statusInfoUrl = new URL(statusInfoPath, page.url()).href;
 
         const currentUrl = page.url();
         if (!currentUrl.includes(overviewPath) || currentUrl.includes('/StatusInfo/')) {
@@ -698,12 +801,45 @@ export const isPages = {
 
         const refreshButton = page.getByRole('button', { name: 'Refresh', exact: true }).first();
         const serviceUnavailable = page.getByText(/Service unavailable/i).first();
+        const eicCombo = page.getByRole('combobox', { name: /^Edge Integration Cell:?$/i }).first();
         for (let attempt = 0; attempt < 5; attempt++) {
           await dismissShellDialogs(page);
-          if (await refreshButton.isVisible().catch(() => false) || await serviceUnavailable.isVisible().catch(() => false)) {
+          if (
+            await refreshButton.isVisible().catch(() => false)
+            || await serviceUnavailable.isVisible().catch(() => false)
+            || await eicCombo.isVisible().catch(() => false)
+          ) {
             break;
           }
-          await refreshButton.or(serviceUnavailable).first().waitFor({ state: 'visible', timeout: 3000 }).catch(() => {});
+          await refreshButton.or(serviceUnavailable).or(eicCombo).first().waitFor({ state: 'visible', timeout: 3000 }).catch(() => {});
+        }
+
+        if (await eicCombo.isVisible().catch(() => false)) {
+          const currentVal = (await eicCombo.inputValue().catch(() => eicCombo.innerText().catch(() => ''))).trim();
+          const unavailableNow = await serviceUnavailable.isVisible().catch(() => false);
+          if ((currentVal && currentVal.toLowerCase() !== deployment.toLowerCase()) || unavailableNow) {
+            const eicTrigger = await resolveComboTrigger(page, null, /^Edge Integration Cell:?$/i);
+            await selectDropdownOption(page, eicTrigger, deployment);
+            const urlDeadline = Date.now() + 3000;
+            while (Date.now() < urlDeadline) {
+              const matched = page.url().match(/\/shell\/admincockpit\/(?:StatusInfo\/)?([^/?#]+)/)?.[1];
+              if (matched && matched !== locId) {
+                break;
+              }
+              await page.waitForTimeout(100);
+            }
+            const resolvedId = page.url().match(/\/shell\/admincockpit\/(?:StatusInfo\/)?([^/?#]+)/)?.[1];
+            if (resolvedId) {
+              locId = resolvedId;
+              rememberLocationId(page, deployment, locId);
+              overviewPath = `/shell/admincockpit/${locId}`;
+              statusInfoPath = `/shell/admincockpit/StatusInfo/${locId}`;
+              overviewUrl = new URL(overviewPath, page.url()).href;
+              statusInfoUrl = new URL(statusInfoPath, page.url()).href;
+              log?.(`Resolved runtime location ID for ${deployment} via Operate: ${locId}.`);
+              await refreshButton.or(serviceUnavailable).first().waitFor({ state: 'visible', timeout: 3000 }).catch(() => {});
+            }
+          }
         }
 
         if (await serviceUnavailable.isVisible().catch(() => false)) {
@@ -897,7 +1033,7 @@ export const isPages = {
   async artifactStates(page, { deployment, artifacts }) {
     return await withNewsDialogHandler(page, async () => {
       // Navigate to the monitoring overview page
-      const runtimeLocId = runtimeLocationId(deployment);
+      const runtimeLocId = getLocationId(page, deployment);
       const pathSegment = encodeURIComponent(`{"edge":{"runtimeLocationId":"${runtimeLocId}"}}`);
       const monitoringPath = `/shell/monitoring/Overview/${pathSegment}`;
       const monitoringUrl = new URL(monitoringPath, page.url());
