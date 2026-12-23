@@ -1546,6 +1546,51 @@ test('remove_types_node_name', async () => {
   } finally { await page.close(); }
 });
 
+test('remove_edge_node_handles_placeholder_and_initially_disabled_button', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  try {
+    await page.setContent(`
+      <button id="remove-header">Remove</button>
+      <div id="confirm-dialog" class="sapMDialog" role="dialog" style="display: none">
+        <h2>Remove Edge Node</h2>
+        <p>Edge Node <strong>hcp-eli-mixed-node-pr178-2</strong> will be removed from the Edge Lifecycle Management user interface.</p>
+        <div>
+          <label><input type="radio" name="mode" checked> Complete Removal (Default)</label>
+          <label><input type="radio" name="mode"> Cloud Only Removal</label>
+        </div>
+        <div>
+          <span>Edge Node Name: *</span>
+          <input id="node-name" placeholder="Enter Edge Node name">
+        </div>
+        <button id="remove-btn" disabled>Remove</button>
+        <button id="cancel-btn">Cancel</button>
+      </div>
+      <table id="nodes" role="grid" aria-label="All Edge Nodes" hidden><tbody><tr><td>other-node</td></tr></tbody></table>
+      <output id="removed">false</output>
+      <script>
+        const input = document.getElementById('node-name');
+        const btn = document.getElementById('remove-btn');
+        document.getElementById('remove-header').onclick = () => {
+          document.getElementById('confirm-dialog').style.display = 'block';
+        };
+        input.onblur = () => {
+          btn.disabled = input.value !== 'hcp-eli-mixed-node-pr178-2';
+        };
+        btn.onclick = () => {
+          document.getElementById('removed').textContent = 'true';
+          document.getElementById('confirm-dialog').style.display = 'none';
+          document.getElementById('nodes').hidden = false;
+        };
+      </script>
+    `);
+
+    await elmPages.removeEdgeNode(page, { clusterName: 'hcp-eli-mixed-node-pr178-2' });
+    assert.equal(await page.locator('#node-name').inputValue(), 'hcp-eli-mixed-node-pr178-2');
+    assert.equal(await page.locator('#removed').innerText(), 'true');
+  } finally { await page.close(); }
+});
+
 test('elm_cli_download_saved', async () => {
   const page = await browser.newPage();
   page.setDefaultTimeout(3000);

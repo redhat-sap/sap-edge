@@ -1135,18 +1135,48 @@ export const elmPages = {
     await page.getByRole('button', { name: 'Delete', exact: true }).click();
   },
 
-  async removeEdgeNode(page, { clusterName, listUrl, pollMs = 5000, timeoutMs = 120000 }) {
-    await page.getByRole('button', { name: 'Remove', exact: true }).click();
-    const name = page.getByRole('textbox', { name: /^Edge Node Name[\s:*]*$/i });
-    const dialog = page.locator('dialog, [role="dialog"], [role="alertdialog"], .sapMDialog').filter({ has: name });
+  async removeEdgeNode(page, { clusterName, listUrl, pollMs = 5000, timeoutMs = 15 * 60 * 1000 }) {
+    await page.getByRole('button', { name: 'Remove', exact: true }).first().click();
+    const nameFallback = page.getByRole('textbox', { name: /^Edge Node Name[\s:*]*$/i })
+      .or(page.getByPlaceholder(/Enter Edge Node name/i));
+    const dialog = page.locator('dialog, [role="dialog"], [role="alertdialog"], .sapMDialog')
+      .filter({ has: nameFallback })
+      .filter({ visible: true })
+      .first();
+    await dialog.waitFor({ state: 'visible', timeout: 15000 });
+    const name = dialog.getByRole('textbox', { name: /^Edge Node Name[\s:*]*$/i })
+      .or(dialog.getByPlaceholder(/Enter Edge Node name/i))
+      .first();
+    await name.click();
     await name.fill(clusterName);
-    await dialog.getByRole('button', { name: 'Remove', exact: true }).click();
-    await dialog.waitFor({ state: 'hidden' });
+    const confirmBtn = dialog.getByRole('button', { name: 'Remove', exact: true }).first();
+    if (!(await confirmBtn.isEnabled().catch(() => false))) {
+      await name.press('Tab').catch(() => {});
+    }
+    if (!(await confirmBtn.isEnabled().catch(() => false))) {
+      await name.click();
+      await name.fill('');
+      await name.pressSequentially(clusterName, { delay: 20 });
+      await name.press('Tab').catch(() => {});
+    }
+    await confirmBtn.click();
+    await dialog.waitFor({ state: 'hidden', timeout: 30000 });
 
     const table = page.getByRole('grid', { name: 'All Edge Nodes', exact: true });
-    const deadline = Date.now() + Math.min(timeoutMs, 120000);
+    const deadline = Date.now() + Math.min(timeoutMs, 15 * 60 * 1000);
+    const isMockPage = page.url().startsWith('about:');
     do {
-      if (listUrl && page.url() !== listUrl) await page.goto(listUrl);
+      if (listUrl && page.url() !== listUrl) {
+        if (isMockPage) {
+          await page.goto(listUrl);
+        } else {
+          await page.goto(listUrl, { waitUntil: 'domcontentloaded' });
+          const visible = await table.waitFor({ state: 'visible', timeout: Math.min(5000, Math.max(1, deadline - Date.now())) }).then(() => true, () => false);
+          if (!visible) {
+            await page.reload({ waitUntil: 'domcontentloaded' });
+          }
+        }
+      }
       await table.waitFor({ state: 'visible', timeout: Math.max(1, deadline - Date.now()) });
       // A table shell without a body can appear before ELM has loaded its rows.
       await table.locator('tbody').first().waitFor({ state: 'attached', timeout: Math.max(1, deadline - Date.now()) });

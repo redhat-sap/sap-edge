@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { SetupError } from './inputs.mjs';
-import { parseArtifacts, runDeployFlow as deploy, runIntegrationFlow, runTeardownFlow, runUpgradeFlow } from './elm-flow.mjs';
+import { parseArtifacts, runDeployFlow as deploy, runDiagnosticsFlow, runIntegrationFlow, runTeardownFlow, runUpgradeFlow } from './elm-flow.mjs';
 
 const artifacts = [
   { pkg: 'ExampleApis', artifact: 'filterApi' },
@@ -4433,6 +4433,79 @@ test('teardown_mixed_two_edge_nodes_three_cells', async () => {
     ['mpl', 'pr-7-eic-1'],
     ['mpl', 'pr-7-eic-2'],
     ['mpl', 'pr-7-eic-3'],
+    ['delete', 'hcp-c1-1', 'pr-7-eic-1'],
+    ['delete', 'hcp-c1-1', 'pr-7-eic-2'],
+    ['remove', 'hcp-c1-1'],
+    ['delete', 'hcp-c1-2', 'pr-7-eic-3'],
+    ['remove', 'hcp-c1-2'],
+  ]);
+});
+
+test('diagnostics_flow_runs_mpl_and_teardown_can_skip_duplicate_diagnostics', async () => {
+  const calls = [];
+  const deleted = new Set();
+  let currentUrl = 'https://example.com/#/clusters';
+  let currentNode = null;
+  const page = {
+    url() { return currentUrl; },
+    async goto(url) {
+      currentUrl = url;
+      if (url.endsWith('/101')) currentNode = 'hcp-c1-1';
+      if (url.endsWith('/102')) currentNode = 'hcp-c1-2';
+    },
+    async reload() {},
+  };
+  const nodes = [{ name: 'hcp-c1-1' }, { name: 'hcp-c1-2' }];
+  const cells = [
+    { deployment: 'pr-7-eic-1', edgeNodeName: 'hcp-c1-1', eic: { sharedFsStorageClass: 'nfs-rwx' } },
+    { deployment: 'pr-7-eic-2', edgeNodeName: 'hcp-c1-1', eic: { sharedFsStorageClass: 'nfs-rwx' } },
+    { deployment: 'pr-7-eic-3', edgeNodeName: 'hcp-c1-2', eic: { sharedFsStorageClass: 'nfs-rwx' } },
+  ];
+  const shared = {
+    page,
+    inputs: { clusterName: 'hcp-c1' },
+    nodes,
+    cells,
+    diagnosticSeconds: 5,
+    readNodeRecord: async (name) => ({ name, elmId: name === 'hcp-c1-1' ? '101' : '102' }),
+    steps: makeFakeSteps({
+      async edgeNodeState(p, name) {
+        currentNode = name;
+        currentUrl = `https://example.com/#/clusters/${name === 'hcp-c1-1' ? '101' : '102'}`;
+        return 'initialized';
+      },
+      async edgeNodeElmId() { return currentNode === 'hcp-c1-1' ? '101' : '102'; },
+      async eicDeploymentStatus(p, { deployment }) {
+        return deleted.has(deployment) ? null : { operation: 'Successful' };
+      },
+      async deleteEicDeployment(p, { clusterName, deployment }) {
+        calls.push(['delete', clusterName, deployment]);
+        deleted.add(deployment);
+      },
+      async removeEdgeNode(p, { clusterName }) {
+        calls.push(['remove', clusterName]);
+      },
+    }),
+    isSteps: {
+      async runMplDiagnostic(p, { deployment }) { calls.push(['mpl', deployment]); },
+    },
+    pollMs: 1,
+    timeoutMs: 100,
+    log: () => {},
+  };
+
+  assert.equal(await runDiagnosticsFlow(shared), 'diagnostics-passed');
+  assert.deepEqual(calls, [
+    ['mpl', 'pr-7-eic-1'],
+    ['mpl', 'pr-7-eic-2'],
+    ['mpl', 'pr-7-eic-3'],
+  ]);
+
+  calls.length = 0;
+  currentUrl = 'https://example.com/#/clusters';
+  currentNode = null;
+  assert.equal(await runTeardownFlow({ ...shared, skipDiagnostics: true }), 'edge-node-deleted');
+  assert.deepEqual(calls, [
     ['delete', 'hcp-c1-1', 'pr-7-eic-1'],
     ['delete', 'hcp-c1-1', 'pr-7-eic-2'],
     ['remove', 'hcp-c1-1'],
