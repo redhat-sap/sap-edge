@@ -2,6 +2,7 @@
 # SPDX-FileContributor: Manjun Jiao (@mjiao)
 #
 # SPDX-License-Identifier: Apache-2.0
+# cspell:words Containerfile
 
 apiVersion: tekton.dev/v1
 kind: Task
@@ -9,15 +10,15 @@ metadata:
   name: roks-sap-browser
 spec:
   description: >-
-    Optional Playwright browser session for the SAP ELM steps of a ROKS
-    PipelineRun (phase deploy or teardown). Chromium runs on a virtual display
-    in the task pod; the user reaches it through a per-run Route behind the
-    OpenShift OAuth proxy (only users allowed to create pods/portforward in the
-    pipeline namespace get through) and logs in to OpenShift and SAP. The Route
-    link is printed in the log. The step always exits 0: its result outcome
-    tells what happened, and after any failure inside the browser the run
-    continues on the manual path (pod-level failures, such as a wrong image
-    or a missing ServiceAccount, still fail the task). Needs the
+    Optional Playwright browser session for the SAP ELM and Integration Suite
+    steps of a ROKS PipelineRun (phase deploy, upgrade, teardown, or run for
+    one chained session across the whole PipelineRun). Chromium runs on a
+    virtual display in the task pod; the user reaches it through a per-run
+    Route behind the OpenShift OAuth proxy (only users allowed to create
+    pods/portforward in the pipeline namespace get through) and logs in to
+    OpenShift and SAP. The Route link is printed in the log. Automatic chained
+    sessions require confirmed ELM cleanup before cluster destruction. Other
+    phases report failures through results for manual recovery. Needs the
     ServiceAccount roks-sap-browser-runner
     (hack/sap-browser/roks-runner-rbac.yaml) via taskRunSpecs.
   params:
@@ -26,17 +27,26 @@ spec:
       description: inspect or auto
     - name: phase
       type: string
-      description: deploy (add the Edge Node, upload the zips, deploy EIC) or teardown (delete the Edge Node)
+      description: >-
+        deploy (Edge Node, zips, EIC, iFlows), upgrade (EIC upgrade to
+        eicUpgradeVersion), teardown (delete the Edge Node created by this
+        run), or run (one session across deploy, optional upgrade, and
+        teardown)
     - name: runnerImage
       type: string
       description: Image built with hack/sap-browser/Containerfile
     - name: oauthProxyImage
       type: string
-      description: OpenShift OAuth proxy image in front of the noVNC page
-      default: image-registry.openshift-image-registry.svc:5000/openshift/oauth-proxy:v4.4
+      description: "OpenShift OAuth proxy image in front of the noVNC page (registry.redhat.io, not the openshift/oauth-proxy ImageStream: hubs such as eic have no internal image registry)"
+      default: registry.redhat.io/openshift4/ose-oauth-proxy-rhel9:v4.20
     - name: elmUrl
       type: string
-      description: Direct SAP Edge Lifecycle Management HTTPS URL
+      description: "Direct SAP Edge Lifecycle Management HTTPS URL; empty: key url of the Secret elmUrlSecretName (keeps the tenant out of the repository)"
+      default: ""
+    - name: elmUrlSecretName
+      type: string
+      description: Secret in the pipeline namespace whose key url holds the ELM URL, used when elmUrl is empty
+      default: sap-elm-url
     - name: pipelineRun
       type: string
     - name: pipelineRunUID
@@ -44,6 +54,31 @@ spec:
     - name: clusterName
       type: string
       description: ROKS cluster name (also the Edge Node name)
+    - name: deploymentNamePrefix
+      type: string
+      description: Pull request identifier (pr-<number>) used to derive ELM deployment names
+    - name: eicSolution
+      type: string
+      description: Solution offered by ELM for the EIC deployment
+    - name: eicKeyAlias
+      type: string
+      description: Default virtual host key alias of the EIC deployment
+    - name: eicInstallVersion
+      type: string
+      default: ''
+      description: EIC version to deploy (empty for the version ELM preselects)
+    - name: eicUpgradeVersion
+      type: string
+      default: ''
+      description: EIC version for the upgrade phase (empty for no upgrade)
+    - name: sharedFsStorageClass
+      type: string
+      default: ''
+      description: Shared file system StorageClass for EIC on ROKS (empty disables shared storage)
+    - name: highAvailability
+      type: string
+      default: 'false'
+      description: true registers the Edge Node as highly available
     - name: obcName
       type: string
       description: ObjectBucketClaim whose Secret and ConfigMap give the bucket for the restricted-resources zips and the elm CLI
@@ -63,15 +98,43 @@ spec:
       description: ServiceAccount the TaskRun runs as (taskRunSpecs); also the OAuth client of the proxy
     - name: sessionMinutes
       type: string
-      default: '180'
+      default: ''
+      description: Optional session limit in minutes (1-20160; empty = no extra bound, runs until teardown ends or the run stops)
     - name: loginMinutes
       type: string
-      default: '30'
+      default: ''
+      description: Optional login limit in minutes (empty = no extra bound, waits until login finishes or the run stops)
+    - name: diagnosticSeconds
+      type: string
+      default: '5'
+      description: Seconds to monitor a running MPL diagnostic before Stop on shared storage (1-600)
+    - name: keepAliveMinutes
+      type: string
+      default: '10'
+      description: Minutes between ELM keep-alive checks in a separate tab while idle in phase run (1-1440)
+    - name: skipTeardown
+      type: string
+      default: 'false'
+      description: true skips the ELM teardown part in phase run (the cluster stays, and so do its ELM entries)
+    - name: slackNotify
+      type: string
+      default: 'false'
+      description: Only "true" enables Slack reminders for this session
+    - name: autoApprove
+      type: string
+      default: 'false'
+      description: true auto-approves the deploy and upgrade ApprovalTasks in phase run when the browser step succeeds (approval-teardown stays manual)
   results:
     - name: outcome
       description: >-
-        deployed, inspection-finished, edge-node-deleted, nothing-to-delete,
-        handed-over, skipped-hub or failed
+        deployed, upgraded, nothing-to-upgrade, inspection-finished,
+        edge-node-deleted, nothing-to-delete, handed-over, skipped-hub or failed
+    - name: deployOutcome
+      description: "Deploy part outcome (deployed, handed-over, failed, or not-run)"
+    - name: upgradeOutcome
+      description: "Upgrade part outcome (upgraded, nothing-to-upgrade, handed-over, failed, or not-run)"
+    - name: teardownOutcome
+      description: "Teardown part outcome (edge-node-deleted, nothing-to-delete, handed-over, failed, or not-run)"
   workspaces:
     - name: source
       description: >-
@@ -177,6 +240,20 @@ spec:
           value: $(workspaces.source.bound)
         - name: SAP_BROWSER_SOURCE
           value: $(workspaces.source.path)
+        - name: SAP_BROWSER_SLACK_NOTIFY
+          value: $(params.slackNotify)
+        - name: SAP_BROWSER_SLACK_WEBHOOK
+          valueFrom:
+            secretKeyRef:
+              name: slack-webhook
+              key: webhook-url
+              optional: true
+        - name: SAP_BROWSER_SLACK_MEMBER_ID
+          valueFrom:
+            configMapKeyRef:
+              name: sap-browser-config
+              key: slackMemberId
+              optional: true
         - name: SAP_BROWSER_ARTIFACTS
           valueFrom:
             configMapKeyRef:
@@ -189,6 +266,12 @@ spec:
           value: $(params.phase)
         - name: SAP_ELM_URL
           value: $(params.elmUrl)
+        - name: SAP_ELM_URL_FROM_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: $(params.elmUrlSecretName)
+              key: url
+              optional: true
         - name: PIPELINE_NAMESPACE
           value: $(context.taskRun.namespace)
         - name: PIPELINE_RUN
@@ -216,6 +299,20 @@ spec:
               fieldPath: spec.serviceAccountName
         - name: S3_PREFIX
           value: restricted-resources/$(params.clusterName)/
+        - name: DEPLOYMENT_NAME_PREFIX
+          value: $(params.deploymentNamePrefix)
+        - name: HIGH_AVAILABILITY
+          value: $(params.highAvailability)
+        - name: SAP_EIC_SOLUTION
+          value: $(params.eicSolution)
+        - name: SAP_EIC_KEY_ALIAS
+          value: $(params.eicKeyAlias)
+        - name: SAP_EIC_INSTALL_VERSION
+          value: $(params.eicInstallVersion)
+        - name: SAP_EIC_UPGRADE_VERSION
+          value: $(params.eicUpgradeVersion)
+        - name: SHARED_FS_STORAGE_CLASS
+          value: $(params.sharedFsStorageClass)
         - name: BUCKET_HOST
           valueFrom:
             configMapKeyRef:
@@ -257,8 +354,22 @@ spec:
           value: $(params.sessionMinutes)
         - name: SAP_BROWSER_LOGIN_MINUTES
           value: $(params.loginMinutes)
+        - name: SAP_MPL_DIAGNOSTIC_SECONDS
+          value: $(params.diagnosticSeconds)
+        - name: SAP_BROWSER_KEEP_ALIVE_MINUTES
+          value: $(params.keepAliveMinutes)
+        - name: SKIP_TEARDOWN
+          value: $(params.skipTeardown)
+        - name: SAP_BROWSER_AUTO_APPROVE
+          value: $(params.autoApprove)
         - name: SAP_BROWSER_RESULT_PATH
           value: $(results.outcome.path)
+        - name: SAP_BROWSER_DEPLOY_OUTCOME_PATH
+          value: $(results.deployOutcome.path)
+        - name: SAP_BROWSER_UPGRADE_OUTCOME_PATH
+          value: $(results.upgradeOutcome.path)
+        - name: SAP_BROWSER_TEARDOWN_OUTCOME_PATH
+          value: $(results.teardownOutcome.path)
       volumeMounts:
         - name: browser-runtime
           mountPath: /tmp
@@ -268,14 +379,39 @@ spec:
         #!/usr/bin/env bash
         set -euo pipefail
 
-        # roks-pipeline.mjs writes the outcome and never fails. Whatever else
-        # goes wrong (display crash, missing entry point, killed browser), this
-        # step still exits 0: a failed task would stop the PipelineRun and
-        # block the manual path and teardown-roks.
+        # The ELM URL names the SAP tenant: when the elmUrl param is empty it
+        # comes from the Secret elmUrlSecretName (key url).
+        if [[ -z "${SAP_ELM_URL:-}" ]]; then
+          export SAP_ELM_URL="${SAP_ELM_URL_FROM_SECRET:-}"
+        fi
+        unset SAP_ELM_URL_FROM_SECRET
+        if [[ "${SAP_BROWSER_SLACK_NOTIFY:-false}" != true ]]; then
+          unset SAP_BROWSER_SLACK_WEBHOOK SAP_BROWSER_SLACK_MEMBER_ID
+        fi
         dumb-init -- bash "${SAP_BROWSER_ENTRYPOINT:-/opt/sap-browser/entrypoint.sh}" || true
 
         if [[ ! -s "$(results.outcome.path)" ]]; then
-          echo "SAP browser task reported no outcome: failed. The pipeline run continues on the manual path."
+          echo "SAP browser task reported no outcome."
           printf 'failed' > "$(results.outcome.path)"
+        fi
+        if [[ ! -s "$(results.deployOutcome.path)" ]]; then
+          if [[ "${SAP_BROWSER_PHASE:-deploy}" == "deploy" || "${SAP_BROWSER_PHASE:-}" == "run" ]]; then
+            printf 'failed' > "$(results.deployOutcome.path)"
+          else
+            printf 'not-run' > "$(results.deployOutcome.path)"
+          fi
+        fi
+        if [[ ! -s "$(results.upgradeOutcome.path)" ]]; then
+          printf 'not-run' > "$(results.upgradeOutcome.path)"
+        fi
+        if [[ ! -s "$(results.teardownOutcome.path)" ]]; then
+          printf 'not-run' > "$(results.teardownOutcome.path)"
+        fi
+        # A completed approval alone cannot authorize skipping automatic cleanup.
+        if [[ "${SAP_BROWSER_MODE:-}" == auto && "${SAP_BROWSER_PHASE:-}" == run && "${SKIP_TEARDOWN:-false}" != true ]]; then
+          case "$(<"$(results.teardownOutcome.path)")" in
+            edge-node-deleted|nothing-to-delete) ;;
+            *) echo "SAP cleanup unconfirmed. Refusing cluster teardown." >&2; exit 1 ;;
+          esac
         fi
         exit 0

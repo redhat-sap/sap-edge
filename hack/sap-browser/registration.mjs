@@ -54,11 +54,14 @@ export async function fillRegistration(page, { clusterName, mainNamespace = 'edg
   await advance(page, 'Step 2', replicate);
   await setCheckbox(page, 'Replicate Container Images', Boolean(registry));
   if (registry) {
-    await page.getByRole('textbox', { name: 'Local Container Registry URL', exact: true }).fill(registry.url);
+    const registryUrl = registry.url || `${registry.server}/${registry.namespace}`;
+    await page.getByRole('textbox', { name: 'Local Container Registry URL', exact: true }).fill(registryUrl);
     await page.getByRole('textbox', { name: 'Username', exact: true }).fill(registry.username);
     await page.getByRole('textbox', { name: 'Password', exact: true }).fill(registry.password);
-    await setCheckbox(page, 'Non-Trusted Certificate', true);
-    await page.getByRole('button', { name: 'Certificate with Public Key', exact: true }).setInputFiles(registry.caCertificateFile);
+    await setCheckbox(page, 'Non-Trusted Certificate', Boolean(registry.caCertificateFile));
+    if (registry.caCertificateFile) {
+      await page.getByRole('button', { name: 'Certificate with Public Key', exact: true }).setInputFiles(registry.caCertificateFile);
+    }
   }
 
   const proxy = page.getByRole('checkbox', { name: 'Enable HTTP Proxy', exact: true });

@@ -138,28 +138,68 @@ spec:
     # --- SAP browser automation (optional) ---
     - name: sapBrowserMode
       type: string
-      description: "Optional Playwright browser for the ELM steps: disabled (default; everything by hand), inspect (log in, then record the ELM screens with Playwright Inspector) or auto (Playwright runs the ELM steps; until the screens are mapped it hands over to you at once). Needs the taskRunSpecs of the run file; the approvals stay"
+      description: "Optional Playwright browser for the ELM and Integration Suite steps: disabled (default; everything by hand), inspect (log in, then record the screens with Playwright Inspector) or auto (Playwright adds the Edge Node, puts the zips into the S3 folders, deploys EIC and the test iFlows, and deletes the Edge Node at teardown. Unconfirmed cleanup blocks cluster destruction). Needs the taskRunSpecs of the run file"
       default: "disabled"
     - name: sapBrowserImage
       type: string
-      description: "SAP browser runner image built from hack/sap-browser/Containerfile; empty (default) skips the browser tasks like sapBrowserMode disabled"
+      description: "SAP browser runner image to use as is; empty (default): sap-browser-image builds it from hack/sap-browser/Containerfile when its content-hash tag is missing"
       default: ""
     - name: sapElmUrl
       type: string
-      description: "Direct SAP Edge Lifecycle Management HTTPS URL; required when the browser tasks run (sapBrowserMode not disabled and sapBrowserImage set; an empty sapBrowserImage skips them)"
+      description: "Direct SAP Edge Lifecycle Management HTTPS URL; defaults to the url key of Secret sap-elm-url"
       default: ""
+    - name: sapBrowserHA
+      type: string
+      description: "Register the Edge Node as highly available in ELM"
+      default: "false"
     - name: sapBrowserSessionMinutes
       type: string
-      description: "Limit of each browser session (deploy, teardown) including login, pipeline waits and hand-over (1-240 minutes)"
-      default: "180"
+      description: "Optional upper bound in minutes for the browser session (1-20160); empty (default): no extra bound, runs until the teardown part ends or the run stops"
+      default: ""
     - name: sapBrowserLoginMinutes
       type: string
-      description: "Limit for the interactive OpenShift and SAP login within a browser session"
-      default: "30"
+      description: "Optional limit in minutes for the interactive OpenShift and SAP login; empty (default): no extra bound, waits until login finishes or the run stops"
+      default: ""
+    - name: sapMplDiagnosticSeconds
+      type: string
+      description: "Seconds to monitor MPL diagnostics before Stop when shared storage is configured (1-600)"
+      default: "5"
+    - name: sapBrowserKeepAliveMinutes
+      type: string
+      description: "Minutes between ELM keep-alive checks in a separate tab while idle in the single browser session (1-1440)"
+      default: "10"
     - name: oauthProxyImage
       type: string
-      description: "OpenShift OAuth proxy image that protects the browser Route"
-      default: "image-registry.openshift-image-registry.svc:5000/openshift/oauth-proxy:v4.4"
+      description: "OpenShift OAuth proxy image that protects the browser Route (registry.redhat.io: the pipeline cluster may have no internal image registry)"
+      default: "registry.redhat.io/openshift4/ose-oauth-proxy-rhel9:v4.20"
+    - name: sapEicSolution
+      type: string
+      description: "Solution the browser selects in ELM for the EIC deployment"
+      default: "Edge Integration Cell (dev)"
+    - name: sapEicKeyAlias
+      type: string
+      description: "Default virtual host key alias of the EIC deployment"
+      default: "slv-ic"
+    - name: sapEicInstallVersion
+      type: string
+      description: "EIC version the browser deploys: exact X.Y.Z, X.Y or auto, or empty (ELM preselected)"
+      default: ""
+    - name: sapEicUpgradeVersion
+      type: string
+      description: "EIC version for Round 2 upgrade: exact X.Y.Z, X.Y or auto, or empty (none unless sapEicInstallVersion is X.Y or auto)"
+      default: ""
+    - name: sapBrowserSlackNotify
+      type: string
+      description: "Send SAP browser reminders to Slack when set to \"true\""
+      default: "false"
+    - name: sapBrowserAutoApprove
+      type: string
+      description: "When sapBrowserMode is auto, automatically approve approval-elm-eic-iflow-deployed and approval-second-test-round once ready (approval-teardown remains manual)"
+      default: "true"
+    - name: sapSharedFsStorageClass
+      type: string
+      description: "Shared file system StorageClass for EIC on ROKS (empty disables shared storage)"
+      default: "ibmc-vpc-file-500-iops"
   workspaces:
     - name: source
   tasks:
@@ -174,6 +214,20 @@ spec:
           value: "0"  # Full clone to ensure all refs are available
       workspaces:
         - name: output
+          workspace: source
+
+    - name: sap-browser-image
+      runAfter: [fetch-repository]
+      taskRef: { name: sap-browser-image }
+      params:
+        - name: skip
+          value: $(params.skipEicValidation)
+        - name: mode
+          value: $(params.sapBrowserMode)
+        - name: image
+          value: $(params.sapBrowserImage)
+      workspaces:
+        - name: source
           workspace: source
 
     # =============================================
@@ -255,22 +309,20 @@ spec:
     # =============================================
     # SAP browser automation (optional, sapBrowserMode)
     # =============================================
-    # sap-browser-deploy and sap-browser-teardown are skipped by their own
-    # `when` (sapBrowserMode disabled, or no sapBrowserImage: a pod without an
-    # image would fail the run), which does not block the tasks after them.
-    # sap-browser-access has no `when` because sap-browser-deploy consumes its
-    # result; with the browser off it does nothing. The browser step always
-    # exits 0 and reports its outcome in a result, so the manual path and
-    # teardown-roks continue after any failure inside the browser (pod-level
-    # failures still fail the task). No retries: a rerun could repeat SAP
-    # actions. No task timeout: a timed-out task would fail the run; each
-    # session ends on its own after sapBrowserSessionMinutes.
+    # sap-browser-session and wait-sap-browser-deploy are skipped by their own
+    # `when` (skipElmValidation/skipEicValidation true, sapBrowserMode disabled,
+    # or empty runner image), which does not block the tasks after them.
+    # sap-browser-image and sap-browser-access have no `when` because later
+    # tasks consume their results; with the browser off they do nothing. In
+    # automatic chained mode (phase run), roks-sap-browser requires confirmed
+    # ELM cleanup before teardown-roks can destroy the cluster. No retries: a
+    # rerun could repeat SAP actions.
 
     # Grant the runner ServiceAccount get on this run's three Secrets and read
     # the cluster's Edge Node ID label before any zip of this run is applied
     # (apply-elm-resources runs after it; nothing to do when the browser is off)
     - name: sap-browser-access
-      runAfter: [validate-and-get-access]
+      runAfter: [validate-and-get-access, sap-browser-image]
       taskRef: { name: roks-sap-browser-access }
       params:
         - name: clusterName
@@ -278,21 +330,29 @@ spec:
         - name: mode
           value: $(params.sapBrowserMode)
         - name: browserImage
-          value: $(params.sapBrowserImage)
+          value: $(tasks.sap-browser-image.results.image)
       workspaces:
         - name: source
           workspace: source
 
-    # Deploy session (Route link in the log): add the Edge Node, put the ELM
-    # zip into elm/, wait for the restricted kubeconfig, set up the Embedded
-    # Cloud Connector, deploy EIC and put its zip into edge-icell/
-    - name: sap-browser-deploy
-      runAfter: [sap-browser-access, registry-access]
+    # Single chained browser session (Route link in the log): add the Edge
+    # Node, put the ELM zip into elm/, wait for the restricted kubeconfig, set
+    # up the Embedded Cloud Connector, deploy EIC and put its zip into
+    # edge-icell/, wait for Round 2 optional upgrade, run MPL diagnostics, and
+    # remove the EIC deployment and Edge Node after approval-teardown.
+    - name: sap-browser-session
+      runAfter: [sap-browser-access, registry-access, prepare-restricted-resources-prefix]
       when:
+        - input: $(params.skipElmValidation)
+          operator: in
+          values: ["false"]
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
         - input: $(params.sapBrowserMode)
           operator: notin
           values: [disabled]
-        - input: $(params.sapBrowserImage)
+        - input: $(tasks.sap-browser-image.results.image)
           operator: notin
           values: [""]
       taskRef: { name: roks-sap-browser }
@@ -300,9 +360,9 @@ spec:
         - name: mode
           value: $(params.sapBrowserMode)
         - name: phase
-          value: deploy
+          value: run
         - name: runnerImage
-          value: $(params.sapBrowserImage)
+          value: $(tasks.sap-browser-image.results.image)
         - name: oauthProxyImage
           value: $(params.oauthProxyImage)
         - name: elmUrl
@@ -313,6 +373,20 @@ spec:
           value: $(context.pipelineRun.uid)
         - name: clusterName
           value: $(params.clusterName)
+        - name: deploymentNamePrefix
+          value: "pr-$(params.pullRequestNumber)"
+        - name: eicSolution
+          value: $(params.sapEicSolution)
+        - name: eicKeyAlias
+          value: $(params.sapEicKeyAlias)
+        - name: eicInstallVersion
+          value: $(params.sapEicInstallVersion)
+        - name: eicUpgradeVersion
+          value: $(params.sapEicUpgradeVersion)
+        - name: sharedFsStorageClass
+          value: $(params.sapSharedFsStorageClass)
+        - name: highAvailability
+          value: $(params.sapBrowserHA)
         - name: obcName
           value: $(params.obcName)
         - name: roksCredentialsSecretName
@@ -325,12 +399,50 @@ spec:
           value: $(params.sapBrowserSessionMinutes)
         - name: loginMinutes
           value: $(params.sapBrowserLoginMinutes)
+        - name: diagnosticSeconds
+          value: $(params.sapMplDiagnosticSeconds)
+        - name: keepAliveMinutes
+          value: $(params.sapBrowserKeepAliveMinutes)
+        - name: slackNotify
+          value: $(params.sapBrowserSlackNotify)
+        - name: autoApprove
+          value: $(params.sapBrowserAutoApprove)
       # Only the helper code: the rest of the workspace (e.g. the cluster-admin
       # kubeconfig) stays out of the pod with the shared browser
       workspaces:
         - name: source
           workspace: source
           subPath: hack/sap-browser
+
+    # Unblock approval-elm-eic-iflow-deployed once sap-browser-session finishes
+    # its deploy part (writes .browser/deploy-outcome.json).
+    - name: wait-sap-browser-deploy
+      runAfter: [sap-browser-access, registry-access, prepare-restricted-resources-prefix]
+      when:
+        - input: $(params.skipElmValidation)
+          operator: in
+          values: ["false"]
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+        - input: $(params.sapBrowserMode)
+          operator: notin
+          values: [disabled]
+        - input: $(tasks.sap-browser-image.results.image)
+          operator: notin
+          values: [""]
+      taskRef: { name: hcp-wait-sap-browser-deploy }
+      params:
+        - name: obcName
+          value: $(params.obcName)
+        - name: s3Prefix
+          value: restricted-resources/$(params.clusterName)/
+        - name: pipelineRun
+          value: $(context.pipelineRun.name)
+        - name: pipelineRunUID
+          value: $(context.pipelineRun.uid)
+        - name: browserTaskName
+          value: sap-browser-session
 
     # =============================================
     # OSSM3 Restricted-Access Setup
@@ -567,14 +679,45 @@ spec:
         - name: source
           workspace: source
 
+    # Apply the documented IBM Cloud File Storage for VPC shared-pvc permission
+    # workaround (docs/eic-on-roks.md) once EIC binds edge-icell/shared-pvc.
+    - name: fix-shared-fs-permissions
+      runAfter: [configure-mesh-eic]
+      when:
+        - input: $(params.skipElmValidation)
+          operator: in
+          values: ["false"]
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+        - input: $(params.sapSharedFsStorageClass)
+          operator: notin
+          values: [""]
+        - input: $(params.sapBrowserMode)
+          operator: in
+          values: [auto]
+      taskRef: { name: roks-fix-shared-fs-permissions }
+      params:
+        - name: clusterName
+          value: $(params.clusterName)
+        - name: sharedFsStorageClass
+          value: $(params.sapSharedFsStorageClass)
+        - name: pipelineRun
+          value: $(context.pipelineRun.name)
+        - name: browserTaskName
+          value: sap-browser-session
+      workspaces:
+        - name: source
+          workspace: source
+
     # =============================================
     # Manual ELM/EIC Deployment + Tests
     # =============================================
 
-    # Manual approval gate after OSSM3 setup, ICR registry access and the
-    # optional browser deploy session (no `when`)
+    # Approval gate after OSSM3 setup, ICR registry access, shared-pvc
+    # permission workaround, and the optional browser deploy part
     - name: approval-elm-eic-iflow-deployed
-      runAfter: [configure-mesh-eic, registry-access, sap-browser-deploy]
+      runAfter: [configure-mesh-eic, registry-access, wait-sap-browser-deploy, fix-shared-fs-permissions]
       when:
         - input: $(params.skipEicValidation)
           operator: in
@@ -591,6 +734,7 @@ spec:
             - kubeadmin
             - kube:admin
             - system:admin
+            - "system:serviceaccount:$(context.pipelineRun.namespace):roks-sap-browser-runner"
         - name: description
           value: |
             ROKS cluster (Red Hat OpenShift on IBM Cloud), IBM Cloud Container Registry access, IBM Cloud Databases and OSSM3 restricted-access setup are complete. ELM registration and EIC deployment happened before this gate (the pipeline applied the restricted-resources zips in two passes: ELM first, then EIC after the restricted kubeconfig was generated).
@@ -810,6 +954,7 @@ spec:
             - kubeadmin
             - kube:admin
             - system:admin
+            - "system:serviceaccount:$(context.pipelineRun.namespace):roks-sap-browser-runner"
         - name: description
           value: |
             First round of endpoint tests completed successfully.
@@ -1089,7 +1234,8 @@ spec:
             With sapBrowserMode disabled, then delete every Edge Integration Cell
             deployment of this cluster in ELM (Operations > Delete) and remove its Edge
             Node (Remove, confirm with the node name); with the browser on,
-            sap-browser-teardown does this after you approve.
+            sap-browser-session deletes them after you approve (and runs MPL
+            diagnostics on shared storage for $(params.sapMplDiagnosticSeconds) seconds).
 
             Cluster: $(params.clusterName) (ROKS, IBM Cloud region $(params.ibmcloudRegion), resource group $(params.ibmcloudResourceGroup))
 
@@ -1100,63 +1246,22 @@ spec:
         - name: timeout
           value: '336h'
 
-    # Optional teardown session after approval (second login): delete the
-    # Edge Node in ELM. teardown-roks (finally) runs after it whatever its
-    # outcome.
-    - name: sap-browser-teardown
-      runAfter: [approval-teardown]
-      when:
-        - input: $(params.sapBrowserMode)
-          operator: notin
-          values: [disabled]
-        - input: $(params.sapBrowserImage)
-          operator: notin
-          values: [""]
-      taskRef: { name: roks-sap-browser }
-      params:
-        - name: mode
-          value: $(params.sapBrowserMode)
-        - name: phase
-          value: teardown
-        - name: runnerImage
-          value: $(params.sapBrowserImage)
-        - name: oauthProxyImage
-          value: $(params.oauthProxyImage)
-        - name: elmUrl
-          value: $(params.sapElmUrl)
-        - name: pipelineRun
-          value: $(context.pipelineRun.name)
-        - name: pipelineRunUID
-          value: $(context.pipelineRun.uid)
-        - name: clusterName
-          value: $(params.clusterName)
-        - name: obcName
-          value: $(params.obcName)
-        - name: roksCredentialsSecretName
-          value: $(params.roksCredentialsSecretName)
-        - name: hubKubeconfigSecretName
-          value: $(params.hubKubeconfigSecretName)
-        - name: sessionMinutes
-          value: $(params.sapBrowserSessionMinutes)
-        - name: loginMinutes
-          value: $(params.sapBrowserLoginMinutes)
-      # Only the helper code: the rest of the workspace (e.g. the cluster-admin
-      # kubeconfig) stays out of the pod with the shared browser
-      workspaces:
-        - name: source
-          workspace: source
-          subPath: hack/sap-browser
-
   finally:
-    # Teardown after the teardown approval, and after the optional browser
-    # teardown session whatever its result (finally runs once every task is
-    # done). Skipped when approval-teardown did not succeed (rejected, or not
-    # reached because the run failed earlier).
+    # Teardown after the teardown approval and confirmed browser cleanup (when
+    # auto mode runs). Skipped when approval-teardown did not succeed, when
+    # sap-browser-session failed to confirm ELM cleanup, or when a missing
+    # image skipped expected automatic cleanup.
     - name: teardown-roks
       when:
         - input: "$(tasks.approval-teardown.status)"
           operator: in
           values: ["Succeeded"]
+        - input: "$(tasks.sap-browser-session.status)"
+          operator: in
+          values: ["Succeeded", "None"]
+        - input: "$(params.sapBrowserMode)/$(params.skipElmValidation)/$(params.skipEicValidation)/$(tasks.sap-browser-image.results.image)"
+          operator: notin
+          values: ["auto/false/false/"]
       taskRef: { name: roks-teardown }
       params:
         - name: clusterName

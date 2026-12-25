@@ -274,6 +274,11 @@ spec:
         add_value cluster-name "${CLUSTER_NAME}"
         add_value cluster-id "$(output_value cluster_id)"
         add_value api-url "${API_SERVER_URL}"
+        INGRESS_DOMAIN=$(output_value ingress_hostname)
+        if [[ -z "${INGRESS_DOMAIN}" ]]; then
+          INGRESS_DOMAIN=$("${TOKEN_OC[@]}" get ingresscontroller default -n openshift-ingress-operator -o jsonpath='{.status.domain}' 2>/dev/null || true)
+        fi
+        add_value ingress-domain "${INGRESS_DOMAIN}"
 
         POSTGRES_HOST=$(output_value postgres_host)
         if [[ -n "${POSTGRES_HOST}" ]]; then

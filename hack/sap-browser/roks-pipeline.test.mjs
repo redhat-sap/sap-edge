@@ -34,12 +34,23 @@ function environment(directory, overrides = {}) {
     PIPELINE_RUN: 'roks-run-1',
     PIPELINE_RUN_UID: 'run-uid-1',
     CLUSTER_NAME: 'roks-c1',
-    POD_NAME: 'roks-run-1-sap-browser-deploy-pod',
+    POD_NAME: 'roks-run-1-sap-browser-session-pod',
     POD_UID: 'pod-uid-1',
-    TASKRUN_NAME: 'roks-run-1-sap-browser-deploy',
+    TASKRUN_NAME: 'roks-run-1-sap-browser-session',
     RUNNER_SERVICE_ACCOUNT: 'roks-sap-browser-runner',
     POD_SERVICE_ACCOUNT: 'roks-sap-browser-runner',
     S3_PREFIX: 'restricted-resources/roks-c1/',
+    DEPLOYMENT_NAME_PREFIX: 'pr-7',
+    HIGH_AVAILABILITY: 'false',
+    SAP_EIC_SOLUTION: 'Edge Integration Cell (dev)',
+    SAP_EIC_KEY_ALIAS: 'slv-ic',
+    SAP_EIC_INSTALL_VERSION: '',
+    SAP_EIC_UPGRADE_VERSION: '',
+    SHARED_FS_STORAGE_CLASS: 'ibmc-vpc-file-500-iops',
+    SAP_MPL_DIAGNOSTIC_SECONDS: '5',
+    SAP_BROWSER_KEEP_ALIVE_MINUTES: '10',
+    SKIP_TEARDOWN: 'false',
+    SAP_BROWSER_AUTO_APPROVE: 'true',
     BUCKET_HOST: 's3.openshift-storage.svc',
     BUCKET_PORT: '443',
     BUCKET_NAME: 'roks-bucket-1',
@@ -50,6 +61,9 @@ function environment(directory, overrides = {}) {
     HUB_KUBECONFIG_SECRET_NAME: '',
     SAP_BROWSER_SESSION_DIR: directory,
     SAP_BROWSER_RESULT_PATH: join(directory, 'outcome'),
+    SAP_BROWSER_DEPLOY_OUTCOME_PATH: join(directory, 'deploy-outcome'),
+    SAP_BROWSER_UPGRADE_OUTCOME_PATH: join(directory, 'upgrade-outcome'),
+    SAP_BROWSER_TEARDOWN_OUTCOME_PATH: join(directory, 'teardown-outcome'),
     ...overrides,
   };
 }
@@ -85,7 +99,15 @@ function harness(overrides = {}) {
   };
   browser.newContext = overrides.newContext ?? (async () => context);
   const s3 = { list: async () => [], get: async () => {}, put: async () => {} };
-  const inputs = { clusterName: 'roks-c1', pipelineRun: 'roks-run-1', registry: {}, attachments: {} };
+  const inputs = {
+    clusterName: 'roks-c1',
+    pipelineRun: 'roks-run-1',
+    ingressDomain: 'c1.eu-de.containers.appdomain.cloud',
+    postgres: { host: 'pg.example.test', port: '31234', database: 'ibmclouddb', username: 'admin', password: 'pg-secret-value' },
+    redis: { host: 'redis.example.test', port: '31235', username: 'admin', password: 'redis-secret-value' },
+    registry: { server: 'de.icr.io', namespace: 'roks-c1', username: 'iamapikey', password: 'registry-secret-value' },
+    attachments: { postgresCA: 'pg-ca-pem', redisCA: 'redis-ca-pem' },
+  };
   const deps = {
     client: {
       async get(kind, name) { calls.push(['client.get', kind, name]); return { kind, name }; },
@@ -158,14 +180,14 @@ test('rejects_prefix_mismatch', async () => folderTest(async (directory) => {
 }));
 
 test('rejects_long_session', async () => folderTest(async (directory) => {
-  assert.throws(() => roksPipelineOptions(environment(directory, { SAP_BROWSER_SESSION_MINUTES: '241' })), SetupError);
+  assert.throws(() => roksPipelineOptions(environment(directory, { SAP_BROWSER_SESSION_MINUTES: '20161' })), SetupError);
   assert.throws(() => roksPipelineOptions(environment(directory, { SAP_BROWSER_SESSION_MINUTES: '0' })), SetupError);
   assert.throws(() => roksPipelineOptions(environment(directory, {
     SAP_BROWSER_SESSION_MINUTES: '20', SAP_BROWSER_LOGIN_MINUTES: '21',
   })), SetupError);
   const defaults = roksPipelineOptions(environment(directory));
-  assert.equal(defaults.sessionMinutes, 180);
-  assert.equal(defaults.loginMinutes, 30);
+  assert.equal(defaults.sessionMinutes, null);
+  assert.equal(defaults.loginMinutes, null);
   assert.equal(roksPipelineOptions(environment(directory, { SAP_BROWSER_SESSION_MINUTES: '240' })).sessionMinutes, 240);
 }));
 
@@ -179,6 +201,14 @@ test('options_validation', async () => folderTest(async (directory) => {
   rejects({ SAP_ELM_URL: 'http://elm.example.com/' }, /HTTPS/);
   rejects({ SAP_ELM_URL: 'https://user:pw@elm.example.com/' }, /credentials/);
   rejects({ CLUSTER_NAME: 'Bad_Name' }, /CLUSTER_NAME/);
+  rejects({ DEPLOYMENT_NAME_PREFIX: 'bad' }, /DEPLOYMENT_NAME_PREFIX/);
+  rejects({ SAP_EIC_KEY_ALIAS: '' }, /SAP_EIC_KEY_ALIAS/);
+  rejects({ SHARED_FS_STORAGE_CLASS: 'BAD CLASS' }, /SHARED_FS_STORAGE_CLASS/);
+  rejects({ SAP_MPL_DIAGNOSTIC_SECONDS: '0' }, /SAP_MPL_DIAGNOSTIC_SECONDS/);
+  rejects({ SAP_BROWSER_KEEP_ALIVE_MINUTES: '0' }, /SAP_BROWSER_KEEP_ALIVE_MINUTES/);
+  rejects({ HIGH_AVAILABILITY: 'yes' }, /HIGH_AVAILABILITY/);
+  rejects({ SAP_BROWSER_AUTO_APPROVE: 'yes' }, /SAP_BROWSER_AUTO_APPROVE/);
+  rejects({ SKIP_TEARDOWN: 'yes' }, /SKIP_TEARDOWN/);
   rejects({ POD_UID: '' }, /POD_UID/);
   rejects({ PWDEBUG: '1' }, /debug/i);
   rejects({ DEBUG: 'pw:api' }, /debug/i);
@@ -186,7 +216,7 @@ test('options_validation', async () => folderTest(async (directory) => {
   rejects({ AWS_SECRET_ACCESS_KEY: '' }, /AWS_SECRET_ACCESS_KEY/);
   rejects({ BUCKET_PORT: '99999' }, /BUCKET_PORT/);
   rejects({ POD_SERVICE_ACCOUNT: '' }, /POD_SERVICE_ACCOUNT/);
-  // The admin password and bucket are only needed when the deploy flow runs.
+  // The admin password and bucket are not needed for inspect or standalone teardown without bucket.
   for (const overrides of [{ SAP_BROWSER_MODE: 'inspect' }, { SAP_BROWSER_PHASE: 'teardown' }]) {
     const options = roksPipelineOptions(environment(directory, {
       ...overrides, POSTGRES_ADMIN_PASSWORD: '', AWS_SECRET_ACCESS_KEY: '', BUCKET_HOST: '',
@@ -265,9 +295,7 @@ test('inspect_outcome', async () => folderTest(async (directory) => {
   assert.ok(!h.calls.some((call) => call[0] === 'deploy' || call[0] === 'teardown' || call[0] === 'loadRoksInputs'));
   // Login checks: ELM origin, then the Edge Nodes heading.
   assert.ok(h.calls.some((call) => call[0] === 'goto' && call[1] === ELM && call[2] === 'domcontentloaded'));
-  assert.ok(h.calls.includes('login-url'));
   assert.ok(h.calls.some((call) => call[0] === 'login-heading' && call[2] === 'Edge Nodes'));
-  assert.ok(h.calls.indexOf('pause') > h.calls.indexOf('login-url'));
   assert.equal(await readFile(join(directory, 'outcome'), 'utf8'), 'inspection-finished');
 }));
 
@@ -293,7 +321,11 @@ test('auto_deploy_outcome', async () => folderTest(async (directory) => {
   const { ctx } = seen;
   assert.equal(ctx.page, h.page);
   assert.equal(ctx.steps, h.deps.steps);
-  assert.equal(ctx.inputs, h.inputs);
+  assert.equal(ctx.inputs.clusterName, h.inputs.clusterName);
+  assert.equal(ctx.inputs.highAvailability, false);
+  assert.equal(ctx.inputs.proxy, false);
+  assert.equal(ctx.inputs.registry.url, 'de.icr.io/roks-c1');
+  assert.equal(ctx.inputs.registry.caCertificateFile, undefined);
   assert.equal(ctx.clusterEdgeNodeId, 'unknown');
   assert.equal(ctx.s3, h.s3);
   assert.equal(ctx.s3Prefix, 'restricted-resources/roks-c1/');
@@ -313,9 +345,9 @@ test('auto_deploy_outcome', async () => folderTest(async (directory) => {
   const [, routeOptions] = h.calls.find((call) => call[0] === 'openRoute');
   assert.deepEqual(routeOptions, {
     name: 'sapb-roks-c1',
-    podName: 'roks-run-1-sap-browser-deploy-pod',
+    podName: 'roks-run-1-sap-browser-session-pod',
     podUID: 'pod-uid-1',
-    taskRunName: 'roks-run-1-sap-browser-deploy',
+    taskRunName: 'roks-run-1-sap-browser-session',
     serviceAccount: 'roks-sap-browser-runner',
   });
   assert.ok(h.logs.includes(`Open ${ROUTE_URL}, log in to OpenShift, then log in to SAP in the browser shown.`));
@@ -357,7 +389,7 @@ test('auto_deploy_outcome', async () => folderTest(async (directory) => {
 test('auto_teardown_outcome', async () => folderTest(async (directory) => {
   for (const result of ['edge-node-deleted', 'nothing-to-delete']) {
     const h = harness({ flows: { async teardown(ctx) { h.calls.push(['teardown', ctx]); return result; } } });
-    const env = environment(directory, { SAP_BROWSER_PHASE: 'teardown', POSTGRES_ADMIN_PASSWORD: '' });
+    const env = environment(directory, { SAP_BROWSER_PHASE: 'teardown', POSTGRES_ADMIN_PASSWORD: '', BUCKET_HOST: '' });
     assert.equal(await main(env, h.deps), result);
     const [, ctx] = h.calls.find((call) => call[0] === 'teardown');
     assert.equal(ctx.page, h.page);
@@ -429,7 +461,7 @@ test('route_closed_on_every_path', async () => folderTest(async (directory) => {
       overrides: { flows: { deploy: async () => 'registration-reviewed' } } },
     'flow failure': { expected: 'handed-over', finish: true,
       overrides: { flows: { deploy: async () => { throw new SetupError('step failed'); } } } },
-    'login timeout': { expected: 'failed',
+    'login timeout': { expected: 'failed', env: { SAP_BROWSER_LOGIN_MINUTES: '1', SAP_BROWSER_SESSION_MINUTES: '5' },
       overrides: { page: { waitForURL: async () => { throw new Error('Timeout 1800000ms exceeded'); } } } },
     'wrong tenant': { expected: 'failed', overrides: { page: { url: () => 'https://other.example.com/' } } },
     'pause error': { expected: 'failed', env: { SAP_BROWSER_MODE: 'inspect' },
@@ -601,12 +633,13 @@ test('diagnose_prints_nothing_without_playwright_details', () => {
 });
 
 test('session_limit_from_profile', async () => folderTest(async (directory) => {
-  assert.equal(roksProfile.sessionLimitMinutes, 240);
+  assert.equal(roksProfile.sessionLimitMinutes, null);
+  assert.equal(roksProfile.maxSessionMinutes, 20160);
   const h = harness();
-  assert.equal(await main(environment(directory, { SAP_BROWSER_SESSION_MINUTES: '241' }), h.deps), 'failed');
+  assert.equal(await main(environment(directory, { SAP_BROWSER_SESSION_MINUTES: '20161' }), h.deps), 'failed');
   assert.equal(count(h.calls, 'launch'), 0);
   assert.ok(!h.calls.some((call) => call[0] === 'openRoute' || call[0] === 'loadRoksInputs'));
-  assert.ok(h.logs.includes('Session must be 1-240 minutes; login time must fit inside the session.'), h.logs.join('\n'));
+  assert.ok(h.logs.includes('Session must be 1-20160 minutes; login time must fit inside the session.'), h.logs.join('\n'));
 
   // The session enforces the profile's limit even when the options accept more.
   const strict = harness();
@@ -619,26 +652,58 @@ test('session_limit_from_profile', async () => folderTest(async (directory) => {
     { ...profile, loadInputs: async () => fits.inputs }), 'deployed');
 }));
 
-test('roks_deploy_hands_over_at_eic', async () => folderTest(async (directory) => {
-  const calls = [];
+test('roks_load_cells_maps_external_services_and_ca_files', async () => folderTest(async (directory) => {
   const s3 = memoryS3();
+  let seenCells;
+  let pgCaContent;
+  let redisCaContent;
+  let pgCaMode;
+  let redisCaMode;
   const h = harness({
-    flows: { deploy: runDeployFlow },
-    deps: { steps: deploySteps(calls), s3Factory: () => s3 },
+    deps: { s3Factory: () => s3 },
+    flows: {
+      async deploy(ctx) {
+        seenCells = await ctx.loadCells();
+        pgCaContent = await readFile(seenCells[0].files.postgresCA, 'utf8');
+        redisCaContent = await readFile(seenCells[0].files.redisCA, 'utf8');
+        pgCaMode = (await stat(seenCells[0].files.postgresCA)).mode & 0o777;
+        redisCaMode = (await stat(seenCells[0].files.redisCA)).mode & 0o777;
+        return 'deployed';
+      },
+    },
   });
-  const running = main(environment(directory), h.deps);
-  await waitForState(directory, 'failed');
-  await finishSession(directory);
-  assert.equal(await running, 'handed-over');
-  assert.ok(h.logs.includes('EIC form values for edge-icell are not mapped yet; deploy EIC by hand'), h.logs.join('\n'));
-  assert.ok(!calls.includes('deployEic'), 'nothing is deployed');
-  // The flow got through the Edge Node and the Cloud Connector first.
-  assert.deepEqual(JSON.parse(s3.objects.get('restricted-resources/roks-c1/.browser/edge-node.json')), { name: 'roks-c1', elmId: '4711' });
-  assert.equal(s3.objects.get('restricted-resources/roks-c1/elm/restricted-resources-roks-c1-elm.zip'), 'elm-zip');
-  assert.ok(h.calls.some((call) => call[0] === 'runElmInit'));
-  assert.ok(h.calls.some((call) => call[0] === 'waitForPipelineTask' && call[2].pipelineTaskName === 'generate-sa-based-kubeconfig'));
-  assert.ok(h.logs.some((line) => line.includes('restricted-resources/roks-c1/elm/ and restricted-resources/roks-c1/edge-icell/')), h.logs.join('\n'));
-  assertNoSecrets(h.logs);
+  assert.equal(await main(environment(directory), h.deps), 'deployed');
+  assert.equal(seenCells.length, 1);
+  const cell = seenCells[0];
+  assert.equal(cell.component, 'edge-icell');
+  assert.equal(cell.deployment, 'roks-pr7-eic');
+  assert.equal(cell.legacyDeployment, 'pr-7-eic');
+  assert.deepEqual(cell.eic, {
+    solution: 'Edge Integration Cell (dev)',
+    version: '',
+    namespaces: {
+      main: 'edge-icell',
+      secrets: 'edge-icell-secrets',
+      ela: 'edge-icell-ela',
+      services: 'edge-icell-services',
+      gateways: 'istio-gateways',
+    },
+    virtualHost: 'eic.c1.eu-de.containers.appdomain.cloud',
+    keyAlias: 'slv-ic',
+    loadBalancerProvider: 'Other',
+    clientIpPreservation: true,
+    sharedFsStorageClass: 'ibmc-vpc-file-500-iops',
+    servicesDeployment: 'roks-pr7-eic-services',
+    gatewaysDeployment: 'roks-pr7-eic-gateways',
+  });
+  assert.deepEqual(cell.services, {
+    postgres: { host: 'pg.example.test', port: '31234', database: 'ibmclouddb', username: 'admin', password: 'pg-secret-value' },
+    datastore: { type: 'redis', address: 'redis.example.test:31235', mode: 'standalone', username: 'admin', password: 'redis-secret-value', serverName: 'redis.example.test' },
+  });
+  assert.equal(pgCaContent, 'pg-ca-pem');
+  assert.equal(redisCaContent, 'redis-ca-pem');
+  assert.equal(pgCaMode, 0o600);
+  assert.equal(redisCaMode, 0o600);
 }));
 
 test('roks_profile_shape', async () => folderTest(async (directory) => {
@@ -646,20 +711,58 @@ test('roks_profile_shape', async () => folderTest(async (directory) => {
   assert.equal(roksProfile.hub, 'skip');
   assert.equal(roksProfile.leftoverPolicy, 'delete');
   assert.equal(roksProfile.meshTask, 'configure-mesh-eic');
-  const options = roksPipelineOptions(environment(directory));
+  assert.equal(roksProfile.allowChainedRun, true);
+  assert.deepEqual(roksProfile.approvalGates, {
+    deploy: 'approval-elm-eic-iflow-deployed',
+    upgrade: 'approval-second-test-round',
+    upgradeWatcher: 'watch-eic-upgrade-resources',
+    teardown: 'approval-teardown',
+  });
+  const options = roksPipelineOptions(environment(directory, { SAP_BROWSER_PHASE: 'teardown' }));
   assert.deepEqual(roksProfile.handOverFolders(options), ['elm/', 'edge-icell/']);
   const cells = await roksProfile.loadCells(() => { throw new Error('no reads'); }, options, {});
   assert.equal(cells.length, 1);
   assert.equal(cells[0].component, 'edge-icell');
-  assert.equal(cells[0].eic, null);
+  assert.equal(cells[0].deployment, 'roks-pr7-eic');
+  assert.equal(cells[0].eic.sharedFsStorageClass, 'ibmc-vpc-file-500-iops');
 }));
 
 test('phase_from_env', async () => folderTest(async (directory) => {
   assert.equal(roksPipelineOptions(environment(directory, { SAP_BROWSER_PHASE: '' })).phase, 'deploy');
+  assert.equal(roksPipelineOptions(environment(directory, { SAP_BROWSER_PHASE: 'upgrade' })).phase, 'upgrade');
   assert.equal(roksPipelineOptions(environment(directory, { SAP_BROWSER_PHASE: 'teardown' })).phase, 'teardown');
-  // ROKS has no upgrade window.
-  assert.throws(() => roksPipelineOptions(environment(directory, { SAP_BROWSER_PHASE: 'upgrade' })),
-    (error) => error instanceof SetupError && error.message === 'SAP browser phase must be deploy or teardown.');
+  assert.equal(roksPipelineOptions(environment(directory, { SAP_BROWSER_PHASE: 'run' })).phase, 'run');
+  assert.throws(() => roksPipelineOptions(environment(directory, { SAP_BROWSER_PHASE: 'invalid' })),
+    (error) => error instanceof SetupError && error.message === 'SAP browser phase must be deploy, upgrade, teardown or run.');
+}));
+
+test('roks_chained_run_writes_part_outcomes', async () => folderTest(async (directory) => {
+  const s3 = memoryS3();
+  const approvedGates = [];
+  const h = harness({
+    deps: {
+      s3Factory: () => s3,
+      pollMs: 5,
+      waitForApprovalGate: async (read, { approvalTaskName }) => (approvalTaskName === 'approval-teardown' ? 'approved' : 'pending'),
+      approveApprovalGate: async (client, { approvalTaskName }) => {
+        approvedGates.push(approvalTaskName);
+        return 'approved';
+      },
+    },
+    flows: {
+      async deploy() { return 'deployed'; },
+      async upgrade() { return 'upgraded'; },
+      async diagnostics() {},
+      async teardown() { return 'edge-node-deleted'; },
+    },
+  });
+  const outcome = await main(environment(directory, { SAP_BROWSER_PHASE: 'run', SAP_EIC_UPGRADE_VERSION: '8.49.19' }), h.deps);
+  assert.equal(outcome, 'edge-node-deleted');
+  assert.equal(await readFile(join(directory, 'outcome'), 'utf8'), 'edge-node-deleted');
+  assert.equal(await readFile(join(directory, 'deploy-outcome'), 'utf8'), 'deployed');
+  assert.equal(await readFile(join(directory, 'upgrade-outcome'), 'utf8'), 'upgraded');
+  assert.equal(await readFile(join(directory, 'teardown-outcome'), 'utf8'), 'edge-node-deleted');
+  assert.deepEqual(approvedGates, ['approval-elm-eic-iflow-deployed', 'approval-second-test-round']);
 }));
 
 test('session_records_node_in_bucket', async () => folderTest(async (directory) => {
@@ -678,6 +781,7 @@ test('session_records_node_in_bucket', async () => folderTest(async (directory) 
         seen.other = await ctx.readNodeRecord();
         s3.objects.set('restricted-resources/roks-c1/.browser/edge-node.json', 'not json');
         seen.invalid = await ctx.readNodeRecord().catch((error) => error);
+        seen.cellComponents = (await ctx.loadCells()).map((cell) => cell.component);
         return 'deployed';
       },
     },
@@ -692,17 +796,12 @@ test('session_records_node_in_bucket', async () => folderTest(async (directory) 
   assert.equal(ctx.meshTask, 'configure-mesh-eic');
   assert.equal(typeof ctx.waitForLogin, 'function');
   assert.equal(ctx.pollMs, 5);
-  assert.ok(ctx.timeoutMs > 0 && ctx.timeoutMs <= 180 * 60000);
-  assert.deepEqual((await ctx.loadCells()).map((cell) => cell.component), ['edge-icell']);
+  assert.ok(ctx.timeoutMs > 0 && ctx.timeoutMs <= 360 * 60000);
+  assert.deepEqual(seen.cellComponents, ['edge-icell']);
 }));
 
 test('upgrade_and_teardown_ctx', async () => folderTest(async (directory) => {
-  // A profile with an upgrade window (ROKS has none): the session loads the cells and passes the version.
   const s3 = memoryS3();
-  const upgradeProfile = {
-    ...roksProfile,
-    options: (env) => ({ ...roksPipelineOptions(env), phase: 'upgrade', upgradeVersion: '8.49.1' }),
-  };
   const marker = 'restricted-resources/roks-c1/.applied/restricted-resources-roks-c1-eic-8.49.1.zip';
   let markerWaited = false;
   const up = harness({
@@ -720,7 +819,7 @@ test('upgrade_and_teardown_ctx', async () => folderTest(async (directory) => {
       },
     },
   });
-  assert.equal(await runBrowserTask(environment(directory), up.deps, upgradeProfile), 'upgraded');
+  assert.equal(await main(environment(directory, { SAP_BROWSER_PHASE: 'upgrade', SAP_EIC_UPGRADE_VERSION: '8.49.1' }), up.deps), 'upgraded');
   assert.ok(markerWaited);
   const [, upgradeCtx] = up.calls.find((call) => call[0] === 'upgrade');
   assert.equal(upgradeCtx.version, '8.49.1');
@@ -728,9 +827,8 @@ test('upgrade_and_teardown_ctx', async () => folderTest(async (directory) => {
   assert.deepEqual(upgradeCtx.cells.map((cell) => cell.component), ['edge-icell']);
   assert.equal(upgradeCtx.s3, s3);
   assert.equal(typeof upgradeCtx.waitForMarker, 'function');
-  assert.ok(!up.calls.some((call) => call[0] === 'loadRoksInputs'), 'upgrade needs only the cluster name');
 
-  // ROKS teardown has no bucket: no ownership record, so an existing node is handed over.
+  // Standalone ROKS teardown without bucket env vars has no ownership record, so an existing node is handed over.
   const down = harness({
     flows: {
       async teardown(ctx) {
@@ -740,7 +838,7 @@ test('upgrade_and_teardown_ctx', async () => folderTest(async (directory) => {
       },
     },
   });
-  const running = main(environment(directory, { SAP_BROWSER_PHASE: 'teardown' }), down.deps);
+  const running = main(environment(directory, { SAP_BROWSER_PHASE: 'teardown', BUCKET_HOST: '' }), down.deps);
   await waitForState(directory, 'failed');
   await finishSession(directory);
   assert.equal(await running, 'handed-over');

@@ -15,8 +15,11 @@ metadata:
   name: roks-sap-browser-runner
 rules:
   - apiGroups: [tekton.dev]
-    resources: [pipelineruns, taskruns]
+    resources: [pipelineruns, taskruns, customruns]
     verbs: [get]
+  - apiGroups: [openshift-pipelines.org]
+    resources: [approvaltasks]
+    verbs: [get, patch]
   - apiGroups: ['']
     resources: [services]
     verbs: [create, get, delete]

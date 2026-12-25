@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { chromium } from 'playwright';
 import { fillRegistration, reviewRegistration } from './registration.mjs';
@@ -31,6 +34,11 @@ async function fixture(existing = '', { lostStep2Clicks = 0, lostRestrictedClick
     </section>
     <section id="registry" hidden>
       <label><input type="checkbox" id="replicate">Replicate Container Images</label>
+      <label>Local Container Registry URL<input id="registry-url"></label>
+      <label>Username<input id="registry-username"></label>
+      <label>Password<input id="registry-password" type="password"></label>
+      <label><input type="checkbox" id="non-trusted">Non-Trusted Certificate</label>
+      <input id="ca-file" type="file" aria-label="Certificate with Public Key" role="button">
       <button id="step3">Step 3</button>
     </section>
     <section id="proxy" hidden>
@@ -123,4 +131,42 @@ test('fillRegistration fills a custom Main Namespace when supplied', async () =>
     assert.equal(await page.locator('#namespace').inputValue(), 'edgelm-1');
     assert.equal(await page.locator('#summary').isVisible(), true);
   } finally { await page.close(); }
+});
+
+test('fillRegistration leaves Non-Trusted Certificate unchecked for trusted registry without CA file', async () => {
+  const page = await fixture();
+  try {
+    await fillRegistration(page, {
+      clusterName: 'roks-demo',
+      registry: { server: 'de.icr.io', namespace: 'roks-demo', username: 'iamapikey', password: 'secret' },
+    });
+    assert.equal(await page.locator('#replicate').isChecked(), true);
+    assert.equal(await page.locator('#registry-url').inputValue(), 'de.icr.io/roks-demo');
+    assert.equal(await page.locator('#registry-username').inputValue(), 'iamapikey');
+    assert.equal(await page.locator('#registry-password').inputValue(), 'secret');
+    assert.equal(await page.locator('#non-trusted').isChecked(), false);
+    assert.equal(await page.locator('#ca-file').evaluate((el) => el.files.length), 0);
+  } finally { await page.close(); }
+});
+
+test('fillRegistration checks Non-Trusted Certificate and uploads CA file when provided', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sap-reg-test-'));
+  const caFile = join(dir, 'registry-ca.crt');
+  await writeFile(caFile, '-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----\n');
+  const page = await fixture();
+  try {
+    await fillRegistration(page, {
+      clusterName: 'hcp-demo',
+      registry: { url: 'quay.example.com/eic', username: 'robot', password: 'secret', caCertificateFile: caFile },
+    });
+    assert.equal(await page.locator('#replicate').isChecked(), true);
+    assert.equal(await page.locator('#registry-url').inputValue(), 'quay.example.com/eic');
+    assert.equal(await page.locator('#registry-username').inputValue(), 'robot');
+    assert.equal(await page.locator('#registry-password').inputValue(), 'secret');
+    assert.equal(await page.locator('#non-trusted').isChecked(), true);
+    assert.equal(await page.locator('#ca-file').evaluate((el) => el.files[0]?.name), 'registry-ca.crt');
+  } finally {
+    await page.close();
+    await rm(dir, { recursive: true, force: true });
+  }
 });

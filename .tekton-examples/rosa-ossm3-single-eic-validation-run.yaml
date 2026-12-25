@@ -77,9 +77,9 @@ spec:
     # Leave both versions empty for ELM defaults, or pin both to exact versions.
     # Set only the install version to "auto" to install the previous release and upgrade to the newest.
     - name: sapEicInstallVersion
-      value: "8.49.18"
+      value: "8.49.17"
     - name: sapEicUpgradeVersion
-      value: "8.49.19"
+      value: "8.49.18"
     # Optional platform upgrade and extra endpoint tests before the EIC upgrade.
     - name: platformUpgradeMode
       value: "auto"  # disabled, auto (request updates), manual (observe only)
@@ -88,9 +88,9 @@ spec:
     - name: platformUpgradeTimeout
       value: "12h"
     - name: skipEicValidation
-      value: "true"
+      value: "false"
     - name: skipAutomatedTests
-      value: "true"
+      value: "false"
     - name: jiraSecretName
       value: "jira-secret-mj"
     - name: jiraIssueKey
