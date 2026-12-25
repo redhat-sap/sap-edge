@@ -314,7 +314,8 @@ for PAIR in \
   "redis-port=31235" \
   "redis-username=admin" \
   "cluster-name=c1" \
-  "api-url=${API_SERVER}"; do
+  "api-url=${API_SERVER}" \
+  "ingress-domain=${SUBDOMAIN}"; do
   KEY="${PAIR%%=*}"
   VALUE="${PAIR#*=}"
   [[ "$(secret_value "${CREDS}" "${KEY}")" == "${VALUE}" ]] || fail "Secret key ${KEY} should be '${VALUE}', got '$(secret_value "${CREDS}" "${KEY}")'"
@@ -329,7 +330,7 @@ write_outputs off
 run_access
 expect_success
 CREDS=$(captured_manifest eic-credentials-roks-c1) || fail "Secret eic-credentials-roks-c1 not applied"
-[[ "$(secret_keys "${CREDS}")" == "api-url cluster-id cluster-name kubeconfig" ]] || fail "unexpected keys without services: $(secret_keys "${CREDS}")"
+[[ "$(secret_keys "${CREDS}")" == "api-url cluster-id cluster-name ingress-domain kubeconfig" ]] || fail "unexpected keys without services: $(secret_keys "${CREDS}")"
 
 echo "✅ PASS: access_secret_service_data"
 

@@ -111,10 +111,10 @@ for platform in file_prefix:
         if folder == ".tekton-examples":
             expected = common
             if platform in ("aro-hcp", "rosa"):
-                assert params["skipEicValidation"] == params["skipAutomatedTests"] == "true", path
+                assert params["skipEicValidation"] == params["skipAutomatedTests"] == "false", path
                 expected = {**common, "platformUpgradeMode": "auto" if platform == "rosa" else "disabled",
-                            "sapBrowserSlackNotify": "true", "sapEicInstallVersion": "8.49.18",
-                            "sapEicUpgradeVersion": "8.49.19", "platformUpgradeVersion": "5.0"}
+                            "sapBrowserSlackNotify": "true", "sapEicInstallVersion": "8.49.17",
+                            "sapEicUpgradeVersion": "8.49.18", "platformUpgradeVersion": "5.0"}
             assert {key: params[key] for key in common} == expected, path
         if platform == "rosa":
             assert "sapSharedFsStorageClass" not in params, path

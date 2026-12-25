@@ -82,7 +82,7 @@ metadata:
   annotations:
     pipelinesascode.tekton.dev/on-event: "[pull_request]"   # only PRs
     pipelinesascode.tekton.dev/on-target-branch: "[main]"
-    pipelinesascode.tekton.dev/task: "[./.tekton/tasks/git-clone.yaml, ./.tekton/tasks/roks-deploy-task.yaml, ./.tekton/tasks/roks-validate-and-get-access-task.yaml, ./.tekton/tasks/roks-registry-access-task.yaml, ./.tekton/tasks/roks-validate-and-create-configmap-task.yaml, ./.tekton/tasks/roks-enable-client-ip-preservation-task.yaml, ./.tekton/tasks/roks-teardown-task.yaml, ./.tekton/tasks/ossm3-preflight-check-task.yaml, ./.tekton/tasks/ossm3-verify-operators-task.yaml, ./.tekton/tasks/ossm3-download-and-apply-rbac-task.yaml, ./.tekton/tasks/ossm3-prepare-namespaces-task.yaml, ./.tekton/tasks/ossm3-configure-mesh-task.yaml, ./.tekton/tasks/ossm3-generate-sa-based-kubeconfig-task.yaml, ./.tekton/tasks/ossm3-watch-eic-upgrade-resources-task.yaml]"
+    pipelinesascode.tekton.dev/task: "[./.tekton/tasks/git-clone.yaml, ./.tekton/tasks/roks-deploy-task.yaml, ./.tekton/tasks/roks-validate-and-get-access-task.yaml, ./.tekton/tasks/roks-registry-access-task.yaml, ./.tekton/tasks/roks-validate-and-create-configmap-task.yaml, ./.tekton/tasks/roks-enable-client-ip-preservation-task.yaml, ./.tekton/tasks/roks-teardown-task.yaml, ./.tekton/tasks/roks-fix-shared-fs-permissions-task.yaml, ./.tekton/tasks/sap-browser-image-task.yaml, ./.tekton/tasks/roks-sap-browser-access-task.yaml, ./.tekton/tasks/roks-sap-browser-task.yaml, ./.tekton/tasks/hcp-wait-sap-browser-deploy-task.yaml, ./.tekton/tasks/ossm3-preflight-check-task.yaml, ./.tekton/tasks/ossm3-verify-operators-task.yaml, ./.tekton/tasks/ossm3-download-and-apply-rbac-task.yaml, ./.tekton/tasks/ossm3-prepare-namespaces-task.yaml, ./.tekton/tasks/ossm3-configure-mesh-task.yaml, ./.tekton/tasks/ossm3-generate-sa-based-kubeconfig-task.yaml, ./.tekton/tasks/ossm3-watch-eic-upgrade-resources-task.yaml]"
     pipelinesascode.tekton.dev/max-keep-runs: "1"
     # "false": a push must never cancel this run. Cancelling kills the pod in
     # the middle of terraform apply (deploy-roks, 60-90 minutes) or destroy
@@ -94,13 +94,11 @@ metadata:
 spec:
   pipelineRef:
     name: roks-ossm3-single-eic-validation-pipeline
-  # When enabling sapBrowserMode, uncomment (the browser tasks run as the
-  # ServiceAccount from hack/sap-browser/roks-runner-rbac.yaml):
-  # taskRunSpecs:
-  #   - pipelineTaskName: sap-browser-deploy
-  #     serviceAccountName: roks-sap-browser-runner
-  #   - pipelineTaskName: sap-browser-teardown
-  #     serviceAccountName: roks-sap-browser-runner
+  # The browser session runs as the ServiceAccount from
+  # hack/sap-browser/roks-runner-rbac.yaml.
+  taskRunSpecs:
+    - pipelineTaskName: sap-browser-session
+      serviceAccountName: roks-sap-browser-runner
   timeouts:
     pipeline: "336h"      # Total pipeline timeout (14 days)
     tasks: "324h"         # All tasks except finally (tasks + finally must be <= pipeline); well above Terraform's 3h create
@@ -143,11 +141,11 @@ spec:
     - name: publicDNS
       value: "false"
     - name: skipEicValidation
-      value: "true"
+      value: "false"
     - name: skipAutomatedTests
-      value: "true"
+      value: "false"
     - name: skipElmValidation
-      value: "true"
+      value: "false"
     - name: jiraSecretName
       value: "jira-secret-mj"
     - name: jiraIssueKey
@@ -164,19 +162,29 @@ spec:
       value: "stable-3.3"
     - name: obcName
       value: "sap-eic-restricted-cluster-config-resources"
-    # --- SAP browser automation (optional; setup step 5) ---
-    # "disabled": everything by hand. To enable it, set "inspect" (log in, then
-    # record the ELM screens with Playwright Inspector) or "auto", and
-    # uncomment the image and the ELM URL (next lines) and taskRunSpecs (top
-    # of spec). Until the ELM screens are mapped, "auto" hands over to you
-    # right after the login.
+    # --- SAP browser automation (setup step 5) ---
+    # Log in via the Route in sap-browser-session. Set Secret sap-elm-url (key url).
+    # Set sap-browser-config.artifacts for iFlows and repository for image builds.
+    - name: sapSharedFsStorageClass
+      value: "ibmc-vpc-file-500-iops"  # Empty disables shared storage.
+    - name: sapMplDiagnosticSeconds
+      value: "5"  # Use "300" for five minutes on shared storage.
+    - name: sapBrowserMode
+      value: "auto"
+    - name: sapBrowserHA
+      value: "false"
+    - name: sapBrowserSlackNotify
+      value: "true"  # Set to "true" only after checking the destination of slack-webhook.
+    - name: sapBrowserAutoApprove
+      value: "true"  # Deployment and Round 2 only. Teardown remains manual.
+    - name: sapEicInstallVersion
+      value: "8.49.17"
+    - name: sapEicUpgradeVersion
+      value: "8.49.18"
     # - name: sapBrowserImage
     #   value: "YOUR_REGISTRY/YOUR_PROJECT/sap-browser:dev-1"
     # - name: sapElmUrl
     #   value: "https://YOUR-TENANT/comsapclmedgelm.comsapclmedgelm/index.html"
-    # Auto mode reads the iFlow list from ConfigMap sap-browser-config (key artifacts).
-    - name: sapBrowserMode
-      value: "disabled"
   workspaces:
     - name: source
       volumeClaimTemplate:

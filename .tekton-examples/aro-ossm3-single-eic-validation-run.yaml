@@ -48,9 +48,9 @@ spec:
     - name: workerCount
       value: "2"  # Two 8-vCPU workers use 16 Dsv6 vCPUs.
     - name: skipEicValidation
-      value: "true"  # true checks only the cluster and workers before manual teardown approval.
+      value: "false"  # true checks only the cluster and workers before manual teardown approval.
     - name: skipAutomatedTests
-      value: "true"  # true runs only /http/test1 and /http/testelster in each test round.
+      value: "false"  # true runs only /http/test1 and /http/testelster in each test round.
     # Internal PostgreSQL and Redis, no registry replication.
     - name: sapSharedFsStorageClass
       value: "azurefile-csi"  # Empty disables shared storage.
@@ -72,9 +72,9 @@ spec:
     # Leave both versions empty for ELM defaults, or pin both to exact versions.
     # Set only the install version to "auto" to install the previous release and upgrade to the newest.
     - name: sapEicInstallVersion
-      value: "8.49.18"
+      value: "8.49.17"
     - name: sapEicUpgradeVersion
-      value: "8.49.19"
+      value: "8.49.18"
     # Optional platform upgrade and extra endpoint tests before the EIC upgrade.
     - name: platformUpgradeMode
       value: "disabled"  # disabled, auto (request updates), manual (observe only)

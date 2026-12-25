@@ -44,6 +44,7 @@ function roksResources(cluster = 'c1') {
         'cluster-name': cluster,
         'cluster-id': 'c7000000000000000001',
         'api-url': 'https://c100.eu-de.containers.cloud.ibm.com:31000',
+        'ingress-domain': 'c1.eu-de.containers.appdomain.cloud',
         'postgres-host': 'db.example.test',
         'postgres-port': '5432',
         'postgres-database': 'edgedb',
@@ -87,6 +88,7 @@ test('maps_roks_keys', async () => {
 
   assert.equal(inputs.clusterName, 'c1');
   assert.equal(inputs.pipelineRun, 'run-1');
+  assert.equal(inputs.ingressDomain, 'c1.eu-de.containers.appdomain.cloud');
   assert.equal(inputs.postgres.host, 'db.example.test');
   assert.equal(inputs.postgres.port, '5432');
   assert.equal(inputs.postgres.database, 'edgedb');
@@ -96,6 +98,7 @@ test('maps_roks_keys', async () => {
   assert.equal(inputs.redis.port, '6379');
   assert.equal(inputs.redis.username, 'default');
   assert.equal(inputs.redis.password, 'test-redis-password');
+  assert.equal(inputs.registry.url, 'us.icr.io/test-namespace');
   assert.equal(inputs.registry.server, 'us.icr.io');
   assert.equal(inputs.registry.namespace, 'test-namespace');
   assert.equal(inputs.registry.username, 'iamapikey');
@@ -209,4 +212,23 @@ test('missing_key_names_the_right_switch', async () => {
     assert.ok(!error.message.includes('test-registry-password'));
     return true;
   });
+});
+
+test('missing_or_invalid_ingress_domain_rejected', async () => {
+  const objects = roksResources('c1');
+  delete objects['secret/eic-credentials-roks-c1'].data['ingress-domain'];
+  await assert.rejects(
+    loadRoksInputs(reader(objects), 'run-1', {
+      expectedRunUID: 'run-uid', expectedClusterName: 'c1', postgresPassword: 'test-postgres-password',
+    }),
+    (error) => error instanceof SetupError && /ingress-domain/.test(error.message),
+  );
+  const badObjects = roksResources('c1');
+  badObjects['secret/eic-credentials-roks-c1'].data['ingress-domain'] = Buffer.from('https://bad domain').toString('base64');
+  await assert.rejects(
+    loadRoksInputs(reader(badObjects), 'run-1', {
+      expectedRunUID: 'run-uid', expectedClusterName: 'c1', postgresPassword: 'test-postgres-password',
+    }),
+    (error) => error instanceof SetupError && /invalid ingress-domain/.test(error.message),
+  );
 });

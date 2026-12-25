@@ -68,11 +68,12 @@ export async function loadRoksInputs(read, pipelineRun, {
     }
   }
 
-  // Read credentials from Secrets, only decode the 10 listed keys (never the admin kubeconfig).
+  // Read credentials from Secrets, only decode the 11 listed keys (never the admin kubeconfig).
   // Key names as roks-validate-and-get-access writes them (CA certificates as
   // postgres-ca.crt and redis-ca.crt); roks-registry-access adds redis-password.
   const credentialsSecret = await read('secret', `eic-credentials-roks-${clusterName}`);
   const allowedKeys = [
+    'ingress-domain',
     'postgres-host', 'postgres-port', 'postgres-database', 'postgres-username', 'postgres-ca.crt',
     'redis-host', 'redis-port', 'redis-username', 'redis-password', 'redis-ca.crt',
   ];
@@ -89,13 +90,20 @@ export async function loadRoksInputs(read, pipelineRun, {
 
   // The PostgreSQL keys exist only with deployPostgres "true", the Redis keys
   // only with deployRedis "true"; the registry keys depend on neither.
+  const ingressDomain = required(credentialsData, 'ingress-domain');
+  if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/.test(ingressDomain)) {
+    throw new SetupError(`Secret eic-credentials-roks-${clusterName} has an invalid ingress-domain.`);
+  }
   const postgres = (key) => required(credentialsData, key, '(deployPostgres must be "true")');
   const redis = (key) => required(credentialsData, key, '(deployRedis must be "true")');
+  const registryServer = required(registryData, 'server');
+  const registryNamespace = required(registryData, 'namespace');
 
   // Build result object - never include the admin kubeconfig
   return {
     clusterName,
     pipelineRun,
+    ingressDomain,
     postgres: {
       host: postgres('postgres-host'),
       port: postgres('postgres-port'),
@@ -110,8 +118,9 @@ export async function loadRoksInputs(read, pipelineRun, {
       password: redis('redis-password'),
     },
     registry: {
-      server: required(registryData, 'server'),
-      namespace: required(registryData, 'namespace'),
+      url: `${registryServer}/${registryNamespace}`,
+      server: registryServer,
+      namespace: registryNamespace,
       username: required(registryData, 'username'),
       password: required(registryData, 'password'),
     },
