@@ -84,13 +84,11 @@ metadata:
     pipelinesascode.tekton.dev/on-target-branch: "[main]"
     pipelinesascode.tekton.dev/task: "[./.tekton/tasks/git-clone.yaml, ./.tekton/tasks/roks-deploy-task.yaml, ./.tekton/tasks/roks-validate-and-get-access-task.yaml, ./.tekton/tasks/roks-registry-access-task.yaml, ./.tekton/tasks/roks-validate-and-create-configmap-task.yaml, ./.tekton/tasks/roks-enable-client-ip-preservation-task.yaml, ./.tekton/tasks/roks-teardown-task.yaml, ./.tekton/tasks/roks-fix-shared-fs-permissions-task.yaml, ./.tekton/tasks/check-service-versions-task.yaml, ./.tekton/tasks/sap-browser-image-task.yaml, ./.tekton/tasks/roks-sap-browser-access-task.yaml, ./.tekton/tasks/roks-sap-browser-task.yaml, ./.tekton/tasks/hcp-wait-sap-browser-deploy-task.yaml, ./.tekton/tasks/ossm3-preflight-check-task.yaml, ./.tekton/tasks/ossm3-verify-operators-task.yaml, ./.tekton/tasks/ossm3-download-and-apply-rbac-task.yaml, ./.tekton/tasks/ossm3-prepare-namespaces-task.yaml, ./.tekton/tasks/ossm3-configure-mesh-task.yaml, ./.tekton/tasks/ossm3-generate-sa-based-kubeconfig-task.yaml, ./.tekton/tasks/ossm3-watch-eic-upgrade-resources-task.yaml]"
     pipelinesascode.tekton.dev/max-keep-runs: "1"
-    # "false": a push must never cancel this run. Cancelling kills the pod in
-    # the middle of terraform apply (deploy-roks, 60-90 minutes) or destroy
-    # (teardown-roks, up to 2 hours): IBM Cloud may have created a billable
-    # cluster that the state does not record, and the state lock stays. A
-    # second run for the same PR fails on the state lock instead. Do not push
-    # while deploy-roks or teardown-roks runs (roks/terraform/README.md).
-    pipelinesascode.tekton.dev/cancel-in-progress: "false"
+    # "true": pushing to the PR automatically cancels the previous run.
+    # Avoid pushing while deploy-roks (terraform apply) or teardown-roks
+    # (terraform destroy) is actively running, or a stale Terraform state lock
+    # may remain (see roks/terraform/README.md).
+    pipelinesascode.tekton.dev/cancel-in-progress: "true"
 spec:
   pipelineRef:
     name: roks-ossm3-single-eic-validation-pipeline

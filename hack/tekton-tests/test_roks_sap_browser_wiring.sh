@@ -656,8 +656,8 @@ if run["spec"].get("timeouts") != want_timeouts:
     errors.append(f"timeouts should be {want_timeouts}, got {run['spec'].get('timeouts')}")
 
 annotations = run["metadata"]["annotations"]
-if annotations.get("pipelinesascode.tekton.dev/cancel-in-progress") != "false":
-    errors.append("cancel-in-progress must stay \"false\" for Terraform lock safety")
+if annotations.get("pipelinesascode.tekton.dev/cancel-in-progress") != "true":
+    errors.append("cancel-in-progress should be \"true\" to cancel previous PR runs")
 task_list = [t.strip() for t in annotations["pipelinesascode.tekton.dev/task"].strip("[]").split(",")]
 for required in (
     "./.tekton/tasks/sap-browser-image-task.yaml",
