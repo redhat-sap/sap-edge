@@ -239,7 +239,7 @@ for gate in ("approval-elm-eic-iflow-deployed", "approval-second-test-round", "a
 with open("../../.tekton-examples/aro-ossm3-single-eic-validation-run.yaml", encoding="utf-8") as f:
     run = yaml.safe_load(f)["spec"]
 assert params(run)["pullSecretName"] == "mj-pull-secret"
-assert params(run)["skipEicValidation"] == params(run)["skipAutomatedTests"] == "true"
+assert params(run)["skipEicValidation"] == params(run)["skipAutomatedTests"] == "false"
 assert params(run)["sapBrowserMode"] == "auto" and params(run)["platformUpgradeMode"] == "disabled"
 cleanup, revoke = spec["finally"]
 assert revoke["name"] == "revoke-sap-browser-access"

@@ -12,6 +12,10 @@ locals {
   # PostgresCluster (v15).
   postgres_version = "15"
 
+  # Pin the Redis major/minor version instead of tracking IBM Cloud's floating
+  # latest default.
+  redis_version = "7.2"
+
   # The workers reach the internet, and the public endpoints of the
   # databases, through the zones' public gateways; their floating IPs are
   # the only sources the databases accept (allowlist).
@@ -95,8 +99,7 @@ resource "random_password" "redis_admin" {
   min_numeric = 1
 }
 
-# Same sizing and endpoint choices as PostgreSQL; version left to the IBM
-# default (latest).
+# Same sizing and endpoint choices as PostgreSQL; version pinned explicitly.
 resource "ibm_database" "redis" {
   count = var.deploy_redis ? 1 : 0
 
@@ -105,6 +108,7 @@ resource "ibm_database" "redis" {
   plan              = "standard"
   location          = var.region
   resource_group_id = data.ibm_resource_group.group.id
+  version           = local.redis_version
   adminpassword     = random_password.redis_admin[0].result
   service_endpoints = "public"
   tags              = local.tags

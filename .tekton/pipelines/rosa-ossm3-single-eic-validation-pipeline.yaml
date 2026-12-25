@@ -1257,8 +1257,26 @@ spec:
         - name: source
           workspace: source
 
+    - name: check-service-versions
+      runAfter: [verify-operators]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+      taskRef: { name: check-service-versions }
+      params:
+        - { name: useWorkspaceKubeconfig, value: "true" }
+        - { name: openshiftVersion, value: "$(params.rosaVersion)" }
+        - { name: ossmVersion, value: "$(tasks.verify-operators.results.operator-version)" }
+        - { name: postgresVersion, value: "internal" }
+        - { name: redisVersion, value: "internal" }
+        - { name: eicVersion, value: "$(params.sapEicInstallVersion)" }
+      workspaces:
+        - { name: source, workspace: source }
+
     - name: update-jira-ticket
       runAfter:
+        - check-service-versions
         - test-httpbinipfilter-round2
         - test-http-test1-round2
         - test-http-testelster-round2
@@ -1292,6 +1310,9 @@ spec:
             * *ElastiCache Redis:* $(params.deployRedis) (VPC private, Terraform-managed)
             * *S3 for Quay:* $(params.deployQuay) (Encrypted, Terraform-managed)
             * *Quay Registry:* $(params.deployQuay)
+
+            *Service Versions:*
+            $(tasks.check-service-versions.results.version-summary)
 
             *Pipeline Status:*
             * Repository cloned: ✅

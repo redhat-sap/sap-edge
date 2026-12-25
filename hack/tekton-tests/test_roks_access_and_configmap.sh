@@ -103,10 +103,12 @@ write_outputs() {
   "postgres_port": {"sensitive": false, "type": "number", "value": 31234},
   "postgres_database": {"sensitive": false, "type": "string", "value": "ibmclouddb"},
   "postgres_admin_username": {"sensitive": false, "type": "string", "value": "admin"},
+  "postgres_version": {"sensitive": false, "type": "string", "value": "15"},
   "postgres_ca_certificate_base64": {"sensitive": false, "type": "string", "value": "${PG_CA_B64}"},
   "redis_host": {"sensitive": false, "type": "string", "value": "redis.stub.databases.appdomain.cloud"},
   "redis_port": {"sensitive": false, "type": "number", "value": 31235},
   "redis_username": {"sensitive": false, "type": "string", "value": "admin"},
+  "redis_version": {"sensitive": false, "type": "string", "value": "7.2"},
   "redis_ca_certificate_base64": {"sensitive": false, "type": "string", "value": "${REDIS_CA_B64}"}
 }
 EOF
@@ -120,10 +122,12 @@ EOF
   "postgres_port": {"sensitive": false, "type": "string", "value": null},
   "postgres_database": {"sensitive": false, "type": "string", "value": null},
   "postgres_admin_username": {"sensitive": false, "type": "string", "value": null},
+  "postgres_version": {"sensitive": false, "type": "string", "value": null},
   "postgres_ca_certificate_base64": {"sensitive": false, "type": "string", "value": null},
   "redis_host": {"sensitive": false, "type": "string", "value": null},
   "redis_port": {"sensitive": false, "type": "string", "value": null},
   "redis_username": {"sensitive": false, "type": "string", "value": null},
+  "redis_version": {"sensitive": false, "type": "string", "value": null},
   "redis_ca_certificate_base64": {"sensitive": false, "type": "string", "value": null}
 }
 EOF
@@ -310,9 +314,11 @@ for PAIR in \
   "postgres-port=31234" \
   "postgres-database=ibmclouddb" \
   "postgres-username=admin" \
+  "postgres-version=15" \
   "redis-host=redis.stub.databases.appdomain.cloud" \
   "redis-port=31235" \
   "redis-username=admin" \
+  "redis-version=7.2" \
   "cluster-name=c1" \
   "api-url=${API_SERVER}" \
   "ingress-domain=${SUBDOMAIN}"; do

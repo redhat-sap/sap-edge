@@ -1,0 +1,178 @@
+# SPDX-FileCopyrightText: 2026 SAP edge team
+# SPDX-License-Identifier: Apache-2.0
+# cspell:words isinstance
+
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: check-service-versions
+spec:
+  description: >-
+    Collect observed platform and backing service versions and compare them
+    against an optional runtime JSON policy stored in ConfigMap
+    sap-browser-config (key serviceVersionPolicy). Writes a concise summary
+    and discrepancy flag as Task results. Never fails the pipeline unless
+    strict is set to "true".
+  params:
+    - name: skip
+      type: string
+      default: "false"
+      description: "Skip version collection and comparison when set to \"true\""
+    - name: useWorkspaceKubeconfig
+      type: string
+      default: "false"
+      description: "Query live OpenShift and Service Mesh versions from $(workspaces.source.path)/kubeconfig"
+    - name: openshiftVersion
+      type: string
+      default: ""
+      description: "Explicit or fallback OpenShift version"
+    - name: ossmVersion
+      type: string
+      default: ""
+      description: "Explicit or fallback Service Mesh operator version or channel"
+    - name: postgresVersion
+      type: string
+      default: ""
+      description: "Explicit PostgreSQL version (or \"internal\"); falls back to roks-terraform-outputs.json if present"
+    - name: redisVersion
+      type: string
+      default: ""
+      description: "Explicit Redis version (or \"internal\"); falls back to roks-terraform-outputs.json if present"
+    - name: valkeyVersion
+      type: string
+      default: ""
+      description: "Optional Valkey version"
+    - name: eicVersion
+      type: string
+      default: ""
+      description: "Optional Edge Integration Cell version"
+    - name: policyConfigMapName
+      type: string
+      default: "sap-browser-config"
+      description: "ConfigMap containing optional key serviceVersionPolicy (JSON)"
+    - name: strict
+      type: string
+      default: "false"
+      description: "Exit non-zero when a discrepancy is detected"
+  workspaces:
+    - name: source
+      description: "Repository checkout (hack/check-service-versions.py) and optional kubeconfig / Terraform outputs"
+  results:
+    - name: version-summary
+      description: "Formatted summary of observed versions and policy check results"
+    - name: has-discrepancy
+      description: "\"true\" if any observed version deviates from the configured policy, otherwise \"false\""
+  steps:
+    - name: check-service-versions
+      image: registry.access.redhat.com/ubi9/ubi
+      workingDir: $(workspaces.source.path)
+      env:
+        - name: SKIP
+          value: "$(params.skip)"
+        - name: USE_WORKSPACE_KC
+          value: "$(params.useWorkspaceKubeconfig)"
+        - name: OPENSHIFT_VERSION
+          value: "$(params.openshiftVersion)"
+        - name: OSSM_VERSION
+          value: "$(params.ossmVersion)"
+        - name: POSTGRES_VERSION
+          value: "$(params.postgresVersion)"
+        - name: REDIS_VERSION
+          value: "$(params.redisVersion)"
+        - name: VALKEY_VERSION
+          value: "$(params.valkeyVersion)"
+        - name: EIC_VERSION
+          value: "$(params.eicVersion)"
+        - name: STRICT_MODE
+          value: "$(params.strict)"
+        - name: SERVICE_VERSION_POLICY
+          valueFrom:
+            configMapKeyRef:
+              name: $(params.policyConfigMapName)
+              key: serviceVersionPolicy
+              optional: true
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+
+        if [[ "${SKIP}" == "true" ]]; then
+          printf '' > "$(results.version-summary.path)"
+          printf 'false' > "$(results.has-discrepancy.path)"
+          echo "ℹ️  Service version check skipped"
+          exit 0
+        fi
+
+        WORKSPACE_DIR="$(workspaces.source.path)"
+        WORKSPACE_KUBECONFIG="${WORKSPACE_DIR}/kubeconfig"
+        OUTPUTS_FILE="${WORKSPACE_DIR}/roks-terraform-outputs.json"
+        CHECKER="${WORKSPACE_DIR}/hack/check-service-versions.py"
+
+        if [[ ! -f "${CHECKER}" ]]; then
+          echo "⚠️  ${CHECKER} not found; skipping version check"
+          printf 'Service version checker unavailable.' > "$(results.version-summary.path)"
+          printf 'false' > "$(results.has-discrepancy.path)"
+          exit 0
+        fi
+
+        if [[ "${USE_WORKSPACE_KC}" == "true" && -s "${WORKSPACE_KUBECONFIG}" ]]; then
+          TMP_DIR=$(mktemp -d)
+          trap 'rm -rf "${TMP_DIR}"' EXIT
+
+          # Install tools
+          echo "📦 Installing OpenShift CLI..."
+          curl -fsSL -o "${TMP_DIR}/oc.tar.gz" https://mirror.openshift.com/pub/openshift-v4/clients/ocp/stable/openshift-client-linux.tar.gz
+          tar xzf "${TMP_DIR}/oc.tar.gz" -C "${TMP_DIR}" oc
+          mv "${TMP_DIR}/oc" /usr/local/bin/oc
+          rm -f "${TMP_DIR}/oc.tar.gz"
+          echo "✅ Tools installed"
+
+          LIVE_OCP=$(oc --kubeconfig "${WORKSPACE_KUBECONFIG}" get clusterversion version -o jsonpath='{.status.desired.version}' 2>/dev/null || true)
+          if [[ -n "${LIVE_OCP}" ]]; then
+            OPENSHIFT_VERSION="${LIVE_OCP}"
+          fi
+
+          LIVE_OSSM=$(oc --kubeconfig "${WORKSPACE_KUBECONFIG}" get csv -A -l operators.coreos.com/servicemeshoperator3.openshift-operators -o jsonpath='{.items[0].spec.version}' 2>/dev/null || true)
+          if [[ -n "${LIVE_OSSM}" ]]; then
+            OSSM_VERSION="${LIVE_OSSM}"
+          fi
+        fi
+
+        read_tf_output() {
+          python3 - "$1" "$2" <<'PY'
+        import json
+        import sys
+
+        path, key = sys.argv[1], sys.argv[2]
+        try:
+            with open(path, encoding="utf-8") as handle:
+                data = json.load(handle)
+        except (OSError, ValueError):
+            sys.exit(0)
+        entry = data.get(key)
+        if isinstance(entry, dict) and entry.get("value") is not None:
+            print(str(entry["value"]), end="")
+        PY
+        }
+
+        if [[ -z "${POSTGRES_VERSION}" && -f "${OUTPUTS_FILE}" ]]; then
+          POSTGRES_VERSION=$(read_tf_output "${OUTPUTS_FILE}" "postgres_version")
+        fi
+        if [[ -z "${REDIS_VERSION}" && -f "${OUTPUTS_FILE}" ]]; then
+          REDIS_VERSION=$(read_tf_output "${OUTPUTS_FILE}" "redis_version")
+        fi
+
+        ARGS=(
+          --openshift "${OPENSHIFT_VERSION}"
+          --ossm "${OSSM_VERSION}"
+          --postgres "${POSTGRES_VERSION}"
+          --redis "${REDIS_VERSION}"
+          --valkey "${VALKEY_VERSION}"
+          --eic "${EIC_VERSION}"
+          --summary-file "$(results.version-summary.path)"
+          --discrepancy-file "$(results.has-discrepancy.path)"
+        )
+        if [[ "${STRICT_MODE}" == "true" ]]; then
+          ARGS+=(--strict)
+        fi
+
+        python3 "${CHECKER}" "${ARGS[@]}"

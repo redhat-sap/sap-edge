@@ -457,6 +457,16 @@ spec:
           value: $(params.obcName)
         - name: pullSecretName
           value: $(params.roksCredentialsSecretName)
+        - name: sapBrowserMode
+          value: $(params.sapBrowserMode)
+        - name: skipEicValidation
+          value: $(params.skipEicValidation)
+        - name: deployPostgres
+          value: $(params.deployPostgres)
+        - name: deployRedis
+          value: $(params.deployRedis)
+        - name: allowExternalServicesInAutoMode
+          value: "true"
 
     # Create the run's restricted-resources folders in the OBC bucket,
     # restricted-resources/<clusterName>/elm/ and .../edge-icell/, and render the
@@ -1123,8 +1133,30 @@ spec:
         - name: source
           workspace: source
 
+    # Collect live platform/service versions and compare against optional
+    # runtime policy in ConfigMap sap-browser-config (key serviceVersionPolicy).
+    # No `when`: update-jira-ticket consumes its results.
+    - name: check-service-versions
+      runAfter: [verify-operators, validate-and-get-access]
+      taskRef: { name: check-service-versions }
+      params:
+        - name: skip
+          value: $(params.skipEicValidation)
+        - name: useWorkspaceKubeconfig
+          value: "true"
+        - name: openshiftVersion
+          value: $(params.openshiftVersion)
+        - name: ossmVersion
+          value: $(params.ossm3Channel)
+        - name: eicVersion
+          value: $(params.sapEicInstallVersion)
+      workspaces:
+        - name: source
+          workspace: source
+
     - name: update-jira-ticket
       runAfter:
+        - check-service-versions
         - test-httpbinipfilter-round2
         - test-http-test1-round2
         - test-http-testelster-round2
@@ -1159,6 +1191,9 @@ spec:
             * *IBM Cloud Databases for PostgreSQL:* $(params.deployPostgres) (Terraform-managed)
             * *IBM Cloud Databases for Redis:* $(params.deployRedis) (Terraform-managed)
             * *Container Registry:* IBM Cloud Container Registry de.icr.io, namespace $(params.clusterName), user iamapikey (Terraform-managed)
+
+            *Service Versions:*
+            $(tasks.check-service-versions.results.version-summary)
 
             *Pipeline Status:*
             * Repository cloned: Completed

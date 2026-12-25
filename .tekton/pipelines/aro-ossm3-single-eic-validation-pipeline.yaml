@@ -1095,8 +1095,24 @@ spec:
       workspaces:
         - { name: source, workspace: source }
 
+    - name: check-service-versions
+      runAfter: [verify-operators]
+      when:
+        - input: $(params.skipEicValidation)
+          operator: in
+          values: ["false"]
+      taskRef: { name: check-service-versions }
+      params:
+        - { name: openshiftVersion, value: "$(tasks.deploy-aro-hcp.results.node-pool-version)" }
+        - { name: ossmVersion, value: "$(tasks.verify-operators.results.operator-version)" }
+        - { name: postgresVersion, value: "internal" }
+        - { name: redisVersion, value: "internal" }
+        - { name: eicVersion, value: "$(params.sapEicInstallVersion)" }
+      workspaces:
+        - { name: source, workspace: source }
+
     - name: update-jira-ticket
-      runAfter: [test-httpbinipfilter-round2, test-http-test1-round2, test-http-testelster-round2, test-slvredis-round2, test-ratelimit-slvredis-round2, release-upgrade-access]
+      runAfter: [check-service-versions, test-httpbinipfilter-round2, test-http-test1-round2, test-http-testelster-round2, test-slvredis-round2, test-ratelimit-slvredis-round2, release-upgrade-access]
       when:
         - input: $(params.skipEicValidation)
           operator: in
@@ -1116,6 +1132,9 @@ spec:
             Auto and manual runs also passed the selected tests after platform verification.
             Each round used skipAutomatedTests=$(params.skipAutomatedTests).
             When true, only /http/test1 and /http/testelster ran.
+
+            Service Versions:
+            $(tasks.check-service-versions.results.version-summary)
 
     # No SAP browser runs in cluster-only mode. Check the actual approval in parallel.
     - name: notify-cluster-teardown

@@ -286,6 +286,7 @@ spec:
           add_value postgres-port "$(output_value postgres_port)"
           add_value postgres-database "$(output_value postgres_database)"
           add_value postgres-username "$(output_value postgres_admin_username)"
+          add_value postgres-version "$(output_value postgres_version)"
           add_ca postgres-ca.crt "$(output_value postgres_ca_certificate_base64)"
         fi
 
@@ -294,6 +295,7 @@ spec:
           add_value redis-host "${REDIS_HOST}"
           add_value redis-port "$(output_value redis_port)"
           add_value redis-username "$(output_value redis_username)"
+          add_value redis-version "$(output_value redis_version)"
           add_ca redis-ca.crt "$(output_value redis_ca_certificate_base64)"
         fi
 
