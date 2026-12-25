@@ -37,8 +37,8 @@ function environment(directory, overrides = {}) {
     POD_NAME: 'roks-run-1-sap-browser-session-pod',
     POD_UID: 'pod-uid-1',
     TASKRUN_NAME: 'roks-run-1-sap-browser-session',
-    RUNNER_SERVICE_ACCOUNT: 'roks-sap-browser-runner',
-    POD_SERVICE_ACCOUNT: 'roks-sap-browser-runner',
+    RUNNER_SERVICE_ACCOUNT: 'hcp-sap-browser-runner',
+    POD_SERVICE_ACCOUNT: 'hcp-sap-browser-runner',
     S3_PREFIX: 'restricted-resources/roks-c1/',
     DEPLOYMENT_NAME_PREFIX: 'pr-7',
     HIGH_AVAILABILITY: 'false',
@@ -232,12 +232,12 @@ test('rejects_pod_without_runner_service_account', async () => folderTest(async 
   // Without the run file's taskRunSpecs the pod runs as the pipeline SA
   assert.throws(() => roksPipelineOptions(environment(directory, { POD_SERVICE_ACCOUNT: 'pipeline' })), (error) =>
     error instanceof SetupError &&
-    error.message === 'The browser pod runs as pipeline, not roks-sap-browser-runner: add the taskRunSpecs from the run file.');
+    error.message === 'The browser pod runs as pipeline, not hcp-sap-browser-runner: add the taskRunSpecs from the run file.');
   // Also in inspect mode and for the teardown phase
   for (const overrides of [{ SAP_BROWSER_MODE: 'inspect' }, { SAP_BROWSER_PHASE: 'teardown' }]) {
     assert.throws(() => roksPipelineOptions(environment(directory, { ...overrides, POD_SERVICE_ACCOUNT: 'pipeline' })), SetupError);
   }
-  assert.equal(roksPipelineOptions(environment(directory)).serviceAccount, 'roks-sap-browser-runner');
+  assert.equal(roksPipelineOptions(environment(directory)).serviceAccount, 'hcp-sap-browser-runner');
 }));
 
 test('wrong_pod_service_account_fails_without_route', async () => folderTest(async (directory) => {
@@ -247,7 +247,7 @@ test('wrong_pod_service_account_fails_without_route', async () => folderTest(asy
   assert.equal(await readFile(join(directory, 'outcome'), 'utf8'), 'failed');
   assert.ok(!h.calls.some((call) => call[0] === 'openRoute' || call[0] === 'loadRoksInputs' || call === 'launch'),
     `no Route, inputs or browser: ${JSON.stringify(h.calls.map((call) => (Array.isArray(call) ? call[0] : call)))}`);
-  assert.ok(h.logs.includes('The browser pod runs as pipeline, not roks-sap-browser-runner: add the taskRunSpecs from the run file.'),
+  assert.ok(h.logs.includes('The browser pod runs as pipeline, not hcp-sap-browser-runner: add the taskRunSpecs from the run file.'),
     h.logs.join('\n'));
   assertNoSecrets(h.logs);
 }));
@@ -348,7 +348,7 @@ test('auto_deploy_outcome', async () => folderTest(async (directory) => {
     podName: 'roks-run-1-sap-browser-session-pod',
     podUID: 'pod-uid-1',
     taskRunName: 'roks-run-1-sap-browser-session',
-    serviceAccount: 'roks-sap-browser-runner',
+    serviceAccount: 'hcp-sap-browser-runner',
   });
   assert.ok(h.logs.includes(`Open ${ROUTE_URL}, log in to OpenShift, then log in to SAP in the browser shown.`));
 

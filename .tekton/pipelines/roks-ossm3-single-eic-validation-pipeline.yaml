@@ -744,7 +744,7 @@ spec:
             - kubeadmin
             - kube:admin
             - system:admin
-            - "system:serviceaccount:$(context.pipelineRun.namespace):roks-sap-browser-runner"
+            - "system:serviceaccount:$(context.pipelineRun.namespace):hcp-sap-browser-runner"
         - name: description
           value: |
             ROKS cluster (Red Hat OpenShift on IBM Cloud), IBM Cloud Container Registry access, IBM Cloud Databases and OSSM3 restricted-access setup are complete. ELM registration and EIC deployment happened before this gate (the pipeline applied the restricted-resources zips in two passes: ELM first, then EIC after the restricted kubeconfig was generated).
@@ -964,7 +964,7 @@ spec:
             - kubeadmin
             - kube:admin
             - system:admin
-            - "system:serviceaccount:$(context.pipelineRun.namespace):roks-sap-browser-runner"
+            - "system:serviceaccount:$(context.pipelineRun.namespace):hcp-sap-browser-runner"
         - name: description
           value: |
             First round of endpoint tests completed successfully.

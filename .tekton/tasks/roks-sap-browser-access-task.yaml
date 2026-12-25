@@ -25,7 +25,7 @@ spec:
     - name: runnerServiceAccount
       type: string
       description: "ServiceAccount for the browser task"
-      default: "roks-sap-browser-runner"
+      default: "hcp-sap-browser-runner"
     - name: mode
       type: string
       description: "sapBrowserMode of the run: with disabled the task does nothing"
@@ -149,7 +149,7 @@ spec:
           echo "❌ Failed to create ${RBAC_ERROR} ${ROLE_NAME}: the browser will not be able to read this run's Secrets"
           echo "   Likely cause: the pipeline ServiceAccount lacks rbac.authorization.k8s.io role/rolebinding create rights,"
           echo "   or does not itself hold 'get' on the three Secrets (Kubernetes RBAC escalation check)"
-          echo "   See hack/sap-browser/roks-runner-rbac.yaml for the required pipeline SA permissions"
+          echo "   See hack/sap-browser/hcp-runner-rbac.yaml for the required pipeline SA permissions"
         else
           echo "✅ Role and RoleBinding created"
         fi

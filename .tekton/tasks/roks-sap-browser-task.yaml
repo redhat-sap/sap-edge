@@ -19,8 +19,8 @@ spec:
     OpenShift and SAP. The Route link is printed in the log. Automatic chained
     sessions require confirmed ELM cleanup before cluster destruction. Other
     phases report failures through results for manual recovery. Needs the
-    ServiceAccount roks-sap-browser-runner
-    (hack/sap-browser/roks-runner-rbac.yaml) via taskRunSpecs.
+    ServiceAccount hcp-sap-browser-runner
+    (hack/sap-browser/hcp-runner-rbac.yaml) via taskRunSpecs.
   params:
     - name: mode
       type: string
@@ -94,7 +94,7 @@ spec:
       description: Edge Node ID label of the cluster's edgelm namespace before this run ('' none, 'unknown' unreadable)
     - name: runnerServiceAccount
       type: string
-      default: roks-sap-browser-runner
+      default: hcp-sap-browser-runner
       description: ServiceAccount the TaskRun runs as (taskRunSpecs); also the OAuth client of the proxy
     - name: sessionMinutes
       type: string

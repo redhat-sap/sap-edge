@@ -77,7 +77,7 @@ expected_params = {
     "roksCredentialsSecretName": MISSING,
     "hubKubeconfigSecretName": MISSING,
     "clusterEdgeNodeId": "",
-    "runnerServiceAccount": "roks-sap-browser-runner",
+    "runnerServiceAccount": "hcp-sap-browser-runner",
     "sessionMinutes": "",
     "loginMinutes": "",
     "diagnosticSeconds": "5",
@@ -550,7 +550,7 @@ check(set(tasks["approval-elm-eic-iflow-deployed"].get("runAfter", [])) == {
     "configure-mesh-eic", "registry-access", "wait-sap-browser-deploy", "fix-shared-fs-permissions",
 }, f"unexpected approval-elm-eic-iflow-deployed runAfter: {tasks['approval-elm-eic-iflow-deployed'].get('runAfter')}")
 
-runner_approver = "system:serviceaccount:$(context.pipelineRun.namespace):roks-sap-browser-runner"
+runner_approver = "system:serviceaccount:$(context.pipelineRun.namespace):hcp-sap-browser-runner"
 for gate in ("approval-elm-eic-iflow-deployed", "approval-second-test-round", "approval-teardown"):
     approvers = {p["name"]: p["value"] for p in tasks[gate]["params"]}["approvers"]
     want = gate != "approval-teardown"
@@ -646,7 +646,7 @@ for name, want in expected_params.items():
         errors.append(f"param {name} should be {want!r}, got {params.get(name)!r}")
 
 want_specs = [
-    {"pipelineTaskName": "sap-browser-session", "serviceAccountName": "roks-sap-browser-runner"},
+    {"pipelineTaskName": "sap-browser-session", "serviceAccountName": "hcp-sap-browser-runner"},
 ]
 if run["spec"].get("taskRunSpecs") != want_specs:
     errors.append(f"taskRunSpecs should be {want_specs}, got {run['spec'].get('taskRunSpecs')}")

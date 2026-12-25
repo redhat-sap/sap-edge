@@ -31,7 +31,7 @@ setup() {
   RESULTS_DIR=$(tmp_dir)
 
   export CLUSTER_NAME="${CLUSTER}"
-  export RUNNER_SERVICE_ACCOUNT="roks-sap-browser-runner"
+  export RUNNER_SERVICE_ACCOUNT="hcp-sap-browser-runner"
   export SAP_BROWSER_MODE="auto"
   export SAP_BROWSER_IMAGE="example.com/sap-browser:test"
 }
@@ -88,7 +88,7 @@ if task["metadata"]["name"] != "roks-sap-browser-access":
 params = {p["name"]: p.get("default") for p in task["spec"]["params"]}
 expected_defaults = {
     "clusterName": None,
-    "runnerServiceAccount": "roks-sap-browser-runner",
+    "runnerServiceAccount": "hcp-sap-browser-runner",
     "mode": None,
     "browserImage": None,
 }
