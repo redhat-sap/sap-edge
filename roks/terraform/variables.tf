@@ -166,6 +166,12 @@ variable "deploy_redis" {
   default     = false
 }
 
+variable "redis_version" {
+  description = "Optional version for IBM Cloud Databases for Redis; empty uses IBM Cloud's default available version."
+  type        = string
+  default     = ""
+}
+
 variable "postgres_admin_password" {
   description = "Admin password of the PostgreSQL instance (only used when deploy_postgres is true). IBM provider rules: 15-72 characters of letters, digits, - and _; at least one lower case letter, one upper case letter and one digit; must not start with - or _."
   type        = string
