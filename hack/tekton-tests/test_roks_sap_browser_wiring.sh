@@ -3,7 +3,7 @@
 # SPDX-FileContributor: Manjun Jiao (@mjiao)
 #
 # SPDX-License-Identifier: Apache-2.0
-# cspell:words benv findall isfile noqa PWDEBUG repr rstrip splitlines
+# cspell:words benv findall isfile noqa PWDEBUG repr returncode rstrip splitlines
 
 set -euo pipefail
 
