@@ -224,7 +224,7 @@ class TestWiring(unittest.TestCase):
             params = {p["name"]: p["value"] for p in example["params"]}
             self.assertEqual(params["platformUpgradeMode"], "auto" if provider == "rosa" else "disabled")
             if provider == "rosa":
-                self.assertEqual(params["skipEicValidation"], "true")
+                self.assertEqual(params["skipEicValidation"], "false")
             tasks = {item["name"]: item for item in pipeline["tasks"]}
             task = spec(f".tekton/tasks/{prefix}-upgrade-cluster-task.yaml")
             step = task["steps"][0]

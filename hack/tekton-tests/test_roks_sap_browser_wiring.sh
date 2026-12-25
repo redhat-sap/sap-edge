@@ -531,6 +531,21 @@ for name, want in expected.items():
 check("sap-browser-deploy" not in tasks, "legacy sap-browser-deploy must be replaced by sap-browser-session")
 check("sap-browser-teardown" not in tasks, "legacy sap-browser-teardown must be replaced by sap-browser-session")
 
+preflight_params = {p["name"]: p["value"] for p in tasks["preflight-check"].get("params", [])}
+check(preflight_params.get("allowExternalServicesInAutoMode") == "true",
+      f"preflight-check must set allowExternalServicesInAutoMode: \"true\" for ROKS external DBs, got {preflight_params}")
+with open(os.path.join(repo, ".tekton", "tasks", "ossm3-preflight-check-task.yaml"), encoding="utf-8") as f:
+    preflight_task = yaml.safe_load(f)["spec"]
+guard_script = preflight_task["steps"][0]["script"].split("OBC_NAME=")[0]
+import subprocess
+for allow, want_rc in (("true", 0), ("false", 1)):
+    proc = subprocess.run(
+        ["bash", "-c", guard_script],
+        env={"SAP_BROWSER_MODE": "auto", "SKIP_EIC": "false", "EXTERNAL": "true/true/false", "ALLOW_EXTERNAL_IN_AUTO": allow},
+        capture_output=True,
+    )
+    check(proc.returncode == want_rc, f"preflight guard with ALLOW_EXTERNAL_IN_AUTO={allow}: expected rc {want_rc}, got {proc.returncode}")
+
 check(set(tasks["approval-elm-eic-iflow-deployed"].get("runAfter", [])) == {
     "configure-mesh-eic", "registry-access", "wait-sap-browser-deploy", "fix-shared-fs-permissions",
 }, f"unexpected approval-elm-eic-iflow-deployed runAfter: {tasks['approval-elm-eic-iflow-deployed'].get('runAfter')}")

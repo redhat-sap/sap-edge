@@ -41,6 +41,10 @@ spec:
     - name: deployQuay
       type: string
       default: "false"
+    - name: allowExternalServicesInAutoMode
+      type: string
+      default: "false"
+      description: "Allow deployPostgres/deployRedis/deployQuay when sapBrowserMode is auto (e.g. ROKS uses external IBM Cloud Databases)"
     - name: platformUpgradeMode
       type: string
       default: "disabled"
@@ -71,6 +75,8 @@ spec:
           value: "$(params.hubKubeconfigSecretName)"
         - name: EXTERNAL
           value: "$(params.deployPostgres)/$(params.deployRedis)/$(params.deployQuay)"
+        - name: ALLOW_EXTERNAL_IN_AUTO
+          value: "$(params.allowExternalServicesInAutoMode)"
         - name: UPGRADE_MODE
           value: "$(params.platformUpgradeMode)"
         - name: UPGRADE_TARGET
@@ -82,7 +88,7 @@ spec:
         set -euo pipefail
 
         [[ "$SKIP_EIC" =~ ^(true|false)$ ]] || { echo "Invalid skipEicValidation" >&2; exit 1; }
-        if [[ "$SAP_BROWSER_MODE" == auto && "$SKIP_EIC" == false && "$EXTERNAL" != false/false/false ]]; then
+        if [[ "$SAP_BROWSER_MODE" == auto && "$SKIP_EIC" == false && "${ALLOW_EXTERNAL_IN_AUTO:-false}" != true && "$EXTERNAL" != false/false/false ]]; then
           echo "Auto mode requires deployPostgres, deployRedis and deployQuay set to false" >&2
           exit 1
         fi

@@ -82,6 +82,11 @@ output "postgres_admin_username" {
   value       = var.deploy_postgres ? ibm_database.postgres[0].adminuser : null
 }
 
+output "postgres_version" {
+  description = "Version of the PostgreSQL instance (null unless deploy_postgres)"
+  value       = var.deploy_postgres ? ibm_database.postgres[0].version : null
+}
+
 output "postgres_ca_certificate_base64" {
   description = "Base64-encoded CA certificate that signs the PostgreSQL TLS certificate (public, not a secret; null unless deploy_postgres or if IBM returns none)"
   value       = var.deploy_postgres ? try(data.ibm_database_connection.postgres[0].postgres[0].certificate[0].certificate_base64, null) : null
@@ -100,6 +105,11 @@ output "redis_port" {
 output "redis_username" {
   description = "Admin user of the Redis instance (Redis ACL user for AUTH <user> <password>; null unless deploy_redis)"
   value       = var.deploy_redis ? ibm_database.redis[0].adminuser : null
+}
+
+output "redis_version" {
+  description = "Version of the Redis instance (null unless deploy_redis)"
+  value       = var.deploy_redis ? ibm_database.redis[0].version : null
 }
 
 output "redis_password" {
