@@ -134,6 +134,33 @@ test('rejects_other_pipeline', async () => {
   );
 });
 
+test('accepts_embedded_pipeline_spec_with_required_roks_tasks', async () => {
+  const objects = roksResources('c1');
+  delete objects['pipelinerun/run-1'].spec.pipelineRef;
+  objects['pipelinerun/run-1'].spec.pipelineSpec = {
+    tasks: [
+      { name: 'deploy-roks' },
+      { name: 'validate-and-get-access' },
+      { name: 'registry-access' },
+      { name: 'generate-sa-based-kubeconfig' },
+      { name: 'configure-mesh-eic' },
+    ],
+  };
+
+  const inputs = await loadRoksInputs(reader(objects), 'run-1', {
+    expectedRunUID: 'run-uid',
+    expectedClusterName: 'c1',
+    postgresPassword: 'test-postgres-password',
+  });
+  assert.equal(inputs.clusterName, 'c1');
+
+  objects['pipelinerun/run-1'].spec.pipelineSpec.tasks = [{ name: 'deploy-roks' }];
+  await assert.rejects(
+    loadRoksInputs(reader(objects), 'run-1', { postgresPassword: 'test-pass' }),
+    /roks-ossm3-single-eic-validation-pipeline/
+  );
+});
+
 test('rejects_unfinished_registry_access', async () => {
   const objects = roksResources('c1');
   objects['taskrun/registry-task'].status.conditions[0].status = 'False';

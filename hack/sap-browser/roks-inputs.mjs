@@ -29,8 +29,17 @@ export async function loadRoksInputs(read, pipelineRun, {
   if (expectedRunUID && run.metadata?.uid !== expectedRunUID) {
     throw new SetupError('PipelineRun UID does not match this browser task.');
   }
-  if (run.spec?.pipelineRef?.name !== 'roks-ossm3-single-eic-validation-pipeline') {
-    throw new SetupError('This helper currently supports roks-ossm3-single-eic-validation-pipeline only.');
+  const pipelineName = run.spec?.pipelineRef?.name;
+  if (pipelineName !== undefined) {
+    if (pipelineName !== 'roks-ossm3-single-eic-validation-pipeline') {
+      throw new SetupError('This helper currently supports roks-ossm3-single-eic-validation-pipeline only.');
+    }
+  } else {
+    const tasks = new Set((run.spec?.pipelineSpec?.tasks ?? []).map((task) => task.name));
+    const requiredTasks = ['deploy-roks', 'validate-and-get-access', 'registry-access', 'generate-sa-based-kubeconfig', 'configure-mesh-eic'];
+    if (requiredTasks.some((name) => !tasks.has(name))) {
+      throw new SetupError('This helper currently supports roks-ossm3-single-eic-validation-pipeline only.');
+    }
   }
 
   const clusterName = parameter(run, 'clusterName');
