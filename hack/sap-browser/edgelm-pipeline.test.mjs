@@ -176,3 +176,101 @@ test('edgelm main runs full chained session without S3 bucket', async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('edgelm main clicks Edge Lifecycle Management tile when landing on Fiori Launchpad #Shell-home', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'edgelm-flp-'));
+  try {
+    const resultPath = join(dir, 'outcome');
+    const logs = [];
+    let currentUrl = 'https://elm.example.test/cp.portal/site#Shell-home';
+    let tileClicks = 0;
+
+    const mockPage = {
+      url: () => currentUrl,
+      async goto(url) { currentUrl = url; },
+      async waitForURL() {},
+      async bringToFront() {},
+      isClosed: () => false,
+      getByText(text) {
+        assert.equal(text, 'Edge Lifecycle Management');
+        return {
+          first: () => ({
+            isVisible: async () => currentUrl.includes('#Shell-home'),
+            click: async () => {
+              tileClicks += 1;
+              currentUrl = 'https://elm.example.test/cp.portal/site#welcome-display?sap-ui-app-id-hint=com.sap.clm.edgelm&/clusters?clusterId=0';
+            },
+          }),
+        };
+      },
+      getByRole(role, opts) {
+        assert.equal(role, 'heading');
+        assert.equal(opts.name, 'Edge Nodes');
+        return {
+          waitFor: async () => {
+            if (currentUrl.includes('#Shell-home')) {
+              const err = new Error('Still on Shell-home');
+              err.name = 'TimeoutError';
+              throw err;
+            }
+          },
+        };
+      },
+    };
+    const mockContext = {
+      setDefaultTimeout() {},
+      setDefaultNavigationTimeout() {},
+      async newPage() { return mockPage; },
+    };
+    const mockBrowser = {
+      on() {},
+      async newContext() { return mockContext; },
+      async close() {},
+    };
+
+    const env = baseEnv({
+      SAP_ELM_URL: 'https://elm.example.test/cp.portal/site#Shell-home',
+      SAP_BROWSER_SESSION_DIR: dir,
+      SAP_BROWSER_LOGIN_MINUTES: '5',
+      SAP_BROWSER_RESULT_PATH: resultPath,
+      SAP_BROWSER_DEPLOY_OUTCOME_PATH: join(dir, 'deploy'),
+      SAP_BROWSER_UPGRADE_OUTCOME_PATH: join(dir, 'upgrade'),
+      SAP_BROWSER_TEARDOWN_OUTCOME_PATH: join(dir, 'teardown'),
+    });
+
+    const outcome = await main(env, {
+      client: {
+        async get(kind, name) {
+          if (kind === 'pipelinerun') {
+            return { metadata: { name, uid: env.PIPELINE_RUN_UID }, status: { conditions: [{ type: 'Succeeded', status: 'Unknown' }] } };
+          }
+          if (kind === 'secret') {
+            return { data: { kubeconfig: Buffer.from('server: https://api.example.test\ntoken: t\n').toString('base64') } };
+          }
+          return {};
+        },
+      },
+      openRoute: async () => ({ url: 'https://route.example.test', close: async () => {} }),
+      launchBrowser: async () => mockBrowser,
+      waitForApprovalGate: async (_read, { approvalTaskName }) => (
+        approvalTaskName === 'manual-approval-teardown' ? 'approved' : 'pending'
+      ),
+      approveApprovalGate: async () => 'approved',
+      flows: {
+        deploy: async () => 'deployed',
+        upgrade: async () => 'upgraded',
+        teardown: async () => 'edge-node-deleted',
+      },
+      pollMs: 1,
+      loginRetryDelayMs: 1,
+      log: (msg) => logs.push(msg),
+      logError: () => {},
+    });
+
+    assert.equal(outcome, 'edge-node-deleted');
+    assert.equal(tileClicks, 1);
+    assert.ok(logs.some((m) => /Fiori Launchpad/.test(m)));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

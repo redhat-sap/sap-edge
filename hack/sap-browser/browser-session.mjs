@@ -18,7 +18,7 @@ import { chromium } from 'playwright';
 import { inClusterClient } from './cluster-reader.mjs';
 import { fetchElmCli, runElmInit } from './elm-cli.mjs';
 import { runDeployFlow, runDiagnosticsFlow, runTeardownFlow, runUpgradeFlow } from './elm-flow.mjs';
-import { contextPassword, elmPages, isAutoVersionSpec } from './elm-pages.mjs';
+import { contextPassword, elmPages, extractElmNodeId, isAutoVersionSpec } from './elm-pages.mjs';
 import { SetupError } from './inputs.mjs';
 import { isPages } from './is-pages.mjs';
 import { approveApprovalGate, getTaskRunState, waitForApprovalGate, waitForPipelineTask } from './milestones.mjs';
@@ -177,9 +177,21 @@ function logDetails(error, logError) {
   if (details) logError(details);
 }
 
+async function openElmTileIfOnLaunchpad(targetPage, log) {
+  const currentUrl = typeof targetPage.url === 'function' ? targetPage.url() : '';
+  if (!/#Shell-home(?:[/?&#]|$)/i.test(currentUrl)) return false;
+  const tile = targetPage.getByText('Edge Lifecycle Management', { exact: true }).first();
+  if (await tile.isVisible?.().catch(() => false)) {
+    log?.('SAP login landed on the Fiori Launchpad; opening Edge Lifecycle Management.');
+    await tile.click();
+    return true;
+  }
+  return false;
+}
+
 // Login check: the ELM origin, then the Edge Nodes heading.
 // Retries transient navigation errors (such as aborted SSO redirects) within the login timeout.
-async function waitForLogin(page, options, { signal, retryDelayMs = 1000, onReady } = {}) {
+async function waitForLogin(page, options, { signal, retryDelayMs = 1000, onReady, log, onResolvedHomeUrl } = {}) {
   const origin = new URL(options.url).origin;
   const timeout = options.loginMinutes * 60000;
   try {
@@ -197,6 +209,7 @@ async function waitForLogin(page, options, { signal, retryDelayMs = 1000, onRead
     }
     try {
       await page.waitForURL((url) => url.origin === origin, { timeout: remaining, waitUntil: 'domcontentloaded' });
+      await openElmTileIfOnLaunchpad(page, log);
       const headingTimeout = Math.max(deadline - Date.now(), 1);
       await page.getByRole('heading', { name: 'Edge Nodes', exact: true }).waitFor({ state: 'visible', timeout: headingTimeout });
       break;
@@ -217,7 +230,11 @@ async function waitForLogin(page, options, { signal, retryDelayMs = 1000, onRead
       }
     }
   }
-  if (new URL(page.url()).origin !== origin) throw new SetupError('Unexpected SAP tenant.');
+  const finalUrl = page.url();
+  if (new URL(finalUrl).origin !== origin) throw new SetupError('Unexpected SAP tenant.');
+  if (!/#Shell-home/i.test(finalUrl) && !extractElmNodeId(finalUrl)) {
+    onResolvedHomeUrl?.(finalUrl);
+  }
 }
 
 function handOverHint(phase, options, folders) {
@@ -417,10 +434,27 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
     }
   };
 
+  let elmHomeUrl = options.url;
+  const updateElmHomeUrl = (candidateUrl) => {
+    try {
+      if (new URL(candidateUrl).origin === origin && !/#Shell-home/i.test(candidateUrl) && !extractElmNodeId(candidateUrl)) {
+        elmHomeUrl = candidateUrl;
+      }
+    } catch {
+      // Ignore non-URL strings (e.g. about:blank in unit tests).
+    }
+  };
+
   const checkElmReady = async (targetPage, timeoutMs) => {
     await targetPage.waitForURL((url) => url.origin === origin, { timeout: timeoutMs, waitUntil: 'domcontentloaded' });
+    await openElmTileIfOnLaunchpad(targetPage, log);
     await targetPage.getByRole('heading', { name: 'Edge Nodes', exact: true }).waitFor({ state: 'visible', timeout: timeoutMs });
-    return new URL(targetPage.url()).origin === origin;
+    const currentUrl = targetPage.url();
+    if (new URL(currentUrl).origin === origin) {
+      updateElmHomeUrl(currentUrl);
+      return true;
+    }
+    return false;
   };
 
   const waitForUnboundedLogin = async (targetPage, { navigate = false, initial = false } = {}) => {
@@ -429,7 +463,7 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
     await targetPage.bringToFront?.();
     if (navigate) {
       try {
-        await targetPage.goto(options.url, { waitUntil: 'domcontentloaded' });
+        await targetPage.goto(elmHomeUrl, { waitUntil: 'domcontentloaded' });
       } catch {
         throw new SetupError('Chromium could not open the ELM URL.');
       }
@@ -442,8 +476,9 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
         const currentUrl = typeof targetPage.url === 'function' ? targetPage.url() : '';
         if (/^https:\/\/[^/]+\.authentication\.[^/]+\.hana\.ondemand\.com\/home(?:[/?#]|$)/i.test(currentUrl)) {
           log('SAP login landed on the UAA home page; redirecting back to ELM.');
-          await targetPage.goto(options.url, { waitUntil: 'domcontentloaded' });
+          await targetPage.goto(elmHomeUrl, { waitUntil: 'domcontentloaded' });
         }
+        await openElmTileIfOnLaunchpad(targetPage, log);
         if (await checkElmReady(targetPage, stepMs)) {
           return;
         }
@@ -490,7 +525,7 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
         }
         let alive = false;
         try {
-          await keepAlivePage.goto(options.url, { waitUntil: 'domcontentloaded' });
+          await keepAlivePage.goto(elmHomeUrl, { waitUntil: 'domcontentloaded' });
           alive = await checkElmReady(keepAlivePage, keepAliveCheckTimeoutMs);
         } catch {
           alive = false;
@@ -602,7 +637,7 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
     if (options.loginMinutes == null) {
       await waitForUnboundedLogin(page, { navigate: true, initial: true });
     } else {
-      await waitForLogin(page, options, { signal: abort.signal, retryDelayMs: loginRetryDelayMs, onReady: () => notify('login') });
+      await waitForLogin(page, options, { signal: abort.signal, retryDelayMs: loginRetryDelayMs, onReady: () => notify('login'), log, onResolvedHomeUrl: updateElmHomeUrl });
     }
 
     if (mode === 'inspect') {
@@ -620,11 +655,12 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
     const returnToElm = async () => {
       await page.bringToFront?.();
       try {
-        await page.goto(options.url, { waitUntil: 'domcontentloaded' });
+        await page.goto(elmHomeUrl, { waitUntil: 'domcontentloaded' });
       } catch {
         throw new SetupError('Chromium could not open the ELM URL.');
       }
       try {
+        await openElmTileIfOnLaunchpad(page, log);
         await checkElmReady(page, keepAliveCheckTimeoutMs);
       } catch {
         await waitForUnboundedLogin(page);
@@ -638,7 +674,7 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
       } else {
         log('SAP ended the session: log in to SAP again in the browser shown.');
         await writeStatus(directory, 'waiting-for-login', metadata);
-        await waitForLogin(page, options, { signal: abort.signal, retryDelayMs: loginRetryDelayMs, onReady: () => notify('relogin') });
+        await waitForLogin(page, options, { signal: abort.signal, retryDelayMs: loginRetryDelayMs, onReady: () => notify('relogin'), log, onResolvedHomeUrl: updateElmHomeUrl });
       }
       await writeStatus(directory, 'automating', metadata);
     };
