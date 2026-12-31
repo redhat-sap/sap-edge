@@ -11,8 +11,14 @@ import { fillRegistration, setBoxState } from './registration.mjs';
 
 const execute = promisify(execFile);
 
-// The page of one Edge Node; the number is its ELM id
-const NODE_PAGE_URL = /#\/clusters\/(\d+)/;
+// The page of one Edge Node; supports both standalone (#/clusters/<id>) and
+// Fiori Launchpad (&/clusters/<id> or clusterId=<non-zero-id>) hash routes.
+const NODE_PAGE_URL = /(?:[#&]\/clusters\/(\d+)(?:[/?#&]|$)|[?&]clusterId=([1-9]\d*)(?:[&#]|$))/;
+
+export function extractElmNodeId(url) {
+  const match = String(url ?? '').match(NODE_PAGE_URL);
+  return match ? (match[1] || match[2]) : null;
+}
 
 function notMapped(method) {
   throw new SetupError(`ELM screen step not mapped yet: ${method}. Record it with sapBrowserMode inspect.`);
@@ -490,7 +496,7 @@ async function waitForDeploymentAction(page, table, {
   deployment, legacyDeployment, nodeUrl, log, timeoutMs = 300000, refreshMs = 15000, pollMs = 1000,
 }) {
   const target = nodeUrl || page.url();
-  const id = target.match(NODE_PAGE_URL)?.[1];
+  const id = extractElmNodeId(target);
   if (!id) throw new SetupError('Cannot verify the ELM node before deployment.');
   const tab = page.getByRole('tab', { name: 'Deployments', exact: true });
   const button = page.getByRole('button', { name: 'Deploy Solution', exact: true });
@@ -501,7 +507,7 @@ async function waitForDeploymentAction(page, table, {
 
   while (Date.now() < deadline) {
     if (await elmPages.isSessionExpired(page)) throw new SetupError('ELM session expired.');
-    const current = page.url().match(NODE_PAGE_URL)?.[1];
+    const current = extractElmNodeId(page.url());
     if (current && current !== id) throw new SetupError('ELM switched Edge Nodes before deployment.');
     if (current === id) {
       if (!await table.isVisible() && await tab.isVisible() && await tab.getAttribute('aria-selected') === 'false') {
@@ -608,11 +614,11 @@ export const elmPages = {
   async edgeNodeElmId(page, { timeoutMs = 30000 } = {}) {
     // The node page can still be opening (hash navigation after a save)
     await page.waitForURL(NODE_PAGE_URL, { timeout: timeoutMs }).catch(() => {});
-    const match = page.url().match(NODE_PAGE_URL);
-    if (!match) {
+    const id = extractElmNodeId(page.url());
+    if (!id) {
       throw new SetupError('Cannot extract ELM node ID from URL.');
     }
-    return match[1];
+    return id;
   },
 
   edgeNodeId(page, clusterName) {

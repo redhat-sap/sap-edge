@@ -5,11 +5,11 @@
 import { rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { withLogin } from './elm-flow.mjs';
+import { extractElmNodeId } from './elm-pages.mjs';
 import { SetupError } from './inputs.mjs';
 import { createTargetClusterClient } from './target-cluster.mjs';
 
 const VALID_STATES = ['absent', 'added', 'initialized', 'eic-deployed'];
-const NODE_HASH = /#\/clusters\/([^/?#]+)/;
 const isRunningOp = (status) => status && (status.operation === 'Running' || status.operation === 'In Progress');
 
 function normalizeId(id) {
@@ -17,8 +17,8 @@ function normalizeId(id) {
 }
 
 async function gotoNodeUrl(page, url) {
-  const prevId = (typeof page.url === 'function' ? page.url() : '').match(NODE_HASH)?.[1];
-  const nextId = String(url).match(NODE_HASH)?.[1];
+  const prevId = extractElmNodeId(typeof page.url === 'function' ? page.url() : '');
+  const nextId = extractElmNodeId(url);
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   if (prevId && prevId !== nextId && typeof page.reload === 'function') {
     await page.reload({ waitUntil: 'domcontentloaded' });
@@ -132,7 +132,7 @@ export async function runEdgelmDeployFlow(ctx) {
   let nodeUrl = null;
   const captureNodeUrl = () => {
     const url = typeof page.url === 'function' ? page.url() : '';
-    if (url.includes('#/clusters/')) nodeUrl = url;
+    if (extractElmNodeId(url)) nodeUrl = url;
   };
   const stayOnList = async () => {};
   const reopen = async () => {
@@ -300,7 +300,7 @@ export async function runEdgelmSmoketestFlow(ctx) {
   let nodeUrl = null;
   const captureNodeUrl = () => {
     const url = typeof page.url === 'function' ? page.url() : '';
-    if (url.includes('#/clusters/')) nodeUrl = url;
+    if (extractElmNodeId(url)) nodeUrl = url;
   };
   const reopen = async () => {
     await steps.openEdgeNode(page, clusterName);
@@ -522,7 +522,7 @@ export async function runEdgelmTeardownFlow(ctx) {
   let nodeUrl = null;
   const captureNodeUrl = () => {
     const url = typeof page.url === 'function' ? page.url() : '';
-    if (url.includes('#/clusters/')) nodeUrl = url;
+    if (extractElmNodeId(url)) nodeUrl = url;
   };
   const reopen = async () => {
     await steps.openEdgeNode(page, clusterName);

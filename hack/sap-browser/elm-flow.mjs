@@ -3,7 +3,7 @@
 
 import { rm, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import { isAutoVersionSpec } from './elm-pages.mjs';
+import { extractElmNodeId, isAutoVersionSpec } from './elm-pages.mjs';
 import { SetupError } from './inputs.mjs';
 import { uploadBundle } from './s3.mjs';
 
@@ -243,12 +243,11 @@ async function ensureElmBundleForInitializedNode(s3, { s3Prefix, dir, clusterNam
   log?.(`Reused archived ELM bundle ${filename} for initialized Edge Node ${clusterName}.`);
 }
 
-const NODE_HASH = /#\/clusters\/([^/?#]+)/;
 const isRunningOp = (status) => status && (status.operation === 'Running' || status.operation === 'In Progress');
 
 async function gotoNodeUrl(page, url, options) {
-  const prevId = (typeof page.url === 'function' ? page.url() : '').match(NODE_HASH)?.[1];
-  const nextId = String(url).match(NODE_HASH)?.[1];
+  const prevId = extractElmNodeId(typeof page.url === 'function' ? page.url() : '');
+  const nextId = extractElmNodeId(url);
   await (options ? page.goto(url, options) : page.goto(url));
   // Same-origin hash-only navigation out of an Edge Node detail view (#/clusters/A -> #/clusters/B
   // or back to the list) resolves immediately in SAP UI5 while the DOM still holds node A's
@@ -323,7 +322,7 @@ export async function runDeployFlow(ctx) {
 
   const captureNodeUrl = (nodeState) => {
     const url = page.url();
-    if (url.includes('#/clusters/')) {
+    if (extractElmNodeId(url)) {
       nodeState.nodeUrl = url;
     }
   };
@@ -586,7 +585,7 @@ export async function runUpgradeFlow({ page, steps, inputs, cells, version, s3, 
 
   const captureNodeUrl = (group) => {
     const url = page.url();
-    if (url.includes('#/clusters/')) {
+    if (extractElmNodeId(url)) {
       group.nodeUrl = url;
     }
   };
@@ -693,7 +692,7 @@ async function inspectPresentNodes({ page, steps, inputs, nodes, cells, readNode
 
   const captureNodeUrl = (nodeState) => {
     const url = page.url();
-    if (url.includes('#/clusters/')) {
+    if (extractElmNodeId(url)) {
       nodeState.nodeUrl = url;
     }
   };

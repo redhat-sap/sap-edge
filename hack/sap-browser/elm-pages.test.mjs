@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { promisify } from 'node:util';
 import { chromium } from 'playwright';
-import { compareReleaseVersions, elmPages, isAutoVersionSpec, resolveEicVersionPair, resolveHighestEicVersion } from './elm-pages.mjs';
+import { compareReleaseVersions, elmPages, extractElmNodeId, isAutoVersionSpec, resolveEicVersionPair, resolveHighestEicVersion } from './elm-pages.mjs';
 
 const execFilePromise = promisify(execFile);
 
@@ -3455,5 +3455,20 @@ test('collectDiagnosticData verifies downloaded archive is a valid non-empty zip
     await page.close();
     await rm(dir, { recursive: true, force: true });
     await rm(srcDir, { recursive: true, force: true });
+  }
+});
+
+test('extractElmNodeId and edgeNodeElmId support standalone and Fiori Launchpad URLs', async () => {
+  assert.equal(extractElmNodeId('https://elm.example.test/#/clusters/42'), '42');
+  assert.equal(extractElmNodeId('https://elm.example.test/cp.portal/site#welcome-display?sap-ui-app-id-hint=com.sap.clm.edgelm&/clusters/42'), '42');
+  assert.equal(extractElmNodeId('https://elm.example.test/cp.portal/site#welcome-display?sap-ui-app-id-hint=com.sap.clm.edgelm&/clusters?clusterId=42'), '42');
+  assert.equal(extractElmNodeId('https://elm.example.test/cp.portal/site#welcome-display?sap-ui-app-id-hint=com.sap.clm.edgelm&/clusters?clusterId=0'), null);
+
+  const page = await browser.newPage();
+  try {
+    await page.goto('about:blank#welcome-display?sap-ui-app-id-hint=com.sap.clm.edgelm&/clusters?clusterId=77');
+    assert.equal(await elmPages.edgeNodeElmId(page, { timeoutMs: 500 }), '77');
+  } finally {
+    await page.close();
   }
 });
