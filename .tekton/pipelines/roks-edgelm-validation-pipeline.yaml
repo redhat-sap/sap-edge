@@ -1,0 +1,475 @@
+# SPDX-FileCopyrightText: 2026 SAP edge team
+# SPDX-License-Identifier: Apache-2.0
+
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: roks-edgelm-validation-pipeline
+spec:
+  description: Deploy ROKS (no external databases), optionally run EdgeLM browser validation and two pod checks, and tear down after approval.
+  params:
+    - name: repoUrl
+      type: string
+    - name: revision
+      type: string
+    - name: pullRequestNumber
+      type: string
+      default: ""
+    - name: clusterName
+      type: string
+      description: "ROKS cluster name (starts with redhat-, max 30 chars)"
+    - name: ibmcloudRegion
+      type: string
+      default: "eu-de"
+    - name: ibmcloudResourceGroup
+      type: string
+      default: "redhat-sap-edge-roks-ci"
+    - name: openshiftVersion
+      type: string
+      default: "4.21_openshift"
+    - name: workerFlavor
+      type: string
+      default: "bx2.16x64"
+    - name: workersPerZone
+      type: string
+      default: "1"
+    - name: roksCredentialsSecretName
+      type: string
+    - name: terraformStateBucket
+      type: string
+    - name: terraformStateEndpoint
+      type: string
+      default: "https://s3.eu-de.cloud-object-storage.appdomain.cloud"
+    - name: hubKubeconfigSecretName
+      type: string
+      default: ""
+    - name: skipEdgelmValidation
+      type: string
+      default: "false"
+    - name: mainNamespace
+      type: string
+      default: "edgelm"
+    - name: expectedPodCount
+      type: string
+      default: "3"
+    - name: jiraSecretName
+      type: string
+      default: "jira-secret"
+    - name: jiraIssueKey
+      type: string
+      default: ""
+
+    # --- SAP browser automation (optional, non-restricted ELM validation) ---
+    - name: sapBrowserMode
+      type: string
+      description: "Optional Playwright browser for ELM validation: disabled (default), inspect, or auto"
+      default: "disabled"
+    - name: sapBrowserImage
+      type: string
+      default: ""
+    - name: sapElmUrl
+      type: string
+      default: ""
+    - name: sapElmUrlSecretName
+      type: string
+      default: "sap-elm-url-edgelm"
+    - name: sapBrowserHA
+      type: string
+      default: "false"
+    - name: sapBrowserAutoApprove
+      type: string
+      default: "true"
+    - name: sapBrowserSlackNotify
+      type: string
+      default: "false"
+    - name: sapBrowserSessionMinutes
+      type: string
+      default: ""
+    - name: sapBrowserLoginMinutes
+      type: string
+      default: ""
+    - name: sapBrowserKeepAliveMinutes
+      type: string
+      default: "10"
+    - name: oauthProxyImage
+      type: string
+      default: "registry.redhat.io/openshift4/ose-oauth-proxy-rhel9:v4.20"
+    - name: obcName
+      type: string
+      default: "sap-eic-restricted-cluster-config-resources"
+    - name: sapRefAppSolution
+      type: string
+      default: "EdgeLM Ref App Base (dev)"
+    - name: sapRefAppDeploymentName
+      type: string
+      default: "edgelm-smoketest"
+    - name: sapRefAppInstallVersion
+      type: string
+      default: "auto"
+    - name: sapRefAppUpgradeVersion
+      type: string
+      default: ""
+    - name: sapUpgradeElm
+      type: string
+      default: "false"
+    - name: sapRunSmoketests
+      type: string
+      default: "true"
+  workspaces:
+    - name: source
+  results:
+    - name: edgelm-round-1
+      value: $(tasks.deployment-status-report.results.summary)
+    - name: edgelm-round-2
+      value: $(tasks.deployment-status-report-round2.results.summary)
+  tasks:
+    - name: fetch-repository
+      taskRef: { name: git-clone }
+      params:
+        - name: url
+          value: $(params.repoUrl)
+        - name: revision
+          value: $(params.revision)
+      workspaces:
+        - name: output
+          workspace: source
+
+    - name: sap-browser-image
+      runAfter: [fetch-repository]
+      taskRef: { name: sap-browser-image }
+      params:
+        - name: mode
+          value: $(params.sapBrowserMode)
+        - name: skip
+          value: $(params.skipEdgelmValidation)
+        - name: image
+          value: $(params.sapBrowserImage)
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: deploy-roks
+      runAfter: [fetch-repository]
+      taskRef: { name: roks-deploy }
+      params:
+        - name: clusterName
+          value: $(params.clusterName)
+        - name: prNumber
+          value: $(params.pullRequestNumber)
+        - name: ibmcloudRegion
+          value: $(params.ibmcloudRegion)
+        - name: ibmcloudResourceGroup
+          value: $(params.ibmcloudResourceGroup)
+        - name: openshiftVersion
+          value: $(params.openshiftVersion)
+        - name: workerFlavor
+          value: $(params.workerFlavor)
+        - name: workersPerZone
+          value: $(params.workersPerZone)
+        - name: roksCredentialsSecretName
+          value: $(params.roksCredentialsSecretName)
+        - name: terraformStateBucket
+          value: $(params.terraformStateBucket)
+        - name: terraformStateEndpoint
+          value: $(params.terraformStateEndpoint)
+        - name: deployPostgres
+          value: "false"
+        - name: deployRedis
+          value: "false"
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: validate-and-get-access
+      runAfter: [deploy-roks]
+      taskRef: { name: roks-validate-and-get-access }
+      params:
+        - name: clusterName
+          value: $(params.clusterName)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubKubeconfigSecretName)
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: sap-browser-access
+      runAfter: [validate-and-get-access, sap-browser-image]
+      when:
+        - input: $(params.skipEdgelmValidation)
+          operator: notin
+          values: ["true"]
+      taskRef: { name: edgelm-browser-access }
+      params:
+        - name: platform
+          value: roks
+        - name: mode
+          value: $(params.sapBrowserMode)
+        - name: runnerImage
+          value: $(tasks.sap-browser-image.results.image)
+        - name: clusterName
+          value: $(params.clusterName)
+        - name: mainNamespace
+          value: $(params.mainNamespace)
+        - name: pipelineRun
+          value: $(context.pipelineRun.name)
+        - name: pipelineRunUID
+          value: $(context.pipelineRun.uid)
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: sap-browser-session
+      runAfter: [sap-browser-access]
+      when:
+        - input: $(params.skipEdgelmValidation)
+          operator: notin
+          values: ["true"]
+        - input: $(params.sapBrowserMode)
+          operator: notin
+          values: [disabled]
+        - input: $(tasks.sap-browser-image.results.image)
+          operator: notin
+          values: [""]
+      taskRef: { name: edgelm-sap-browser }
+      params:
+        - name: mode
+          value: $(params.sapBrowserMode)
+        - name: phase
+          value: run
+        - name: runnerImage
+          value: $(tasks.sap-browser-image.results.image)
+        - name: oauthProxyImage
+          value: $(params.oauthProxyImage)
+        - name: elmUrl
+          value: $(params.sapElmUrl)
+        - name: elmUrlSecretName
+          value: $(params.sapElmUrlSecretName)
+        - name: platform
+          value: roks
+        - name: clusterName
+          value: $(params.clusterName)
+        - name: mainNamespace
+          value: $(params.mainNamespace)
+        - name: kubeconfigSecretName
+          value: $(tasks.sap-browser-access.results.kubeconfigSecretName)
+        - name: pipelineRun
+          value: $(context.pipelineRun.name)
+        - name: pipelineRunUID
+          value: $(context.pipelineRun.uid)
+        - name: highAvailability
+          value: $(params.sapBrowserHA)
+        - name: refAppSolution
+          value: $(params.sapRefAppSolution)
+        - name: refAppDeploymentName
+          value: $(params.sapRefAppDeploymentName)
+        - name: refAppInstallVersion
+          value: $(params.sapRefAppInstallVersion)
+        - name: refAppUpgradeVersion
+          value: $(params.sapRefAppUpgradeVersion)
+        - name: upgradeElm
+          value: $(params.sapUpgradeElm)
+        - name: runSmoketests
+          value: $(params.sapRunSmoketests)
+        - name: obcName
+          value: $(params.obcName)
+        - name: clusterEdgeNodeId
+          value: $(tasks.sap-browser-access.results.clusterEdgeNodeId)
+        - name: sessionMinutes
+          value: $(params.sapBrowserSessionMinutes)
+        - name: loginMinutes
+          value: $(params.sapBrowserLoginMinutes)
+        - name: keepAliveMinutes
+          value: $(params.sapBrowserKeepAliveMinutes)
+        - name: slackNotify
+          value: $(params.sapBrowserSlackNotify)
+        - name: autoApprove
+          value: $(params.sapBrowserAutoApprove)
+      workspaces:
+        - name: source
+          workspace: source
+          subPath: hack/sap-browser
+
+    # Result-reference gating avoids putting `when` on ApprovalTask.
+    - name: prepare-edgelm-registration
+      runAfter: [validate-and-get-access]
+      when:
+        - input: $(params.skipEdgelmValidation)
+          operator: notin
+          values: ["true"]
+      params:
+        - name: clusterName
+          value: $(params.clusterName)
+      taskSpec:
+        params:
+          - name: clusterName
+            type: string
+        results:
+          - name: instructions
+        steps:
+          - name: registration
+            image: registry.access.redhat.com/ubi9/ubi-minimal
+            env:
+              - name: CLUSTER_NAME
+                value: $(params.clusterName)
+            script: |
+              #!/bin/sh
+              set -eu
+              printf 'Register %s in Edge Lifecycle Management. Approve once the edgelm pods are ready for the first check.' \
+                "$CLUSTER_NAME" > "$(results.instructions.path)"
+
+    - name: manual-approval-post-deployment
+      runAfter: [prepare-edgelm-registration]
+      taskRef:
+        apiVersion: openshift-pipelines.org/v1alpha1
+        kind: ApprovalTask
+      params:
+        - name: approvers
+          value: [mjiao, rbhandar, ksatarin, "kube:admin", "system:serviceaccount:$(context.pipelineRun.namespace):hcp-sap-browser-runner"]
+        - name: numberOfApprovalsRequired
+          value: "1"
+        - name: timeout
+          value: "112h"
+        - name: description
+          value: "$(params.clusterName) — $(tasks.prepare-edgelm-registration.results.instructions)"
+
+    - name: deployment-status-report
+      runAfter: [manual-approval-post-deployment]
+      when:
+        - input: $(params.skipEdgelmValidation)
+          operator: notin
+          values: ["true"]
+      taskRef: { name: roks-edgelm-validate }
+      timeout: 15m
+      params:
+        - name: namespace
+          value: $(params.mainNamespace)
+        - name: expectedPodCount
+          value: $(params.expectedPodCount)
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: approval-second-validation-round
+      runAfter: [deployment-status-report]
+      taskRef:
+        apiVersion: openshift-pipelines.org/v1alpha1
+        kind: ApprovalTask
+      params:
+        - name: approvers
+          value: [mjiao, rbhandar, ksatarin, "kube:admin", "system:serviceaccount:$(context.pipelineRun.namespace):hcp-sap-browser-runner"]
+        - name: numberOfApprovalsRequired
+          value: "1"
+        - name: timeout
+          value: "112h"
+        - name: description
+          value: "First Edge LM check passed on $(params.clusterName) — $(tasks.deployment-status-report.results.summary). Approve when ready to repeat the pod check."
+
+    - name: deployment-status-report-round2
+      runAfter: [approval-second-validation-round]
+      when:
+        - input: $(params.skipEdgelmValidation)
+          operator: notin
+          values: ["true"]
+      taskRef: { name: roks-edgelm-validate }
+      timeout: 15m
+      params:
+        - name: namespace
+          value: $(params.mainNamespace)
+        - name: expectedPodCount
+          value: $(params.expectedPodCount)
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: update-jira-ticket
+      runAfter: [deployment-status-report-round2]
+      when:
+        - input: $(params.skipEdgelmValidation)
+          operator: notin
+          values: ["true"]
+        - input: $(params.jiraIssueKey)
+          operator: notin
+          values: [""]
+      taskRef: { name: jira-add-comment-custom }
+      params:
+        - name: jiraSecretName
+          value: $(params.jiraSecretName)
+        - name: jiraIssueKey
+          value: $(params.jiraIssueKey)
+        - name: comment
+          value: |
+            ROKS Edge LM validation completed for $(params.clusterName) in $(context.pipelineRun.name).
+            Round 1 — $(tasks.deployment-status-report.results.summary)
+            Round 2 — $(tasks.deployment-status-report-round2.results.summary)
+
+    - name: manual-approval-teardown
+      runAfter: [validate-and-get-access, update-jira-ticket]
+      taskRef:
+        apiVersion: openshift-pipelines.org/v1alpha1
+        kind: ApprovalTask
+      params:
+        - name: approvers
+          value: [mjiao, rbhandar, ksatarin, "kube:admin"]
+        - name: numberOfApprovalsRequired
+          value: "1"
+        - name: timeout
+          value: "112h"
+        - name: description
+          value: "Approve deleting $(params.clusterName) and its IBM Cloud resources. Only approve the latest run."
+
+  finally:
+    - name: revoke-edgelm-browser-access
+      when:
+        - input: $(params.skipEdgelmValidation)
+          operator: notin
+          values: ["true"]
+        - input: $(params.sapBrowserMode)
+          operator: in
+          values: [auto]
+      params:
+        - name: runId
+          value: $(context.pipelineRun.uid)
+      taskSpec:
+        params:
+          - name: runId
+            type: string
+        steps:
+          - name: revoke
+            image: registry.redhat.io/openshift4/ose-cli-rhel9:v4.22
+            script: |
+              #!/usr/bin/env bash
+              set -euo pipefail
+              role="edgelm-browser-$(params.runId)"
+              secret="edgelm-browser-kubeconfig-$(params.runId)"
+              oc delete "rolebinding/$role" "role/$role" "secret/$secret" --ignore-not-found
+
+    - name: teardown-roks
+      when:
+        - input: "$(tasks.manual-approval-teardown.status)"
+          operator: in
+          values: ["Succeeded"]
+        - input: "$(tasks.sap-browser-session.status)"
+          operator: in
+          values: ["Succeeded", "None"]
+        - input: "$(params.sapBrowserMode)/$(params.skipEdgelmValidation)/$(tasks.sap-browser-image.results.image)"
+          operator: notin
+          values: ["auto/false/"]
+      taskRef: { name: roks-teardown }
+      params:
+        - name: clusterName
+          value: $(params.clusterName)
+        - name: ibmcloudRegion
+          value: $(params.ibmcloudRegion)
+        - name: ibmcloudResourceGroup
+          value: $(params.ibmcloudResourceGroup)
+        - name: roksCredentialsSecretName
+          value: $(params.roksCredentialsSecretName)
+        - name: terraformStateBucket
+          value: $(params.terraformStateBucket)
+        - name: terraformStateEndpoint
+          value: $(params.terraformStateEndpoint)
+        - name: hubKubeconfigSecretName
+          value: $(params.hubKubeconfigSecretName)
+      workspaces:
+        - name: source
+          workspace: source

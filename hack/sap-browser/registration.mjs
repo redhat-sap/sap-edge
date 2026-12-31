@@ -42,16 +42,44 @@ async function advance(page, buttonName, next, { attempts = 3, waitMs = 5000 } =
 
 // Fills the registration wizard up to the visible "Add Edge Node" button. The wizard only moves
 // forward: Configuration Review has Edit links, not the step buttons.
-export async function fillRegistration(page, { clusterName, mainNamespace = 'edgelm', highAvailability = false, registry = null }) {
+export async function fillRegistration(page, {
+  clusterName,
+  mainNamespace = 'edgelm',
+  restrictedAccess = true,
+  monitoringAndLogging = false,
+  highAvailability = false,
+  registry = null,
+}) {
   await page.getByRole('button', { name: 'Add', exact: true }).click();
   await page.getByRole('textbox', { name: 'Edge Node Name', exact: true }).fill(clusterName);
   await page.getByRole('textbox', { name: 'Main Namespace', exact: true }).fill(mainNamespace);
-  await setCheckbox(page, 'Restricted Access to Kubernetes Cluster', true);
+
+  const monitoringLabel = 'Deploy the Monitoring and Logging components on the Edge Node';
+  const monitoringBox = page.getByRole('checkbox', { name: monitoringLabel, exact: true });
+  let monitoringHandled = false;
+  if (await monitoringBox.isVisible().catch(() => false)) {
+    await setBoxState(page, monitoringBox, monitoringLabel, Boolean(monitoringAndLogging));
+    monitoringHandled = true;
+  }
+
+  await setCheckbox(page, 'Restricted Access to Kubernetes Cluster', Boolean(restrictedAccess));
   await setCheckbox(page, 'High Availability Mode', highAvailability);
   await setCheckbox(page, 'External Cloud Connector', false);
 
   const replicate = page.getByRole('checkbox', { name: 'Replicate Container Images', exact: true });
-  await advance(page, 'Step 2', replicate);
+  let nextStepNumber = 3;
+  if (!restrictedAccess && !monitoringHandled) {
+    // Some ELM layouts place Monitoring & Logging on its own Step 2 before Local Container Registry.
+    await advance(page, 'Step 2', monitoringBox.or(replicate).first());
+    if (await monitoringBox.isVisible().catch(() => false)) {
+      await setBoxState(page, monitoringBox, monitoringLabel, Boolean(monitoringAndLogging));
+      await advance(page, 'Step 3', replicate);
+      nextStepNumber = 4;
+    }
+  } else {
+    await advance(page, 'Step 2', replicate);
+  }
+
   await setCheckbox(page, 'Replicate Container Images', Boolean(registry));
   if (registry) {
     const registryUrl = registry.url || `${registry.server}/${registry.namespace}`;
@@ -65,7 +93,7 @@ export async function fillRegistration(page, { clusterName, mainNamespace = 'edg
   }
 
   const proxy = page.getByRole('checkbox', { name: 'Enable HTTP Proxy', exact: true });
-  await advance(page, 'Step 3', proxy);
+  await advance(page, `Step ${nextStepNumber}`, proxy);
   await setCheckbox(page, 'Enable HTTP Proxy', false);
   await advance(page, 'Review', page.getByRole('heading', { name: 'Configuration Review', exact: true }));
   await page.getByRole('button', { name: 'Add Edge Node', exact: true }).waitFor({ state: 'visible' });

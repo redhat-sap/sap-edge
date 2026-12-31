@@ -335,13 +335,14 @@ for skip in ("true", "false"):
             enabled = all(values[c["input"]] not in c["values"] for c in conditions)
             assert enabled == (skip == "false" and (name != jira or bool(issue))), (name, skip, issue)
 
-for name in ("fetch-repository", "deploy-aro-hcp", "manual-approval-teardown", "teardown-aro-hcp"):
+for name in ("fetch-repository", "deploy-aro-hcp", "manual-approval-teardown"):
     assert "when" not in tasks[name]
 teardown = tasks["manual-approval-teardown"]
 assert teardown["taskRef"]["kind"] == "ApprovalTask"
 assert set(teardown["runAfter"]) == {"deploy-aro-hcp", jira}
 assert ".results." not in str(teardown["params"])
-assert tasks["teardown-aro-hcp"]["runAfter"] == ["manual-approval-teardown"]
+assert set(tasks["teardown-aro-hcp"]["runAfter"]) == {"manual-approval-teardown", "sap-browser-session"}
+assert {"input": "$(params.sapBrowserMode)/$(params.skipEdgelmValidation)/$(tasks.sap-browser-image.results.image)", "operator": "notin", "values": ["auto/false/"]} in tasks["teardown-aro-hcp"]["when"]
 PY
 
 OWNER=other run_hcp teardown

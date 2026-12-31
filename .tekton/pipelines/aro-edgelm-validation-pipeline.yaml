@@ -47,6 +47,69 @@ spec:
       type: string
       description: Optional Jira issue for a success comment after both checks.
       default: ""
+
+    # --- SAP browser automation (optional, non-restricted ELM validation) ---
+    - name: sapBrowserMode
+      type: string
+      description: "Optional Playwright browser for ELM validation: disabled (default), inspect, or auto"
+      default: "disabled"
+    - name: sapBrowserImage
+      type: string
+      description: "SAP browser runner image to use as is; empty builds/reuses content-hash tag"
+      default: ""
+    - name: sapElmUrl
+      type: string
+      description: "Direct ELM HTTPS URL; empty reads key url from Secret sapElmUrlSecretName"
+      default: ""
+    - name: sapElmUrlSecretName
+      type: string
+      description: "Secret holding the alternate ELM tenant URL (key url)"
+      default: "sap-elm-url-edgelm"
+    - name: sapBrowserHA
+      type: string
+      default: "false"
+    - name: sapBrowserAutoApprove
+      type: string
+      default: "true"
+    - name: sapBrowserSlackNotify
+      type: string
+      default: "false"
+    - name: sapBrowserSessionMinutes
+      type: string
+      default: ""
+    - name: sapBrowserLoginMinutes
+      type: string
+      default: ""
+    - name: sapBrowserKeepAliveMinutes
+      type: string
+      default: "10"
+    - name: oauthProxyImage
+      type: string
+      default: "registry.redhat.io/openshift4/ose-oauth-proxy-rhel9:v4.20"
+    - name: obcName
+      type: string
+      default: "sap-eic-restricted-cluster-config-resources"
+    - name: mainNamespace
+      type: string
+      default: "edgelm"
+    - name: sapRefAppSolution
+      type: string
+      default: "EdgeLM Ref App Base (dev)"
+    - name: sapRefAppDeploymentName
+      type: string
+      default: "edgelm-smoketest"
+    - name: sapRefAppInstallVersion
+      type: string
+      default: "auto"
+    - name: sapRefAppUpgradeVersion
+      type: string
+      default: ""
+    - name: sapUpgradeElm
+      type: string
+      default: "false"
+    - name: sapRunSmoketests
+      type: string
+      default: "true"
   workspaces:
     - name: source
   results:
@@ -70,6 +133,20 @@ spec:
           value: $(params.revision)
       workspaces:
         - name: output
+          workspace: source
+
+    - name: sap-browser-image
+      runAfter: [fetch-repository]
+      taskRef: { name: sap-browser-image }
+      params:
+        - name: mode
+          value: $(params.sapBrowserMode)
+        - name: skip
+          value: $(params.skipEdgelmValidation)
+        - name: image
+          value: $(params.sapBrowserImage)
+      workspaces:
+        - name: source
           workspace: source
 
     - name: deploy-aro-hcp
@@ -126,6 +203,105 @@ spec:
               printf 'Register the cluster in Edge Lifecycle Management using API %s. Approve once the edgelm pods are ready for the first check.' \
                 "$API_URL" > "$(results.instructions.path)"
 
+    - name: sap-browser-access
+      runAfter: [deploy-aro-hcp, sap-browser-image]
+      when:
+        - input: $(params.skipEdgelmValidation)
+          operator: notin
+          values: ["true"]
+      taskRef: { name: edgelm-browser-access }
+      params:
+        - name: platform
+          value: aro-hcp
+        - name: mode
+          value: $(params.sapBrowserMode)
+        - name: runnerImage
+          value: $(tasks.sap-browser-image.results.image)
+        - name: clusterName
+          value: $(params.aroClusterName)
+        - name: mainNamespace
+          value: $(params.mainNamespace)
+        - name: pipelineRun
+          value: $(context.pipelineRun.name)
+        - name: pipelineRunUID
+          value: $(context.pipelineRun.uid)
+        - name: azureSecretName
+          value: $(params.azureSecretName)
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: sap-browser-session
+      runAfter: [sap-browser-access]
+      when:
+        - input: $(params.skipEdgelmValidation)
+          operator: notin
+          values: ["true"]
+        - input: $(params.sapBrowserMode)
+          operator: notin
+          values: [disabled]
+        - input: $(tasks.sap-browser-image.results.image)
+          operator: notin
+          values: [""]
+      taskRef: { name: edgelm-sap-browser }
+      params:
+        - name: mode
+          value: $(params.sapBrowserMode)
+        - name: phase
+          value: run
+        - name: runnerImage
+          value: $(tasks.sap-browser-image.results.image)
+        - name: oauthProxyImage
+          value: $(params.oauthProxyImage)
+        - name: elmUrl
+          value: $(params.sapElmUrl)
+        - name: elmUrlSecretName
+          value: $(params.sapElmUrlSecretName)
+        - name: platform
+          value: aro-hcp
+        - name: clusterName
+          value: $(params.aroClusterName)
+        - name: mainNamespace
+          value: $(params.mainNamespace)
+        - name: kubeconfigSecretName
+          value: $(tasks.sap-browser-access.results.kubeconfigSecretName)
+        - name: pipelineRun
+          value: $(context.pipelineRun.name)
+        - name: pipelineRunUID
+          value: $(context.pipelineRun.uid)
+        - name: highAvailability
+          value: $(params.sapBrowserHA)
+        - name: refAppSolution
+          value: $(params.sapRefAppSolution)
+        - name: refAppDeploymentName
+          value: $(params.sapRefAppDeploymentName)
+        - name: refAppInstallVersion
+          value: $(params.sapRefAppInstallVersion)
+        - name: refAppUpgradeVersion
+          value: $(params.sapRefAppUpgradeVersion)
+        - name: upgradeElm
+          value: $(params.sapUpgradeElm)
+        - name: runSmoketests
+          value: $(params.sapRunSmoketests)
+        - name: obcName
+          value: $(params.obcName)
+        - name: clusterEdgeNodeId
+          value: $(tasks.sap-browser-access.results.clusterEdgeNodeId)
+        - name: sessionMinutes
+          value: $(params.sapBrowserSessionMinutes)
+        - name: loginMinutes
+          value: $(params.sapBrowserLoginMinutes)
+        - name: keepAliveMinutes
+          value: $(params.sapBrowserKeepAliveMinutes)
+        - name: slackNotify
+          value: $(params.sapBrowserSlackNotify)
+        - name: autoApprove
+          value: $(params.sapBrowserAutoApprove)
+      workspaces:
+        - name: source
+          workspace: source
+          subPath: hack/sap-browser
+
     - name: manual-approval-post-deployment
       runAfter: [prepare-edgelm-registration]
       taskRef:
@@ -133,7 +309,7 @@ spec:
         kind: ApprovalTask
       params:
         - name: approvers
-          value: [mjiao, rbhandar, ksatarin, "kube:admin"]
+          value: [mjiao, rbhandar, ksatarin, "kube:admin", "system:serviceaccount:$(context.pipelineRun.namespace):hcp-sap-browser-runner"]
         - name: numberOfApprovalsRequired
           value: "1"
         - name: timeout
@@ -169,7 +345,7 @@ spec:
         kind: ApprovalTask
       params:
         - name: approvers
-          value: [mjiao, rbhandar, ksatarin, "kube:admin"]
+          value: [mjiao, rbhandar, ksatarin, "kube:admin", "system:serviceaccount:$(context.pipelineRun.namespace):hcp-sap-browser-runner"]
         - name: numberOfApprovalsRequired
           value: "1"
         - name: timeout
@@ -235,7 +411,11 @@ spec:
           value: "Approve deleting $(params.aroClusterName) and its original Azure resources, including a reused cluster. Only approve the latest run."
 
     - name: teardown-aro-hcp
-      runAfter: [manual-approval-teardown]
+      runAfter: [manual-approval-teardown, sap-browser-session]
+      when:
+        - input: "$(params.sapBrowserMode)/$(params.skipEdgelmValidation)/$(tasks.sap-browser-image.results.image)"
+          operator: notin
+          values: ["auto/false/"]
       taskRef: { name: aro-hcp-teardown }
       timeout: 2h
       params:
@@ -248,3 +428,29 @@ spec:
       workspaces:
         - name: source
           workspace: source
+
+  finally:
+    - name: revoke-edgelm-browser-access
+      when:
+        - input: $(params.skipEdgelmValidation)
+          operator: notin
+          values: ["true"]
+        - input: $(params.sapBrowserMode)
+          operator: in
+          values: [auto]
+      params:
+        - name: runId
+          value: $(context.pipelineRun.uid)
+      taskSpec:
+        params:
+          - name: runId
+            type: string
+        steps:
+          - name: revoke
+            image: registry.redhat.io/openshift4/ose-cli-rhel9:v4.22
+            script: |
+              #!/usr/bin/env bash
+              set -euo pipefail
+              role="edgelm-browser-$(params.runId)"
+              secret="edgelm-browser-kubeconfig-$(params.runId)"
+              oc delete "rolebinding/$role" "role/$role" "secret/$secret" --ignore-not-found

@@ -3,12 +3,16 @@
 // cspell:ignore DBBQAAAAIAA (part of the base64 zip fixture in elm_cli_download_saved)
 
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
+import { promisify } from 'node:util';
 import { chromium } from 'playwright';
 import { compareReleaseVersions, elmPages, isAutoVersionSpec, resolveEicVersionPair, resolveHighestEicVersion } from './elm-pages.mjs';
+
+const execFilePromise = promisify(execFile);
 
 let browser;
 before(async () => {
@@ -3298,4 +3302,158 @@ test('before deploy waits for Deploy Solution to be enabled and never clicks it 
       ...beforeDeploy, timeoutMs: 400, refreshMs: 1000,
     }), /Deploy Solution is disabled/);
   } finally { await page.close(); }
+});
+
+test('deploySimpleSolution resolves n-1 install and upgrade versions and submits deploy', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.setContent(`
+      <button id="open" onclick="document.getElementById('dlg').style.display='block'">Deploy Solution</button>
+      <div id="dlg" style="display:none">
+        <label for="sol">Solution</label>
+        <input id="sol" role="combobox" aria-label="Solution" readonly onclick="document.getElementById('sol-list').style.display='block'" />
+        <div id="sol-list" role="listbox" style="display:none">
+          <div role="option" onclick="sol.value='EdgeLM Ref App Base (dev)';this.parentElement.style.display='none'">EdgeLM Ref App Base (dev)</div>
+        </div>
+        <label for="ver">Version</label>
+        <input id="ver" role="combobox" aria-label="Version" readonly onclick="document.getElementById('ver-list').style.display='block'" />
+        <div id="ver-list" role="listbox" style="display:none">
+          <div role="option" onclick="ver.value='4.4.0';this.parentElement.style.display='none'">4.4.0</div>
+          <div role="option" onclick="ver.value='4.3.0';this.parentElement.style.display='none'">4.3.0</div>
+          <div role="option" onclick="ver.value='3.6.0';this.parentElement.style.display='none'">3.6.0</div>
+        </div>
+        <input aria-label="Deployment Name" id="name" />
+        <button id="next" onclick="this.style.display='none';document.getElementById('deploy').style.display='inline'">Next Step</button>
+        <button id="deploy" style="display:none" onclick="document.getElementById('done').textContent=sol.value+'@'+ver.value+':'+document.getElementById('name').value">Deploy</button>
+      </div>
+      <div id="done"></div>
+    `);
+    const resolved = await elmPages.deploySimpleSolution(page, {
+      solution: 'EdgeLM Ref App Base (dev)',
+      version: 'auto',
+      deploymentName: 'edgelm-smoketest',
+    });
+    assert.deepEqual(resolved, { installVersion: '4.3.0', upgradeVersion: '4.4.0' });
+    assert.equal(await page.locator('#done').innerText(), 'EdgeLM Ref App Base (dev)@4.3.0:edgelm-smoketest');
+  } finally { await page.close(); }
+});
+
+test('upgradeSimpleSolution confirms Warning dialog with Yes', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.setContent(`
+      <table role="grid" aria-label="All Deployments">
+        <tbody>
+          <tr>
+            <td>edgelm-smoketest</td>
+            <td>4.3.0</td>
+            <td>Last Operation Status: Successful</td>
+            <td><button aria-label="Operations" onclick="document.getElementById('menu').style.display='block'">...</button></td>
+          </tr>
+        </tbody>
+      </table>
+      <div id="menu" style="display:none" role="menu">
+        <div role="menuitem" onclick="document.getElementById('dlg').style.display='block';this.parentElement.style.display='none'">Upgrade</div>
+      </div>
+      <div id="dlg" style="display:none">
+        <div id="xmlview--versionsListUpgrade-list" role="listbox">
+          <div role="option" onclick="this.setAttribute('aria-selected','true')">4.4.0</div>
+        </div>
+        <button onclick="document.getElementById('warn').style.display='block'">Upgrade</button>
+      </div>
+      <div id="warn" role="alertdialog" style="display:none">
+        <button onclick="document.getElementById('confirmed').textContent='yes'">Yes</button>
+      </div>
+      <div id="confirmed"></div>
+    `);
+    const target = await elmPages.upgradeSimpleSolution(page, { deployment: 'edgelm-smoketest', version: 'auto' });
+    assert.equal(target, '4.4.0');
+    assert.equal(await page.locator('#confirmed').innerText(), 'yes');
+  } finally { await page.close(); }
+});
+
+test('checkMonitoringQuickLinks validates both hidden and visible states', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.setContent('<div>Quick Links: <span>Not Available</span></div>');
+    assert.deepEqual(await elmPages.checkMonitoringQuickLinks(page, { expectAvailable: false }), { available: false });
+    await assert.rejects(() => elmPages.checkMonitoringQuickLinks(page, { expectAvailable: true }), /Expected Monitoring and Logging/);
+
+    await page.setContent('<div>Quick Links: <a href="#m">Monitoring</a>, <a href="#l">Logging</a></div>');
+    assert.deepEqual(await elmPages.checkMonitoringQuickLinks(page, { expectAvailable: true }), { available: true });
+    await assert.rejects(() => elmPages.checkMonitoringQuickLinks(page, { expectAvailable: false }), /hidden when disabled/);
+  } finally { await page.close(); }
+});
+
+test('modifyElmMonitoringAndLogging, setConfigurationLabelsAndAnnotations, and reconcileEdgeNode work on UI5 fixtures', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.setContent(`
+      <button onclick="document.getElementById('reconciled').textContent='Successful'">Reconcile</button>
+      <div>Reconcile Status: <span id="reconciled">Pending</span></div>
+      <div role="tablist">
+        <button role="tab" onclick="document.getElementById('cfg').style.display='block'">Configuration</button>
+      </div>
+      <table role="grid" aria-label="All Deployments">
+        <tbody>
+          <tr>
+            <td>Edge Lifecycle Management</td><td>1.66.0</td>
+            <td><button aria-label="Operations" onclick="document.getElementById('menu').style.display='block'">...</button></td>
+          </tr>
+        </tbody>
+      </table>
+      <div id="menu" style="display:none"><div role="menuitem" onclick="document.getElementById('mod').style.display='block';this.parentElement.style.display='none'">Modify</div></div>
+      <div id="mod" style="display:none">
+        <label><input type="checkbox" id="mon" checked />Monitoring and Logging</label>
+        <button onclick="document.getElementById('mod-state').textContent=String(document.getElementById('mon').checked)">Modify</button>
+      </div>
+      <div id="mod-state"></div>
+      <div id="cfg" style="display:none">
+        <button id="edit-btn" onclick="this.style.display='none';document.getElementById('edit-form').style.display='block'">Edit</button>
+        <div id="edit-form" style="display:none">
+          <section data-section="labels"><h3>Labels</h3><input aria-label="Label Key" id="lk" /><input aria-label="Label Value" id="lv" /></section>
+          <section data-section="annotations"><h3>Annotations</h3><input aria-label="Annotation Key" id="ak" /><input aria-label="Annotation Value" id="av" /></section>
+          <button onclick="document.getElementById('edit-form').style.display='none';document.getElementById('edit-btn').style.display='inline';document.getElementById('saved').textContent=lk.value+'='+lv.value+';'+ak.value+'='+av.value">Save</button>
+        </div>
+      </div>
+      <div id="saved"></div>
+    `);
+    await elmPages.modifyElmMonitoringAndLogging(page, { enabled: false });
+    assert.equal(await page.locator('#mod-state').innerText(), 'false');
+
+    await elmPages.setConfigurationLabelsAndAnnotations(page, {
+      labelKey: 'labels.example', labelValue: 'true',
+      annotationKey: 'annotation.kubernetes.io/example', annotationValue: 'true',
+    });
+    assert.equal(await page.locator('#saved').innerText(), 'labels.example=true;annotation.kubernetes.io/example=true');
+
+    assert.equal(await elmPages.reconcileEdgeNode(page, { pollMs: 20, timeoutMs: 2000 }), 'Successful');
+  } finally { await page.close(); }
+});
+
+test('collectDiagnosticData verifies downloaded archive is a valid non-empty zip', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'diag-test-'));
+  const srcDir = await mkdtemp(join(tmpdir(), 'diag-src-'));
+  const page = await browser.newPage();
+  try {
+    const sample = join(srcDir, 'elm.log');
+    await writeFile(sample, 'ok\n');
+    const zipFile = join(srcDir, 'diagnostics.zip');
+    await execFilePromise('zip', ['-j', zipFile, sample]);
+    const dataUrl = `data:application/zip;base64,${(await readFile(zipFile)).toString('base64')}`;
+
+    await page.setContent(`
+      <button role="tab">Diagnostic Data</button>
+      <button onclick="setTimeout(() => document.getElementById('dl-btn').disabled=false, 50)">Collect Diagnostic Data</button>
+      <button disabled id="dl-btn" onclick="document.getElementById('dl').click()">Download</button>
+      <a id="dl" href="${dataUrl}" download="diagnostics.zip" style="display:none">Archive</a>
+    `);
+    const result = await elmPages.collectDiagnosticData(page, { dir, pollMs: 25, timeoutMs: 2000 });
+    assert.ok(result.size > 0);
+    assert.equal(result.path, join(dir, 'diagnostics.zip'));
+  } finally {
+    await page.close();
+    await rm(dir, { recursive: true, force: true });
+    await rm(srcDir, { recursive: true, force: true });
+  }
 });

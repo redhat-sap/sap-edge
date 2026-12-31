@@ -1154,3 +1154,59 @@ test('fetch_browser_fallback_extracts_uppercase_zip_and_caches', async () => {
     await rm(workFolder, { recursive: true, force: true });
   }
 });
+
+test('init_answers_non_restricted_openshift_and_repeatable_prompts', async () => {
+  const folder = await mkdtemp(join(tmpdir(), 'elm-nonrestricted-'));
+  try {
+    const written = [];
+    const fakeSpawn = () => {
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.kill = () => {};
+      const emit = (text) => child.stdout.emit('data', Buffer.from(text));
+      child.stdin = new Writable({
+        write(chunk, _enc, cb) {
+          const line = chunk.toString('utf8').trim();
+          written.push(line);
+          setImmediate(() => {
+            if (written.length === 1) {
+              emit('Choose provider\n   1. Generic\n > 4. Red Hat OpenShift\n  possible values [1,2...6]: ');
+            } else if (written.length === 2) {
+              emit('  Choose action (Back [b], Next [n], Help [F1]): ');
+            } else if (written.length === 3) {
+              emit('Approve OpenShift privileges (privileged SCC)\n  possible values [yes,no]: ');
+            } else if (written.length === 4) {
+              emit('Storage Class for Monitoring Edge Lifecycle Management\n   1. gp2\n > 2. ocs-storagecluster-ceph-rbd (default)\n  possible values [1,2]: ');
+            } else if (written.length === 5) {
+              emit('  Choose action (Back [b], Next [n], Help [F1]): ');
+            } else if (written.length === 6) {
+              emit('elm init succeeded\n  1. Fill out questionnaire\n  2. Send analytics data only\n  3. No feedback\n  possible values [1,2,3]: ');
+            } else {
+              child.emit('exit', 0, null);
+              child.emit('close', 0, null);
+            }
+          });
+          cb();
+        },
+      });
+      setImmediate(() => emit('Context Password: '));
+      return child;
+    };
+
+    await runElmInit({
+      elmPath: '/fake/elm',
+      contextFile: '/fake/context.cfg',
+      password: 'secret',
+      cwd: folder,
+      timeoutMs: 5000,
+      platform: 'linux',
+      spawnImpl: fakeSpawn,
+      log: () => {},
+    });
+
+    assert.deepEqual(written, ['secret', '4', 'n', 'yes', '2', 'n', '3']);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+});

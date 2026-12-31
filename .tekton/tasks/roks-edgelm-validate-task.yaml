@@ -1,0 +1,67 @@
+# SPDX-FileCopyrightText: 2026 SAP edge team
+# SPDX-License-Identifier: Apache-2.0
+
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: roks-edgelm-validate
+spec:
+  description: Verify the EdgeLM namespace pods on ROKS using the workspace kubeconfig.
+  params:
+    - name: namespace
+      type: string
+      default: "edgelm"
+    - name: expectedPodCount
+      type: string
+      default: "3"
+  workspaces:
+    - name: source
+  results:
+    - name: summary
+      description: Counts of Ready and completed Edge LM pods.
+  steps:
+    - name: check-edgelm
+      image: registry.redhat.io/openshift4/ose-cli-rhel9:v4.22
+      workingDir: $(workspaces.source.path)
+      env:
+        - name: TARGET_NAMESPACE
+          value: $(params.namespace)
+        - name: EXPECTED_POD_COUNT
+          value: $(params.expectedPodCount)
+        - name: SUMMARY_RESULT
+          value: $(results.summary.path)
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+        KUBECONFIG="$PWD/kubeconfig"
+        export KUBECONFIG
+        [[ -s "$KUBECONFIG" ]] || { echo "Missing ROKS kubeconfig" >&2; exit 1; }
+        [[ "$TARGET_NAMESPACE" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]] || { echo "Invalid namespace" >&2; exit 1; }
+        [[ "$EXPECTED_POD_COUNT" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid minimum pod count" >&2; exit 1; }
+
+        oc get namespace "$TARGET_NAMESPACE" --request-timeout=30s
+        fields='{range .items[*]}{.metadata.name}{"|"}{.status.phase}{"|"}{.status.conditions[?(@.type=="Ready")].status}{"|"}{.metadata.deletionTimestamp}{"\n"}{end}'
+        pods=$(oc get pods -n "$TARGET_NAMESPACE" --request-timeout=30s -o "jsonpath=$fields")
+        ready=0
+        completed=0
+        unhealthy=0
+        while IFS='|' read -r name phase condition deleting; do
+          [[ -n $name ]] || continue
+          echo "$name phase=$phase ready=${condition:-unknown} terminating=${deleting:-no}"
+          if [[ -n $deleting ]]; then
+            unhealthy=$((unhealthy + 1))
+          elif [[ $phase == Running && $condition == True ]]; then
+            ready=$((ready + 1))
+          elif [[ $phase == Succeeded ]]; then
+            completed=$((completed + 1))
+          else
+            unhealthy=$((unhealthy + 1))
+          fi
+        done <<< "$pods"
+        summary="$TARGET_NAMESPACE ready=$ready completed=$completed unhealthy=$unhealthy minimum=$EXPECTED_POD_COUNT"
+        echo "$summary"
+        if (( ready == 0 || unhealthy > 0 || ready + completed < EXPECTED_POD_COUNT )); then
+          echo "Edge LM validation failed" >&2
+          exit 1
+        fi
+        printf '%s' "$summary" > "$SUMMARY_RESULT"

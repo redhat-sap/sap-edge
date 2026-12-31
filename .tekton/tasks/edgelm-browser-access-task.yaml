@@ -1,0 +1,272 @@
+# SPDX-FileCopyrightText: 2026 SAP edge team
+# SPDX-License-Identifier: Apache-2.0
+
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: edgelm-browser-access
+spec:
+  description: >-
+    Prepare target-cluster kubeconfig access for the non-restricted EdgeLM SAP
+    browser session on ARO HCP, ROSA, or ROKS. Reads the existing Edge Node ID
+    label from mainNamespace and, in auto mode, stores a run-scoped kubeconfig
+    Secret and Role/RoleBinding granting hcp-sap-browser-runner get access to
+    that Secret only. Owner references cover cancellation before finally.
+  params:
+    - name: platform
+      type: string
+      description: "aro-hcp, rosa, or roks"
+    - name: mode
+      type: string
+      description: "sapBrowserMode of the run: disabled, inspect, or auto"
+    - name: runnerImage
+      type: string
+      description: "sapBrowserImage result; empty skips access setup"
+    - name: clusterName
+      type: string
+    - name: mainNamespace
+      type: string
+      default: "edgelm"
+    - name: pipelineRun
+      type: string
+    - name: pipelineRunUID
+      type: string
+    - name: azureSecretName
+      type: string
+      default: azure-hcp-sp-secret
+      description: "Azure SP Secret used only when platform is aro-hcp (optional on ROSA/ROKS)"
+    - name: runnerServiceAccount
+      type: string
+      default: hcp-sap-browser-runner
+  workspaces:
+    - name: source
+  results:
+    - name: clusterEdgeNodeId
+      description: "Existing Edge Node ID label from mainNamespace (empty if absent, unknown on read failure)"
+    - name: kubeconfigSecretName
+      description: "Run-scoped Secret holding the target cluster kubeconfig key 'kubeconfig' (empty unless mode is auto)"
+  volumes:
+    - name: access
+      emptyDir:
+        medium: Memory
+  steps:
+    - name: request-aro-hcp-access
+      image: mcr.microsoft.com/azure-cli:2.93.0-azurelinux3.0
+      workingDir: $(workspaces.source.path)
+      env:
+        - name: PLATFORM
+          value: $(params.platform)
+        - name: MODE
+          value: $(params.mode)
+        - name: IMAGE
+          value: $(params.runnerImage)
+        - name: RUN_ID
+          value: $(params.pipelineRunUID)
+        - name: ARO_CLUSTER_NAME
+          value: $(params.clusterName)
+        - name: CLIENT_ID
+          valueFrom:
+            secretKeyRef: { name: "$(params.azureSecretName)", key: CLIENT_ID, optional: true }
+        - name: CLIENT_SECRET
+          valueFrom:
+            secretKeyRef: { name: "$(params.azureSecretName)", key: CLIENT_SECRET, optional: true }
+        - name: TENANT_ID
+          valueFrom:
+            secretKeyRef: { name: "$(params.azureSecretName)", key: TENANT_ID, optional: true }
+        - name: SUBSCRIPTION_ID
+          valueFrom:
+            secretKeyRef: { name: "$(params.azureSecretName)", key: SUBSCRIPTION_ID, optional: true }
+        - name: ARO_RESOURCE_GROUP
+          valueFrom:
+            secretKeyRef: { name: "$(params.azureSecretName)", key: ARO_RESOURCE_GROUP, optional: true }
+        - name: KUBECONFIG
+          value: /hcp-access/config
+      volumeMounts:
+        - name: access
+          mountPath: /hcp-access
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+        if [[ "$PLATFORM" != aro-hcp || "$MODE" == disabled || -z "$IMAGE" ]]; then
+          exit 0
+        fi
+        exec bash hack/aro/hcp.sh access
+    - name: prepare-browser-access
+      image: registry.redhat.io/openshift4/ose-cli-rhel9:v4.22
+      workingDir: $(workspaces.source.path)
+      env:
+        - name: PLATFORM
+          value: $(params.platform)
+        - name: MODE
+          value: $(params.mode)
+        - name: IMAGE
+          value: $(params.runnerImage)
+        - name: CLUSTER
+          value: $(params.clusterName)
+        - name: MAIN_NAMESPACE
+          value: $(params.mainNamespace)
+        - name: RUN_NAME
+          value: $(params.pipelineRun)
+        - name: RUN_UID
+          value: $(params.pipelineRunUID)
+        - name: RUNNER_SA
+          value: $(params.runnerServiceAccount)
+        - name: NAMESPACE
+          value: $(context.taskRun.namespace)
+        - name: HCP_ACCESS_KUBECONFIG
+          value: /hcp-access/config
+      volumeMounts:
+        - name: access
+          mountPath: /hcp-access
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+        umask 077
+
+        NODE_RESULT="$(results.clusterEdgeNodeId.path)"
+        SECRET_RESULT="$(results.kubeconfigSecretName.path)"
+        : > "$NODE_RESULT"
+        : > "$SECRET_RESULT"
+
+        if [[ "$MODE" == disabled || -z "$IMAGE" ]]; then
+          exit 0
+        fi
+
+        [[ "$PLATFORM" =~ ^(aro-hcp|rosa|roks)$ ]] || { echo "Invalid platform '$PLATFORM'" >&2; exit 1; }
+        [[ "$CLUSTER" =~ ^[a-z][a-z0-9-]*$ ]] || { echo "Invalid cluster name '$CLUSTER'" >&2; exit 1; }
+        [[ "$MAIN_NAMESPACE" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]] || { echo "Invalid mainNamespace '$MAIN_NAMESPACE'" >&2; exit 1; }
+        [[ "$RUN_NAME" =~ ^[a-z0-9][a-z0-9.-]*$ ]] || { echo "Invalid pipelineRun name '$RUN_NAME'" >&2; exit 1; }
+        [[ "$RUN_UID" =~ ^[a-f0-9-]+$ && "$NAMESPACE" =~ ^[a-z0-9-]+$ ]] || { echo "Invalid run UID or namespace" >&2; exit 1; }
+        [[ "$RUNNER_SA" =~ ^[a-z0-9][a-z0-9.-]*$ ]] || { echo "Invalid runnerServiceAccount" >&2; exit 1; }
+
+        TMP_DIR=$(mktemp -d)
+        trap 'rm -rf "$TMP_DIR" "$HCP_ACCESS_KUBECONFIG"' EXIT
+
+        if [[ "$PLATFORM" == aro-hcp ]]; then
+          SRC_KUBECONFIG="$HCP_ACCESS_KUBECONFIG"
+        else
+          SRC_KUBECONFIG="$PWD/kubeconfig"
+        fi
+        [[ -s "$SRC_KUBECONFIG" ]] || { echo "Missing target cluster kubeconfig" >&2; exit 1; }
+
+        unset KUBECONFIG
+        node_id=$(oc --kubeconfig="$SRC_KUBECONFIG" get namespace "$MAIN_NAMESPACE" --ignore-not-found \
+          -o 'jsonpath={.metadata.labels.edgelm\.sap\.com/edge-node-id}') || node_id=unknown
+        printf '%s' "$node_id" > "$NODE_RESULT"
+
+        if [[ "$MODE" != auto ]]; then
+          exit 0
+        fi
+
+        TARGET_KUBECONFIG="$SRC_KUBECONFIG"
+        if [[ "$PLATFORM" == aro-hcp ]]; then
+          # Mint a long-lived ServiceAccount token kubeconfig so ARO HCP admin credentials
+          # cannot expire mid-session.
+          TARGET_OC=(oc --kubeconfig="$SRC_KUBECONFIG")
+          SA_NS="default"
+          SA_NAME="cluster-admin-sa"
+          TOKEN_SECRET="${SA_NAME}-token"
+          if ! "${TARGET_OC[@]}" -n "$SA_NS" get sa "$SA_NAME" >/dev/null 2>&1; then
+            "${TARGET_OC[@]}" -n "$SA_NS" create sa "$SA_NAME"
+          fi
+          "${TARGET_OC[@]}" adm policy add-cluster-role-to-user cluster-admin -z "$SA_NAME" -n "$SA_NS"
+          "${TARGET_OC[@]}" -n "$SA_NS" apply -f - <<EOF
+        apiVersion: v1
+        kind: Secret
+        metadata:
+          name: ${TOKEN_SECRET}
+          annotations:
+            kubernetes.io/service-account.name: ${SA_NAME}
+        type: kubernetes.io/service-account-token
+        EOF
+          sa_token=""
+          for _ in {1..30}; do
+            sa_token=$("${TARGET_OC[@]}" -n "$SA_NS" get secret "$TOKEN_SECRET" -o jsonpath='{.data.token}' 2>/dev/null || true)
+            if [[ -n "$sa_token" ]]; then break; fi
+            sleep 2
+          done
+          [[ -n "$sa_token" ]] || { echo "Timed out waiting for ${SA_NS}/${TOKEN_SECRET} token" >&2; exit 1; }
+          sa_token=$(printf '%s' "$sa_token" | base64 -d)
+          api_server=$("${TARGET_OC[@]}" config view --minify --raw -o jsonpath='{.clusters[0].cluster.server}')
+          ca_data=$("${TARGET_OC[@]}" config view --minify --raw -o jsonpath='{.clusters[0].cluster.certificate-authority-data}')
+          insecure=$("${TARGET_OC[@]}" config view --minify --raw -o jsonpath='{.clusters[0].cluster.insecure-skip-tls-verify}')
+          [[ -n "$api_server" ]] || { echo "Missing API server URL in ARO HCP kubeconfig" >&2; exit 1; }
+          TARGET_KUBECONFIG="${TMP_DIR}/token-kubeconfig"
+          {
+            echo "apiVersion: v1"
+            echo "kind: Config"
+            echo "clusters:"
+            echo "  - name: target"
+            echo "    cluster:"
+            echo "      server: ${api_server}"
+            if [[ -n "$ca_data" ]]; then
+              echo "      certificate-authority-data: ${ca_data}"
+            elif [[ "$insecure" == "true" ]]; then
+              echo "      insecure-skip-tls-verify: true"
+            fi
+            echo "contexts:"
+            echo "  - name: target"
+            echo "    context:"
+            echo "      cluster: target"
+            echo "      user: ${SA_NAME}"
+            echo "current-context: target"
+            echo "users:"
+            echo "  - name: ${SA_NAME}"
+            echo "    user:"
+            echo "      token: ${sa_token}"
+          } > "$TARGET_KUBECONFIG"
+        fi
+
+        secret_name="edgelm-browser-kubeconfig-${RUN_UID}"
+        role_name="edgelm-browser-${RUN_UID}"
+        encoded_kubeconfig=$(base64 < "$TARGET_KUBECONFIG" | tr -d '\n')
+
+        oc apply -n "$NAMESPACE" -f - <<EOF
+        apiVersion: v1
+        kind: Secret
+        metadata:
+          name: ${secret_name}
+          ownerReferences:
+            - apiVersion: tekton.dev/v1
+              kind: PipelineRun
+              name: "${RUN_NAME}"
+              uid: "${RUN_UID}"
+        type: Opaque
+        data:
+          kubeconfig: ${encoded_kubeconfig}
+        ---
+        apiVersion: rbac.authorization.k8s.io/v1
+        kind: Role
+        metadata:
+          name: ${role_name}
+          ownerReferences:
+            - apiVersion: tekton.dev/v1
+              kind: PipelineRun
+              name: "${RUN_NAME}"
+              uid: "${RUN_UID}"
+        rules:
+          - apiGroups: [""]
+            resources: [secrets]
+            resourceNames: ["${secret_name}"]
+            verbs: [get]
+        ---
+        apiVersion: rbac.authorization.k8s.io/v1
+        kind: RoleBinding
+        metadata:
+          name: ${role_name}
+          ownerReferences:
+            - apiVersion: tekton.dev/v1
+              kind: PipelineRun
+              name: "${RUN_NAME}"
+              uid: "${RUN_UID}"
+        subjects:
+          - kind: ServiceAccount
+            name: ${RUNNER_SA}
+            namespace: "${NAMESPACE}"
+        roleRef:
+          apiGroup: rbac.authorization.k8s.io
+          kind: Role
+          name: ${role_name}
+        EOF
+
+        printf '%s' "$secret_name" > "$SECRET_RESULT"
