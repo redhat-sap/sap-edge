@@ -1,10 +1,15 @@
 // SPDX-FileCopyrightText: 2026 SAP edge team
 // SPDX-License-Identifier: Apache-2.0
 
+import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
+import { promisify } from 'node:util';
 import { SetupError } from './inputs.mjs';
 import { fillRegistration, setBoxState } from './registration.mjs';
+
+const execute = promisify(execFile);
 
 // The page of one Edge Node; the number is its ELM id
 const NODE_PAGE_URL = /#\/clusters\/(\d+)/;
@@ -619,8 +624,23 @@ export const elmPages = {
     await table.getByText(clusterName, { exact: true }).first().click();
   },
 
-  async addEdgeNode(page, { clusterName, mainNamespace = 'edgelm', registry, highAvailability = false, nodePageTimeoutMs = 120000 }) {
-    await fillRegistration(page, { clusterName, mainNamespace, highAvailability, registry });
+  async addEdgeNode(page, {
+    clusterName,
+    mainNamespace = 'edgelm',
+    restrictedAccess = true,
+    monitoringAndLogging = false,
+    registry,
+    highAvailability = false,
+    nodePageTimeoutMs = 120000,
+  }) {
+    await fillRegistration(page, {
+      clusterName,
+      mainNamespace,
+      restrictedAccess,
+      monitoringAndLogging,
+      highAvailability,
+      registry,
+    });
     await page.getByRole('button', { name: 'Add Edge Node', exact: true }).click();
     // ELM saves the node first and only then opens its page (#/clusters/<id>); the flow reads
     // the id from that URL
@@ -1186,6 +1206,342 @@ export const elmPages = {
       await page.reload();
     } while (Date.now() < deadline);
     throw new SetupError('Edge Node is still listed after Remove. Cluster teardown is blocked.');
+  },
+
+  async waitForEdgeNodeAvailable(page, { clusterName, pollMs = 20000, timeoutMs = 15 * 60 * 1000, log }) {
+    const deadline = Date.now() + timeoutMs;
+    const isMockPage = page.url().startsWith('about:');
+    for (;;) {
+      const available = await page.getByText(/Status:\s*Available/i).first().isVisible().catch(() => false)
+        || (await page.locator('div, section, td').filter({ hasText: /^Status\b/i }).filter({ hasText: /\bAvailable\b/i }).first().isVisible().catch(() => false))
+        || (await page.getByText('Available', { exact: true }).first().isVisible().catch(() => false));
+      const table = page.getByRole('grid', { name: 'All Deployments', exact: true });
+      const elmStatus = (await table.isVisible().catch(() => false))
+        ? await elmPages.readDeploymentRow(table, 'Edge Lifecycle Management').catch(() => undefined)
+        : undefined;
+      if (available && elmStatus?.operation === 'Successful') {
+        log?.(`Edge Node ${clusterName} is Available (Edge Lifecycle Management ${elmStatus.version}).`);
+        return elmStatus;
+      }
+      if (Date.now() >= deadline) {
+        throw new SetupError(`Edge Node ${clusterName} did not reach Available with a Successful Edge Lifecycle Management deployment within timeout.`);
+      }
+      await page.waitForTimeout(isMockPage ? Math.min(pollMs, 100) : pollMs);
+      if (!isMockPage && typeof page.reload === 'function') {
+        await page.reload({ waitUntil: 'domcontentloaded' });
+      }
+    }
+  },
+
+  async deploySimpleSolution(page, { solution, version = 'auto', deploymentName, log }) {
+    await page.getByRole('button', { name: 'Deploy Solution', exact: true }).click();
+    const isMockPage = page.url().startsWith('about:');
+    const waitTimeout = isMockPage ? 3000 : 30000;
+
+    if (solution) {
+      const solutionCombo = await resolveComboTrigger(page, '[id$="--solutionsList-arrow"]', 'Solution');
+      await selectDropdownOption(page, solutionCombo, solution, {
+        notOfferedMessage: `Solution ${solution} is not offered by ELM.`,
+      });
+    }
+
+    let resolvedVersions = { installVersion: version || '', upgradeVersion: '' };
+    if (version) {
+      const versionCombo = await resolveComboTrigger(page, '[id$="--versionCombo-arrow"]', 'Version');
+      const dropdown = await openDropdown(page, versionCombo);
+      if (isAutoVersionSpec(version)) {
+        const offered = await readListOptionTexts(dropdown.list);
+        const sorted = sortReleaseVersionsDesc(offered, version);
+        if (sorted.length === 0) {
+          await page.keyboard.press('Escape').catch(() => {});
+          throw new SetupError(`No release versions matching ${version} are offered for ${solution || 'selected solution'}.`);
+        }
+        if (sorted.length >= 2) {
+          resolvedVersions = { installVersion: sorted[1], upgradeVersion: sorted[0] };
+          log?.(`Resolved ${solution || 'solution'} versions: install ${sorted[1]}, upgrade ${sorted[0]}.`);
+        } else {
+          resolvedVersions = { installVersion: sorted[0], upgradeVersion: '' };
+          log?.(`Only one release version (${sorted[0]}) offered for ${solution || 'solution'}; upgrade will be skipped.`);
+        }
+        await clickDropdownOption(page, dropdown, resolvedVersions.installVersion, { matchPrefixToken: true });
+      } else {
+        await clickDropdownOption(page, dropdown, version, {
+          notOfferedMessage: `Version ${version} is not offered for ${solution || 'selected solution'}.`,
+          matchPrefixToken: true,
+        });
+      }
+    }
+
+    const nameBox = page.getByRole('textbox', { name: /^(Deployment Name|Title)[\s:*]*$/i }).first();
+    if (deploymentName && await nameBox.isVisible().catch(() => false)) {
+      await nameBox.fill(deploymentName);
+      await nameBox.press('Tab').catch(() => {});
+    }
+
+    const nextBtn = page.getByRole('button', { name: 'Next Step', exact: true }).first();
+    const deployBtn = page.getByRole('button', { name: 'Deploy', description: 'Default Action' })
+      .or(page.getByRole('button', { name: 'Deploy', exact: true }))
+      .first();
+
+    for (let step = 0; step < 5; step += 1) {
+      const deployReady = (await deployBtn.isVisible().catch(() => false))
+        && (await deployBtn.isEnabled().catch(() => false));
+      if (deployReady) break;
+      const nextReady = (await nextBtn.isVisible().catch(() => false))
+        && (await nextBtn.isEnabled().catch(() => false));
+      if (nextReady) {
+        await nextBtn.click();
+        if (!isMockPage) await page.waitForTimeout(250);
+        continue;
+      }
+      if (isMockPage) break;
+      await page.waitForTimeout(300);
+    }
+
+    await deployBtn.waitFor({ state: 'visible', timeout: waitTimeout });
+    await deployBtn.click();
+    return resolvedVersions;
+  },
+
+  async upgradeSimpleSolution(page, { deployment, version = 'auto', log }) {
+    const resolved = await elmPages.upgradeEic(page, { deployment, version, log });
+    if (resolved === null) return null;
+
+    // ELM shows a Warning confirmation dialog ("will be shut down automatically ... Yes / No").
+    const isMockPage = page.url().startsWith('about:');
+    const yesBtn = page.locator('dialog:visible, [role="dialog"]:visible, [role="alertdialog"]:visible, .sapMDialog:visible')
+      .getByRole('button', { name: 'Yes', exact: true })
+      .or(page.getByRole('button', { name: 'Yes', exact: true }))
+      .first();
+    const shown = await yesBtn.waitFor({ state: 'visible', timeout: isMockPage ? 1500 : 8000 }).then(() => true, () => false);
+    if (shown) {
+      await yesBtn.click();
+    }
+    return resolved;
+  },
+
+  async checkMonitoringQuickLinks(page, { expectAvailable, checkDashboards = false, log }) {
+    const monitoringLink = page.getByRole('link', { name: 'Monitoring', exact: true }).first();
+    const loggingLink = page.getByRole('link', { name: 'Logging', exact: true }).first();
+    const notAvailable = page.getByText('Not Available', { exact: true }).first();
+
+    const hasMonitoring = await monitoringLink.isVisible().catch(() => false);
+    const hasLogging = await loggingLink.isVisible().catch(() => false);
+
+    if (!expectAvailable) {
+      if (hasMonitoring || hasLogging) {
+        throw new SetupError('Expected Monitoring and Logging quick links to be hidden when disabled.');
+      }
+      const hiddenText = await notAvailable.isVisible().catch(() => false);
+      if (!hiddenText) {
+        log?.('Monitoring/Logging quick links are absent (Quick Links: Not Available text not explicitly shown).');
+      }
+      return { available: false };
+    }
+
+    if (!hasMonitoring || !hasLogging) {
+      throw new SetupError(`Expected Monitoring and Logging quick links to be visible (Monitoring=${hasMonitoring}, Logging=${hasLogging}).`);
+    }
+
+    if (checkDashboards) {
+      const results = [];
+      for (const [label, link] of [['Monitoring', monitoringLink], ['Logging', loggingLink]]) {
+        const context = page.context();
+        const popupPromise = context.waitForEvent('page', { timeout: 10000 }).catch(() => null);
+        await link.click();
+        const popup = await popupPromise;
+        if (!popup) {
+          log?.(`Clicked ${label} quick link; no popup tab was opened.`);
+          results.push({ label, opened: false });
+          continue;
+        }
+        try {
+          await popup.waitForLoadState('domcontentloaded', { timeout: 20000 }).catch(() => {});
+          const url = popup.url();
+          const bodyText = await popup.locator('body').innerText().catch(() => '');
+          if (/^chrome-error:\/\//i.test(url) || /\b(502 Bad Gateway|503 Service Unavailable|504 Gateway Time-out)\b/i.test(bodyText)) {
+            throw new SetupError(`${label} dashboard link failed to load (${url}).`);
+          }
+          log?.(`${label} quick link opened cleanly.`);
+          results.push({ label, opened: true });
+        } finally {
+          await popup.close().catch(() => {});
+        }
+      }
+      return { available: true, dashboards: results };
+    }
+
+    return { available: true };
+  },
+
+  async modifyElmMonitoringAndLogging(page, { enabled, log }) {
+    const isMockPage = page.url().startsWith('about:');
+    const opened = await clickDeploymentOperation(page, 'Edge Lifecycle Management', 'Modify', { optional: true });
+    if (!opened) {
+      await clickDeploymentOperation(page, 'Edge Lifecycle Management', 'Edit');
+    }
+
+    const checkbox = await resolveLabeledCheckbox(page, 'Monitoring');
+    await checkbox.waitFor({ state: 'visible', timeout: isMockPage ? 3000 : 30000 });
+    await setBoxState(page, checkbox, 'Monitoring and Logging', Boolean(enabled));
+
+    const nextBtn = page.getByRole('button', { name: 'Next Step', exact: true }).first();
+    const saveBtn = page.getByRole('button', { name: /^(Modify|Save)$/i }).first();
+    for (let step = 0; step < 5; step += 1) {
+      const saveReady = (await saveBtn.isVisible().catch(() => false))
+        && (await saveBtn.isEnabled().catch(() => false));
+      if (saveReady) break;
+      const nextReady = (await nextBtn.isVisible().catch(() => false))
+        && (await nextBtn.isEnabled().catch(() => false));
+      if (nextReady) {
+        await nextBtn.click();
+        if (!isMockPage) await page.waitForTimeout(250);
+        continue;
+      }
+      if (isMockPage) break;
+      await page.waitForTimeout(250);
+    }
+
+    await saveBtn.click();
+    const yesBtn = page.locator('dialog:visible, [role="dialog"]:visible, [role="alertdialog"]:visible, .sapMDialog:visible')
+      .getByRole('button', { name: 'Yes', exact: true }).first();
+    const shown = await yesBtn.waitFor({ state: 'visible', timeout: isMockPage ? 1000 : 5000 }).then(() => true, () => false);
+    if (shown) {
+      await yesBtn.click();
+    }
+    log?.(`Submitted Modify Edge Lifecycle Management (Monitoring & Logging: ${enabled ? 'enabled' : 'disabled'}).`);
+  },
+
+  async setConfigurationLabelsAndAnnotations(page, { labelKey, labelValue, annotationKey, annotationValue, log }) {
+    const configTab = page.getByRole('tab', { name: 'Configuration', exact: true }).first();
+    if (await configTab.isVisible().catch(() => false)) {
+      await configTab.click();
+    }
+    const editBtn = page.getByRole('button', { name: 'Edit', exact: true }).first();
+    await editBtn.waitFor({ state: 'visible', timeout: 30000 });
+    await editBtn.click();
+
+    const fillPair = async (sectionLabel, key, value) => {
+      const section = page.locator('section, fieldset, [role="region"], .sapUiForm, div[data-section]')
+        .filter({ hasText: new RegExp(sectionLabel, 'i') })
+        .filter({ visible: true })
+        .last();
+      const scope = (await section.count()) > 0 ? section : page;
+      const addBtn = scope.getByRole('button', { name: new RegExp(`^(Add|\\+|Add ${sectionLabel})$`, 'i') }).first();
+      let keyInputs = scope.locator('input[aria-label*="Key" i], input[placeholder*="Key" i]').filter({ visible: true });
+      let valueInputs = scope.locator('input[aria-label*="Value" i], input[placeholder*="Value" i]').filter({ visible: true });
+      if ((await keyInputs.count()) === 0 && (await addBtn.isVisible().catch(() => false))) {
+        await addBtn.click();
+        keyInputs = scope.locator('input[aria-label*="Key" i], input[placeholder*="Key" i]').filter({ visible: true });
+        valueInputs = scope.locator('input[aria-label*="Value" i], input[placeholder*="Value" i]').filter({ visible: true });
+      }
+      const keyInput = keyInputs.last();
+      const valueInput = valueInputs.last();
+      if ((await keyInput.inputValue().catch(() => '')).trim() && (await addBtn.isVisible().catch(() => false))) {
+        await addBtn.click();
+        await keyInputs.last().fill(key);
+        await valueInputs.last().fill(value);
+      } else {
+        await keyInput.fill(key);
+        await valueInput.fill(value);
+      }
+    };
+
+    await fillPair('Label', labelKey, labelValue);
+    await fillPair('Annotation', annotationKey, annotationValue);
+
+    const saveBtn = page.getByRole('button', { name: 'Save', exact: true }).first();
+    await saveBtn.click();
+    const yesBtn = page.locator('dialog:visible, [role="dialog"]:visible, [role="alertdialog"]:visible, .sapMDialog:visible')
+      .getByRole('button', { name: 'Yes', exact: true }).first();
+    if (await yesBtn.waitFor({ state: 'visible', timeout: 1500 }).then(() => true, () => false)) {
+      await yesBtn.click();
+    }
+    await editBtn.waitFor({ state: 'visible', timeout: 30000 });
+    log?.(`Saved Configuration label (${labelKey}) and annotation (${annotationKey}).`);
+  },
+
+  async reconcileEdgeNode(page, { pollMs = 10000, timeoutMs = 10 * 60 * 1000, log }) {
+    const isMockPage = page.url().startsWith('about:');
+    await page.getByRole('button', { name: 'Reconcile', exact: true }).first().click();
+    const confirmBtn = page.locator('dialog:visible, [role="dialog"]:visible, [role="alertdialog"]:visible, .sapMDialog:visible')
+      .getByRole('button', { name: /^(Reconcile|Yes)$/i }).first();
+    if (await confirmBtn.waitFor({ state: 'visible', timeout: isMockPage ? 1000 : 3000 }).then(() => true, () => false)) {
+      await confirmBtn.click();
+    }
+
+    const deadline = Date.now() + timeoutMs;
+    let sawInProgress = false;
+    for (;;) {
+      const text = await page.locator('body').innerText().catch(() => '');
+      const statusMatch = text.match(/Reconcile\s+Status\s*:?\s*([^\r\n]+)/i);
+      const status = (statusMatch?.[1] ?? '').trim();
+      if (/In\s+Progress|Running|Pending/i.test(status)) {
+        sawInProgress = true;
+      } else if (/Failed|Error/i.test(status)) {
+        throw new SetupError(`Edge Node reconcile failed (status: ${status}).`);
+      } else if (/Successful/i.test(status) && (sawInProgress || isMockPage || Date.now() > deadline - timeoutMs + Math.min(pollMs, 5000))) {
+        log?.('Edge Node reconcile completed (Successful).');
+        return 'Successful';
+      }
+      if (Date.now() >= deadline) {
+        throw new SetupError('Edge Node reconcile did not complete within timeout.');
+      }
+      await page.waitForTimeout(isMockPage ? Math.min(pollMs, 100) : pollMs);
+      if (!isMockPage && typeof page.reload === 'function') {
+        await page.reload({ waitUntil: 'domcontentloaded' });
+      }
+    }
+  },
+
+  async collectDiagnosticData(page, { dir, timeoutMs = 10 * 60 * 1000, pollMs = 10000, log }) {
+    const isMockPage = page.url().startsWith('about:');
+    const diagTab = page.getByRole('tab', { name: /^Diagnostic Data/i }).first();
+    if (await diagTab.isVisible().catch(() => false)) {
+      await diagTab.click();
+    }
+
+    const collectBtn = page.getByRole('button', { name: /Collect Diagnostics? Data/i }).first();
+    await collectBtn.waitFor({ state: 'visible', timeout: isMockPage ? 3000 : 30000 });
+
+    const immediateDownloadPromise = page.waitForEvent('download', { timeout: isMockPage ? 1500 : 15000 }).catch(() => null);
+    await collectBtn.click();
+    let download = await immediateDownloadPromise;
+
+    if (!download) {
+      const downloadBtn = page.getByRole('button', { name: /^Download/i })
+        .or(page.getByRole('link', { name: /^Download/i }))
+        .first();
+      const deadline = Date.now() + timeoutMs;
+      for (;;) {
+        const ready = (await downloadBtn.isVisible().catch(() => false))
+          && (await downloadBtn.isEnabled().catch(() => false));
+        if (ready) break;
+        if (Date.now() >= deadline) {
+          throw new SetupError('Diagnostic data collection did not produce a downloadable archive within timeout.');
+        }
+        await page.waitForTimeout(isMockPage ? Math.min(pollMs, 100) : pollMs);
+      }
+      [download] = await Promise.all([
+        page.waitForEvent('download', { timeout: isMockPage ? 5000 : 60000 }),
+        downloadBtn.click(),
+      ]);
+    }
+
+    const filename = basename(download.suggestedFilename() || 'diagnostics.zip');
+    const path = join(dir, filename);
+    await download.saveAs(path);
+    const info = await stat(path);
+    if (info.size <= 0) {
+      throw new SetupError(`Downloaded diagnostic archive ${filename} is empty.`);
+    }
+    try {
+      await execute('unzip', ['-t', path]);
+    } catch {
+      throw new SetupError(`Downloaded diagnostic archive ${filename} is not a valid zip file.`);
+    }
+    log?.(`Verified diagnostic archive download: ${filename} (${info.size} bytes).`);
+    return { path, size: info.size };
   },
 
   async isSessionExpired(page) {

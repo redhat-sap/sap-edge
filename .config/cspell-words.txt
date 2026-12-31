@@ -306,3 +306,5 @@ machinepool
 machinepools
 kubelet
 dockerconfigjson
+smoketest
+smoketests

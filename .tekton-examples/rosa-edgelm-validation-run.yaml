@@ -11,12 +11,15 @@ metadata:
   annotations:
     pipelinesascode.tekton.dev/on-event: "[pull_request]"   # only PRs
     pipelinesascode.tekton.dev/on-target-branch: "[main]"
-    pipelinesascode.tekton.dev/task: "[./.tekton/tasks/git-clone.yaml]"
+    pipelinesascode.tekton.dev/task: "[./.tekton/tasks/git-clone.yaml, ./.tekton/tasks/sap-browser-image-task.yaml, ./.tekton/tasks/edgelm-browser-access-task.yaml, ./.tekton/tasks/edgelm-sap-browser-task.yaml]"
     pipelinesascode.tekton.dev/max-keep-runs: "1"
     pipelinesascode.tekton.dev/cancel-in-progress: "true"
 spec:
   pipelineRef:
     name: rosa-edgelm-validation-pipeline
+  taskRunSpecs:
+    - pipelineTaskName: sap-browser-session
+      serviceAccountName: hcp-sap-browser-runner
   timeouts:
     pipeline: "336h"      # Total pipeline timeout (14 days)
     tasks: "335h"         # Individual task timeout (tasks + finally must be <= pipeline)
@@ -45,15 +48,39 @@ spec:
     - name: jiraIssueKey
       value: "SAPOCP-2114"
     - name: skipEdgelmValidation
-      value: "true"
+      value: "false"
+    - name: deployQuay
+      value: "false"
     - name: hubKubeconfigSecretName
-      value: "eic-kubeconfig"
+      value: ""
     - name: terraformStateS3Bucket
       value: "eic-test-rosa-terraform-state"
     - name: terraformStateS3Key
       value: "rosa/terraform.tfstate"
     - name: terraformStateDynamoDBTable
       value: "eic-test-rosa-terraform-state-lock"
+    - name: sapBrowserMode
+      value: "auto"
+    - name: sapElmUrlSecretName
+      value: "sap-elm-url-edgelm"
+    - name: sapBrowserHA
+      value: "false"
+    - name: sapBrowserAutoApprove
+      value: "true"
+    - name: sapBrowserSlackNotify
+      value: "false"
+    - name: sapRefAppSolution
+      value: "EdgeLM Ref App Base (dev)"
+    - name: sapRefAppDeploymentName
+      value: "edgelm-smoketest"
+    - name: sapRefAppInstallVersion
+      value: "auto"
+    - name: sapRefAppUpgradeVersion
+      value: ""
+    - name: sapUpgradeElm
+      value: "false"
+    - name: sapRunSmoketests
+      value: "true"
   workspaces:
     - name: source
       volumeClaimTemplate:

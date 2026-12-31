@@ -1,0 +1,384 @@
+# SPDX-FileCopyrightText: 2026 SAP edge team
+# SPDX-License-Identifier: Apache-2.0
+# cspell:words Containerfile
+
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: edgelm-sap-browser
+spec:
+  description: >-
+    Optional Playwright browser session for non-restricted Edge Lifecycle
+    Management (ELM) validation on ARO HCP, ROSA, or ROKS. Runs edge-node
+    registration with Monitoring & Logging, elm init, optional reference
+    application deploy/upgrade, optional ELM upgrade, smoketests (Monitoring &
+    Logging quick links/toggle + PVC verification, labels/annotations,
+    Reconcile, diagnostics zip download check), and cleanup before cluster
+    teardown. Unconfirmed cleanup blocks automatic cluster destruction.
+  params:
+    - name: mode
+      type: string
+      description: "inspect or auto"
+    - name: phase
+      type: string
+      default: run
+      description: "run (single chained session), deploy, upgrade, or teardown"
+    - name: runnerImage
+      type: string
+      description: "Image built with hack/sap-browser/Containerfile"
+    - name: oauthProxyImage
+      type: string
+      default: registry.redhat.io/openshift4/ose-oauth-proxy-rhel9:v4.20
+    - name: elmUrl
+      type: string
+      default: ""
+      description: "Direct ELM HTTPS URL; empty: key url of Secret elmUrlSecretName"
+    - name: elmUrlSecretName
+      type: string
+      default: sap-elm-url-edgelm
+      description: "Secret holding the alternate ELM tenant URL (key url)"
+    - name: platform
+      type: string
+      description: "aro-hcp, rosa, or roks"
+    - name: clusterName
+      type: string
+    - name: mainNamespace
+      type: string
+      default: edgelm
+    - name: kubeconfigSecretName
+      type: string
+      default: ""
+    - name: pipelineRun
+      type: string
+    - name: pipelineRunUID
+      type: string
+    - name: highAvailability
+      type: string
+      default: "false"
+    - name: refAppSolution
+      type: string
+      default: "EdgeLM Ref App Base (dev)"
+    - name: refAppDeploymentName
+      type: string
+      default: "edgelm-smoketest"
+    - name: refAppInstallVersion
+      type: string
+      default: "auto"
+    - name: refAppUpgradeVersion
+      type: string
+      default: ""
+    - name: upgradeElm
+      type: string
+      default: "false"
+    - name: runSmoketests
+      type: string
+      default: "true"
+    - name: testLabelKey
+      type: string
+      default: "labels.edgelm-test"
+    - name: testLabelValue
+      type: string
+      default: "true"
+    - name: testAnnotationKey
+      type: string
+      default: "annotation.kubernetes.io/edgelm-test"
+    - name: testAnnotationValue
+      type: string
+      default: "true"
+    - name: obcName
+      type: string
+      default: sap-eic-restricted-cluster-config-resources
+      description: "Optional ObjectBucketClaim for caching the Linux elm CLI under tools/elm/"
+    - name: clusterEdgeNodeId
+      type: string
+      default: ""
+    - name: runnerServiceAccount
+      type: string
+      default: hcp-sap-browser-runner
+    - name: sessionMinutes
+      type: string
+      default: ""
+    - name: loginMinutes
+      type: string
+      default: ""
+    - name: keepAliveMinutes
+      type: string
+      default: "10"
+    - name: skipTeardown
+      type: string
+      default: "false"
+    - name: slackNotify
+      type: string
+      default: "false"
+    - name: autoApprove
+      type: string
+      default: "true"
+  results:
+    - name: outcome
+    - name: deployOutcome
+    - name: upgradeOutcome
+    - name: teardownOutcome
+  workspaces:
+    - name: source
+      readOnly: true
+      optional: true
+  volumes:
+    - name: browser-runtime
+      emptyDir:
+        medium: Memory
+        sizeLimit: 1Gi
+    - name: browser-shm
+      emptyDir:
+        medium: Memory
+        sizeLimit: 512Mi
+    - name: oauth-proxy-cookie
+      emptyDir:
+        medium: Memory
+        sizeLimit: 1Mi
+  sidecars:
+    - name: oauth-proxy
+      image: $(params.oauthProxyImage)
+      command:
+        - /bin/bash
+        - -c
+        - |
+          set -euo pipefail
+          umask 077
+          if ! command -v oauth-proxy > /dev/null 2>&1; then
+            echo "No oauth-proxy in this image: the sidecar was stopped after the steps (or oauthProxyImage is wrong)" >&2
+            exit 0
+          fi
+          if ! head -c 24 /dev/urandom | base64 | tr -d '\n' > /run/oauth-proxy/cookie-secret; then
+            echo "oauth-proxy not started: cannot write the cookie secret" >&2
+            exit 0
+          fi
+          status=0
+          oauth-proxy "$@" || status=$?
+          echo "oauth-proxy exited with status ${status}" >&2
+          exit 0
+        - oauth-proxy
+      args:
+        - --provider=openshift
+        - --http-address=:4180
+        - --https-address=
+        - --upstream=http://127.0.0.1:6080
+        - --openshift-service-account=$(params.runnerServiceAccount)
+        - --cookie-secret-file=/run/oauth-proxy/cookie-secret
+        - --cookie-secure=true
+        - --skip-provider-button
+        - --pass-access-token=false
+        - --email-domain=*
+        - '--openshift-sar={"namespace":"$(context.taskRun.namespace)","resource":"pods","subresource":"portforward","verb":"create"}'
+      computeResources:
+        requests:
+          cpu: 10m
+          memory: 32Mi
+        limits:
+          cpu: 200m
+          memory: 128Mi
+      securityContext:
+        runAsNonRoot: true
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: [ALL]
+        seccompProfile:
+          type: RuntimeDefault
+      volumeMounts:
+        - name: oauth-proxy-cookie
+          mountPath: /run/oauth-proxy
+  steps:
+    - name: browser
+      image: $(params.runnerImage)
+      computeResources:
+        requests:
+          cpu: 500m
+          memory: 1Gi
+        limits:
+          cpu: '2'
+          memory: 4Gi
+      securityContext:
+        runAsNonRoot: true
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: [ALL]
+        seccompProfile:
+          type: RuntimeDefault
+      env:
+        - name: SAP_BROWSER_ACCESS
+          value: route
+        - name: SAP_BROWSER_ENTRY
+          value: edgelm-pipeline.mjs
+        - name: SAP_BROWSER_SOURCE_BOUND
+          value: $(workspaces.source.bound)
+        - name: SAP_BROWSER_SOURCE
+          value: $(workspaces.source.path)
+        - name: SAP_BROWSER_SLACK_NOTIFY
+          value: $(params.slackNotify)
+        - name: SAP_BROWSER_SLACK_WEBHOOK
+          valueFrom:
+            secretKeyRef:
+              name: slack-webhook
+              key: webhook-url
+              optional: true
+        - name: SAP_BROWSER_SLACK_MEMBER_ID
+          valueFrom:
+            configMapKeyRef:
+              name: sap-browser-config
+              key: slackMemberId
+              optional: true
+        - name: SAP_BROWSER_MODE
+          value: $(params.mode)
+        - name: SAP_BROWSER_PHASE
+          value: $(params.phase)
+        - name: SAP_ELM_URL
+          value: $(params.elmUrl)
+        - name: SAP_ELM_URL_FROM_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: $(params.elmUrlSecretName)
+              key: url
+              optional: true
+        - name: PIPELINE_NAMESPACE
+          value: $(context.taskRun.namespace)
+        - name: PIPELINE_RUN
+          value: $(params.pipelineRun)
+        - name: PIPELINE_RUN_UID
+          value: $(params.pipelineRunUID)
+        - name: SAP_BROWSER_PLATFORM
+          value: $(params.platform)
+        - name: CLUSTER_NAME
+          value: $(params.clusterName)
+        - name: MAIN_NAMESPACE
+          value: $(params.mainNamespace)
+        - name: KUBECONFIG_SECRET_NAME
+          value: $(params.kubeconfigSecretName)
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: POD_UID
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.uid
+        - name: TASKRUN_NAME
+          value: $(context.taskRun.name)
+        - name: RUNNER_SERVICE_ACCOUNT
+          value: $(params.runnerServiceAccount)
+        - name: POD_SERVICE_ACCOUNT
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.serviceAccountName
+        - name: HIGH_AVAILABILITY
+          value: $(params.highAvailability)
+        - name: REF_APP_SOLUTION
+          value: $(params.refAppSolution)
+        - name: REF_APP_DEPLOYMENT_NAME
+          value: $(params.refAppDeploymentName)
+        - name: REF_APP_INSTALL_VERSION
+          value: $(params.refAppInstallVersion)
+        - name: REF_APP_UPGRADE_VERSION
+          value: $(params.refAppUpgradeVersion)
+        - name: UPGRADE_ELM
+          value: $(params.upgradeElm)
+        - name: RUN_SMOKETESTS
+          value: $(params.runSmoketests)
+        - name: TEST_LABEL_KEY
+          value: $(params.testLabelKey)
+        - name: TEST_LABEL_VALUE
+          value: $(params.testLabelValue)
+        - name: TEST_ANNOTATION_KEY
+          value: $(params.testAnnotationKey)
+        - name: TEST_ANNOTATION_VALUE
+          value: $(params.testAnnotationValue)
+        - name: BUCKET_HOST
+          valueFrom:
+            configMapKeyRef:
+              name: $(params.obcName)
+              key: BUCKET_HOST
+              optional: true
+        - name: BUCKET_PORT
+          valueFrom:
+            configMapKeyRef:
+              name: $(params.obcName)
+              key: BUCKET_PORT
+              optional: true
+        - name: BUCKET_NAME
+          valueFrom:
+            configMapKeyRef:
+              name: $(params.obcName)
+              key: BUCKET_NAME
+              optional: true
+        - name: AWS_ACCESS_KEY_ID
+          valueFrom:
+            secretKeyRef:
+              name: $(params.obcName)
+              key: AWS_ACCESS_KEY_ID
+              optional: true
+        - name: AWS_SECRET_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              name: $(params.obcName)
+              key: AWS_SECRET_ACCESS_KEY
+              optional: true
+        - name: CLUSTER_EDGE_NODE_ID
+          value: $(params.clusterEdgeNodeId)
+        - name: SAP_BROWSER_SESSION_MINUTES
+          value: $(params.sessionMinutes)
+        - name: SAP_BROWSER_LOGIN_MINUTES
+          value: $(params.loginMinutes)
+        - name: SAP_BROWSER_KEEP_ALIVE_MINUTES
+          value: $(params.keepAliveMinutes)
+        - name: SKIP_TEARDOWN
+          value: $(params.skipTeardown)
+        - name: SAP_BROWSER_AUTO_APPROVE
+          value: $(params.autoApprove)
+        - name: SAP_BROWSER_RESULT_PATH
+          value: $(results.outcome.path)
+        - name: SAP_BROWSER_DEPLOY_OUTCOME_PATH
+          value: $(results.deployOutcome.path)
+        - name: SAP_BROWSER_UPGRADE_OUTCOME_PATH
+          value: $(results.upgradeOutcome.path)
+        - name: SAP_BROWSER_TEARDOWN_OUTCOME_PATH
+          value: $(results.teardownOutcome.path)
+      volumeMounts:
+        - name: browser-runtime
+          mountPath: /tmp
+        - name: browser-shm
+          mountPath: /dev/shm
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+
+        if [[ -z "${SAP_ELM_URL:-}" ]]; then
+          export SAP_ELM_URL="${SAP_ELM_URL_FROM_SECRET:-}"
+        fi
+        unset SAP_ELM_URL_FROM_SECRET
+        if [[ "${SAP_BROWSER_SLACK_NOTIFY:-false}" != true ]]; then
+          unset SAP_BROWSER_SLACK_WEBHOOK SAP_BROWSER_SLACK_MEMBER_ID
+        fi
+        dumb-init -- bash "${SAP_BROWSER_ENTRYPOINT:-/opt/sap-browser/entrypoint.sh}" || true
+
+        if [[ ! -s "$(results.outcome.path)" ]]; then
+          echo "SAP browser task reported no outcome."
+          printf 'failed' > "$(results.outcome.path)"
+        fi
+        if [[ ! -s "$(results.deployOutcome.path)" ]]; then
+          if [[ "${SAP_BROWSER_PHASE:-deploy}" == "deploy" || "${SAP_BROWSER_PHASE:-}" == "run" ]]; then
+            printf 'failed' > "$(results.deployOutcome.path)"
+          else
+            printf 'not-run' > "$(results.deployOutcome.path)"
+          fi
+        fi
+        if [[ ! -s "$(results.upgradeOutcome.path)" ]]; then
+          printf 'not-run' > "$(results.upgradeOutcome.path)"
+        fi
+        if [[ ! -s "$(results.teardownOutcome.path)" ]]; then
+          printf 'not-run' > "$(results.teardownOutcome.path)"
+        fi
+        if [[ "${SAP_BROWSER_MODE:-}" == auto && "${SAP_BROWSER_PHASE:-}" == run && "${SKIP_TEARDOWN:-false}" != true ]]; then
+          case "$(<"$(results.teardownOutcome.path)")" in
+            edge-node-deleted|nothing-to-delete) ;;
+            *) echo "SAP cleanup unconfirmed. Refusing cluster teardown." >&2; exit 1 ;;
+          esac
+        fi
+        exit 0

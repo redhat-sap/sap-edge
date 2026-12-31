@@ -40,6 +40,70 @@ export const ELM_INIT_ANSWERS = {
   },
 };
 
+function pickDefaultMenuChoice(output) {
+  const lines = output.split('\n');
+  let defaultChoice = null;
+  let pointerChoice = null;
+  for (const line of lines) {
+    const match = line.match(/^\s*(>)?\s*(\d+)\.\s*(.+)$/);
+    if (!match) continue;
+    if (/\(default\)/i.test(match[3])) {
+      defaultChoice = match[2];
+    }
+    if (match[1] === '>') {
+      pointerChoice = match[2];
+    }
+  }
+  return defaultChoice ?? pointerChoice ?? '1';
+}
+
+function matchDynamicPrompt(pending, fullCleanOutput, answers) {
+  // Check exact configured prompts first.
+  if (answers !== ELM_INIT_ANSWERS) {
+    for (const [promptText, answer] of Object.entries(answers)) {
+      const idx = pending.indexOf(promptText);
+      if (idx !== -1) {
+        const response = typeof answer === 'function' ? answer(fullCleanOutput) : answer;
+        return { key: promptText, response, advanceTo: idx + promptText.length };
+      }
+    }
+    return null;
+  }
+
+  for (const [promptText, answer] of Object.entries(answers)) {
+    const idx = pending.indexOf(promptText);
+    if (idx !== -1) {
+      const response = typeof answer === 'function' ? answer(pending) : answer;
+      return { key: promptText, response, advanceTo: idx + promptText.length };
+    }
+  }
+
+  // Non-restricted OpenShift privileged SCC approval prompts.
+  const yesNoMatch = pending.match(/possible values \[(yes,no|y,n)\]:|\((yes\/no)\)|\[(y\/n)\]/i);
+  if (yesNoMatch) {
+    const token = (yesNoMatch[1] || yesNoMatch[2] || yesNoMatch[3] || '').toLowerCase();
+    const response = token.startsWith('yes') ? 'yes' : 'y';
+    return {
+      key: 'yes-no',
+      response,
+      advanceTo: yesNoMatch.index + yesNoMatch[0].length,
+    };
+  }
+
+  // Non-restricted OpenShift Storage Class for Monitoring Edge Lifecycle Management.
+  const listPromptMatch = pending.match(/possible values \[\d+(?:,\d+)*(?:\.\.\.\d+)?\]:/);
+  if (listPromptMatch && /(storage\s*class|monitoring)/i.test(pending.slice(0, listPromptMatch.index))) {
+    const response = pickDefaultMenuChoice(pending.slice(0, listPromptMatch.index));
+    return {
+      key: 'storage-class',
+      response,
+      advanceTo: listPromptMatch.index + listPromptMatch[0].length,
+    };
+  }
+
+  return null;
+}
+
 async function extractElmBinary(downloadPath, dir) {
   const lower = basename(downloadPath).toLowerCase();
   let elmPath;
@@ -183,7 +247,15 @@ expect {
     send "${escapedPwd}\\r"
     exp_continue
   }
-  -re "possible values .1,2...6.:" {
+  -nocase -re {possible values \\[yes,no\\]:|\\(yes/no\\)} {
+    send "yes\\r"
+    exp_continue
+  }
+  -nocase -re {possible values \\[y,n\\]:|\\[y/n\\]} {
+    send "y\\r"
+    exp_continue
+  }
+  -re {possible values \\[1,2\\.\\.\\.6\\]:} {
     if {!$provider_answered} {
       set provider_answered 1
       # Extract the number for "Red Hat OpenShift" from the buffer
@@ -194,6 +266,22 @@ expect {
         puts "elm init asks something unexpected; continue by hand"
         exit 1
       }
+    }
+    exp_continue
+  }
+  -re {possible values \\[[0-9,.]+\\]:} {
+    if {[regexp -nocase {storage\\s*class|monitoring} $expect_out(buffer)]} {
+      if {[regexp {>\\s*([0-9]+)\\.} $expect_out(buffer) -> sc_num]} {
+        send "$sc_num\\r"
+      } else {
+        send "1\\r"
+      }
+      exp_continue
+    }
+    if {!$feedback_answered && [regexp {([0-9]+)\\.[^\\n]*No feedback} $expect_out(buffer) -> feedback_num]} {
+      set feedback_answered 1
+      send "$feedback_num\\r"
+      exp_continue
     }
     exp_continue
   }
@@ -353,6 +441,7 @@ expect {
       let fullOutput = '';
       let lineBuffer = '';
       const answeredPrompts = new Set();
+      let promptCursor = 0;
       let elmInitSucceeded = false;
       let lastActivityTime = Date.now();
       let timeoutHandle;
@@ -404,41 +493,40 @@ expect {
         const cleanOutput = stripEscapes(fullOutput);
 
         // First, check for password prompt (wait for "Password:" rather than the header banner)
-        if (!answeredPrompts.has('password') && /password\s*:/i.test(cleanOutput)) {
-          answeredPrompts.add('password');
-          child.stdin.write(password + '\n');
-          // Reset unknown prompt timer when we handle a known prompt
+        if (!answeredPrompts.has('password')) {
+          const passwordMatch = cleanOutput.match(/password\s*:/i);
+          if (passwordMatch) {
+            answeredPrompts.add('password');
+            promptCursor = Math.max(promptCursor, passwordMatch.index + passwordMatch[0].length);
+            child.stdin.write(password + '\n');
+            if (unknownPromptHandle) clearTimeout(unknownPromptHandle);
+            unknownPromptHandle = null;
+          }
+        }
+
+        // Then match known / repeatable prompts strictly after the last answered prompt.
+        let pending = cleanOutput.slice(promptCursor);
+        let matchedPrompt = false;
+        while (answeredPrompts.has('password')) {
+          const match = matchDynamicPrompt(pending, cleanOutput, answers);
+          if (!match) break;
+          answeredPrompts.add(match.key);
+          promptCursor += match.advanceTo;
+          pending = cleanOutput.slice(promptCursor);
+          matchedPrompt = true;
+          child.stdin.write(match.response + '\n');
           if (unknownPromptHandle) clearTimeout(unknownPromptHandle);
           unknownPromptHandle = null;
         }
 
-        // Then check other prompts
-        for (const [promptText, answer] of Object.entries(answers)) {
-          if (!answeredPrompts.has(promptText) && cleanOutput.includes(promptText)) {
-            answeredPrompts.add(promptText);
-            const response = typeof answer === 'function' ? answer(cleanOutput) : answer;
-            child.stdin.write(response + '\n');
-            // Reset unknown prompt timer when we handle a known prompt
-            if (unknownPromptHandle) clearTimeout(unknownPromptHandle);
-            unknownPromptHandle = null;
-            break;
-          }
-        }
-
         // Detect potential unknown prompts (lines ending with : or ?)
         // Only start the unknown prompt timer after password is sent
-        if (answeredPrompts.has('password') && !elmInitSucceeded && !unknownPromptHandle) {
-          const lastFewLines = cleanOutput.split('\n').slice(-5).join('\n');
-          // Check if there's a prompt-like pattern that we haven't answered
+        if (answeredPrompts.has('password') && !elmInitSucceeded && !matchedPrompt && !unknownPromptHandle) {
+          const lastFewLines = pending.split('\n').slice(-5).join('\n');
           if (/[:?]\s*$/.test(lastFewLines.trim())) {
-            // Check if this matches any known prompt
-            const matchesKnown = Object.keys(answers).some((prompt) => cleanOutput.includes(prompt));
-            if (!matchesKnown) {
-              // Start timer for unknown prompt
-              unknownPromptHandle = setTimeout(() => {
-                fail(new SetupError('elm init asks something unexpected; continue by hand'));
-              }, 120000); // 120 seconds
-            }
+            unknownPromptHandle = setTimeout(() => {
+              fail(new SetupError('elm init asks something unexpected; continue by hand'));
+            }, 120000); // 120 seconds
           }
         }
 

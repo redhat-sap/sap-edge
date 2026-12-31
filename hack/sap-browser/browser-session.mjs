@@ -278,10 +278,12 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
   const flows = {
     deploy: runDeployFlow,
     upgrade: runUpgradeFlow,
-    diagnostics: deps.flows ? undefined : runDiagnosticsFlow,
+    diagnostics: deps.flows || profile.flows ? undefined : runDiagnosticsFlow,
     teardown: runTeardownFlow,
+    ...profile.flows,
     ...deps.flows,
   };
+  const memoryNodeRecords = new Map();
   const client = deps.client ?? inClusterClient(options.namespace);
   const read = (kind, name) => client.get(kind, name);
   const { directory, mode, phase, clusterName, pipelineRun, pipelineRunUID, s3Prefix } = options;
@@ -368,13 +370,20 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
   );
 
   const recordNode = async ({ name, elmId }) => {
+    if (!s3 && profile.bucketOptional) {
+      memoryNodeRecords.set(name, { name, elmId });
+      return;
+    }
     const file = join(workDir, `edge-node-${name}.json`);
     await writeFile(file, JSON.stringify({ name, elmId }) + '\n', { mode: 0o600 });
     await s3.put(file, recordKeyFor(name));
   };
 
   const readNodeRecord = async (nodeName = clusterName) => {
-    if (!s3) throw new SetupError('No bucket for the Edge Node ownership record in this phase; remove the Edge Node by hand.');
+    if (!s3) {
+      if (profile.bucketOptional) return memoryNodeRecords.get(nodeName) ?? null;
+      throw new SetupError('No bucket for the Edge Node ownership record in this phase; remove the Edge Node by hand.');
+    }
     const key = recordKeyFor(nodeName);
     if (!await objectExists(key)) return null;
     const file = join(workDir, `edge-node-record-${nodeName}.json`);
@@ -533,7 +542,7 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
     await writeStatus(directory, 'failed', metadata);
     logError('Browser automation stopped before it finished.');
     logDetails(error, logError);
-    log(handOverHint(part, options, profile.handOverFolders(options)));
+    log(profile.handOverHint ? profile.handOverHint(part, options) : handOverHint(part, options, profile.handOverFolders(options)));
     await notify('handover', part);
     if (exitAfterFinish) {
       log('When done, close Chromium or run:');
@@ -564,7 +573,7 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
           endpoint: options.bucket.endpoint, bucket: options.bucket.name,
           credentials: options.bucket.credentials, home: workDir,
         });
-      } else if (phase !== 'teardown') {
+      } else if (phase !== 'teardown' && !profile.bucketOptional) {
         throw new SetupError(`The ${phase} phase needs the bucket.`);
       }
       // Before the browser exists, waits for pipeline tasks return to loading-inputs.
@@ -640,6 +649,9 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
       page, steps, isSteps, inputs, nodes: edgeNodes, s3, s3Prefix, dir: workDir, waitForLogin: relogin, log,
       diagnosticSeconds: options.diagnosticSeconds,
       pollMs, timeoutMs: flowTimeoutMs(),
+      loadKubeconfig: (node) => profile.loadKubeconfig(read, options, node),
+      ...(deps.targetCluster ? { targetCluster: deps.targetCluster } : {}),
+      ...(profile.extraFlowContext ? profile.extraFlowContext(options) : {}),
     };
 
     const runPart = async (partName, fn) => {
@@ -707,6 +719,11 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
         return gateState;
       };
 
+      const resolveElm = (dir) => {
+        const cliStore = s3 ?? { list: async () => [], put: async () => {} };
+        return fetchElm(cliStore, dir, { downloadInBrowser: () => steps.downloadElmCli(page, { dir, log }) });
+      };
+
       const deployOutcome = await runPart('deploy', () => flows.deploy({
         ...common,
         timeoutMs: flowTimeoutMs(),
@@ -716,7 +733,7 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
         loadCells: () => loadCells(),
         waitForTask: (pipelineTaskName) => waitForPipeline(pipelineTaskName),
         loadKubeconfig: (node) => profile.loadKubeconfig(read, options, node),
-        fetchElm: (dir) => fetchElm(s3, dir, { downloadInBrowser: () => steps.downloadElmCli(page, { dir, log }) }),
+        fetchElm: resolveElm,
         elmInit: (elmOptions) => elmInit({ ...elmOptions, log }),
         password: newPassword(),
         recordNode,
@@ -751,7 +768,7 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
         return await loadCells('waiting-for-pipeline');
       };
 
-      if (upgradeVersion) {
+      if (upgradeVersion || profile.alwaysRunUpgradePart) {
         currentPart = 'upgrade';
         await writeStatus(directory, 'waiting-for-pipeline', { ...metadata, pipelineTask: gates.upgrade });
         const upgradeGateState = await waitForGate(read, {
@@ -794,7 +811,7 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
             log(`Skipping auto-approval of ${gates.upgrade} (upgrade outcome: ${partOutcomes.upgrade}); approve it manually once ready.`);
           }
         } else if (upgradeGateState === 'run-stopping' || upgradeGateState === 'run-finished') {
-          log(`PipelineRun ended before upgrade (${upgradeGateState}). Delete the EIC deployment and Edge Node ${clusterName} in ELM by hand.`);
+          log(`PipelineRun ended before upgrade (${upgradeGateState}). Delete the Edge Node ${clusterName} in ELM by hand.`);
           return deployOutcome;
         } else {
           log(`Skipping browser upgrade: ${gates.upgrade} already ended (${upgradeGateState}).`);
