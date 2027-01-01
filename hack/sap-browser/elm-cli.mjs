@@ -82,8 +82,8 @@ function matchDynamicPrompt(pending, fullCleanOutput, answers) {
   }
 
   // 2. Non-restricted OpenShift privileged SCC approval prompts.
-  const yesNoMatch = pending.match(/possible values \[(yes,no|y,n)\]:|\((yes\/no)\)|\[(y\/n)\]/i);
-  if (yesNoMatch) {
+  const yesNoMatch = pending.match(/possible values \[(yes\(y\)\/no\(n\)|yes,no|yes\/no|y,n|y\/n)\]:|\((yes\/no)\)|\[(y\/n)\]/i);
+  if (yesNoMatch && /(?:\?|allow|approve|privileged|confirm)/i.test(pending.slice(0, yesNoMatch.index))) {
     const token = (yesNoMatch[1] || yesNoMatch[2] || yesNoMatch[3] || '').toLowerCase();
     const response = token.startsWith('yes') ? 'yes' : 'y';
     return {
@@ -260,18 +260,25 @@ log_user 1
 set timeout ${expectTimeout}
 set provider_answered 0
 set feedback_answered 0
+set scc_answered 0
 spawn "${escapedElm}" init -c "${escapedCfg}"
 expect {
   -nocase -re "password\\s*:" {
     send "${escapedPwd}\\r"
     exp_continue
   }
-  -nocase -re {possible values \\[yes,no\\]:|\\(yes/no\\)} {
-    send "yes\\r"
+  -nocase -re {possible values \\[yes\\(y\\)/no\\(n\\)\\]:|possible values \\[yes,no\\]:|possible values \\[yes/no\\]:|\\(yes/no\\)} {
+    if {!$scc_answered} {
+      set scc_answered 1
+      send "yes\\r"
+    }
     exp_continue
   }
-  -nocase -re {possible values \\[y,n\\]:|\\[y/n\\]} {
-    send "y\\r"
+  -nocase -re {possible values \\[y,n\\]:|possible values \\[y/n\\]:|\\[y/n\\]} {
+    if {!$scc_answered} {
+      set scc_answered 1
+      send "y\\r"
+    }
     exp_continue
   }
   -re {possible values \\[[0-9,.]+\\]:} {
@@ -456,6 +463,7 @@ expect {
       let lineBuffer = '';
       const answeredPrompts = new Set();
       let promptCursor = 0;
+      let lastMatchedKey = null;
       let elmInitSucceeded = false;
       let lastActivityTime = Date.now();
       let timeoutHandle;
@@ -534,13 +542,19 @@ expect {
           while (answeredPrompts.has('password')) {
             const match = matchDynamicPrompt(pending, cleanOutput, answers);
             if (!match) break;
+            const segment = pending.slice(0, match.advanceTo);
+            promptCursor += match.advanceTo;
+            pending = cleanOutput.slice(promptCursor);
+            // peterh/liner redraws the active prompt via \r on the same line before/after input.
+            if (match.key === lastMatchedKey && !segment.includes('\n')) {
+              continue;
+            }
+            lastMatchedKey = match.key;
             answeredPrompts.add(match.key);
             if (match.key === 'Choose action (Back [b], Next [n], Help [F1]):'
                 && cleanOutput.includes('Starting step "Show Summary"')) {
               summaryNextAnswered = true;
             }
-            promptCursor += match.advanceTo;
-            pending = cleanOutput.slice(promptCursor);
             matchedPrompt = true;
             child.stdin.write(match.response + '\n');
             if (unknownPromptHandle) clearTimeout(unknownPromptHandle);

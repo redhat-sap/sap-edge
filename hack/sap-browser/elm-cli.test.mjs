@@ -1305,3 +1305,59 @@ test('init_rejects_missing_openshift_provider_cleanly_after_logging_menu', async
     await rm(folder, { recursive: true, force: true });
   }
 });
+
+test('init_answers_live_roks_scc_prompt_and_ignores_liner_redraws', async () => {
+  const folder = await mkdtemp(join(tmpdir(), 'elm-roks-scc-'));
+  try {
+    const written = [];
+    const fakeSpawn = () => {
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.kill = () => {};
+      const emit = (text) => child.stdout.emit('data', Buffer.from(text));
+      child.stdin = new Writable({
+        write(chunk, _enc, cb) {
+          written.push(chunk.toString('utf8').trim());
+          setImmediate(() => {
+            if (written.length === 1) {
+              emit('Select the Kubernetes Provider\n   1. EKS\n > 4. Red Hat OpenShift\n  possible values [1,2...6]: ');
+            } else if (written.length === 2) {
+              emit('\r  possible values [1,2...6]: 4\r\n');
+              emit('Approve OpenShift privileges\n   Do you allow the usage of the privileged SCC?: n\nChoose action (Back [Ctrl+B], Help [F1])\n  possible values [yes(y)/no(n)]: ');
+            } else if (written.length === 3) {
+              emit('\r  possible values [yes(y)/no(n)]: n\r\n');
+              emit('Storage Class for Monitoring\n   1. gp2\n > 2. default-sc (default)\n   3. sc3\n   4. sc4\n   5. sc5\n   6. sc6\n  possible values [1,2...6]: ');
+            } else if (written.length === 4) {
+              emit('Choose action (Next [n], Help [F1]): ');
+            } else if (written.length === 5) {
+              emit('\r  Choose action (Next [n], Help [F1]): n\r\n');
+              emit('elm init succeeded\n  1. Fill\n  2. Analytics\n  3. No feedback\n  possible values [1,2,3]: ');
+            } else {
+              child.emit('exit', 0, null);
+              child.emit('close', 0, null);
+            }
+          });
+          cb();
+        },
+      });
+      setImmediate(() => emit('  Enter Context Password: '));
+      return child;
+    };
+
+    await runElmInit({
+      elmPath: '/fake/elm',
+      contextFile: '/fake/context.cfg',
+      password: 'secret',
+      cwd: folder,
+      timeoutMs: 5000,
+      platform: 'linux',
+      spawnImpl: fakeSpawn,
+      log: () => {},
+    });
+
+    assert.deepEqual(written, ['secret', '4', 'yes', '2', 'n', '3']);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+});
