@@ -221,7 +221,7 @@ test('runEdgelmSmoketestFlow waits for same-version ELM operation transition bef
     const events = [];
     const logs = [];
     const opSequences = {
-      disable: ['Successful', 'In Progress', 'Successful'],
+      disable: ['Successful', 'Pending', 'Running', 'Successful'],
       enable: ['Successful', 'Running', 'Successful'],
       labels: ['Successful', 'In Progress', 'Successful'],
     };
@@ -275,7 +275,7 @@ test('runEdgelmSmoketestFlow waits for same-version ELM operation transition bef
 
     assert.equal(outcome, 'upgraded');
     for (const [key, expected] of [
-      ['disable', ['Successful', 'In Progress', 'Successful']],
+      ['disable', ['Successful', 'Pending', 'Running', 'Successful']],
       ['enable', ['Successful', 'Running', 'Successful']],
       ['labels', ['Successful', 'In Progress', 'Successful']],
     ]) {
@@ -284,7 +284,7 @@ test('runEdgelmSmoketestFlow waits for same-version ELM operation transition bef
         expected,
       );
     }
-    assert.ok(logs.some((line) => line.includes('Disable Monitoring & Logging') && line.includes('In Progress')));
+    assert.ok(logs.some((line) => line.includes('Disable Monitoring & Logging') && line.includes('Pending')));
     assert.ok(logs.some((line) => line.includes('Re-enable Monitoring & Logging') && line.includes('Running')));
     assert.ok(logs.some((line) => line.includes('Apply Configuration labels and annotations') && line.includes('In Progress')));
   } finally {
