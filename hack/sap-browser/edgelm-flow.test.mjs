@@ -214,3 +214,80 @@ test('runEdgelmTeardownFlow refuses mismatched ownership and otherwise deletes r
     ['remove', 'demo-cluster'],
   ]);
 });
+
+test('runEdgelmSmoketestFlow waits for same-version ELM operation transition before treating Successful as done', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'edgelm-transition-'));
+  try {
+    const events = [];
+    const logs = [];
+    const opSequences = {
+      disable: ['Successful', 'In Progress', 'Successful'],
+      enable: ['Successful', 'Running', 'Successful'],
+      labels: ['Successful', 'In Progress', 'Successful'],
+    };
+    let phase = 'disable';
+    const page = makePage();
+    const steps = {
+      async openEdgeNode() { page.currentUrl = 'https://elm.example.test/#/clusters/99'; },
+      async checkMonitoringQuickLinks(_p, { expectAvailable }) {
+        events.push(['quickLinks', expectAvailable]);
+      },
+      async modifyElmMonitoringAndLogging(_p, { enabled }) {
+        phase = enabled ? 'enable' : 'disable';
+        events.push(['modifyML', enabled]);
+      },
+      async setConfigurationLabelsAndAnnotations() {
+        phase = 'labels';
+        events.push(['labels']);
+      },
+      async eicDeploymentStatus() {
+        const seq = opSequences[phase];
+        const op = seq.length > 1 ? seq.shift() : seq[0];
+        events.push(['poll', phase, op]);
+        return { operation: op, version: '1.66.0-rc.3' };
+      },
+      async reconcileEdgeNode() { events.push(['reconcile']); return 'Successful'; },
+      async collectDiagnosticData() { events.push(['diagnostics']); return { path: join(dir, 'diagnostics.zip'), size: 1 }; },
+      async isSessionExpired() { return false; },
+    };
+    const targetCluster = {
+      async verifyPodsHealthy() {},
+      async verifyMonitoringPvcs() {},
+      async verifyNamespaceLabelsAndAnnotations() {},
+    };
+
+    const outcome = await runEdgelmSmoketestFlow({
+      page,
+      steps,
+      inputs: { clusterName: 'demo-cluster' },
+      mainNamespace: 'edgelm',
+      refApp: {},
+      upgradeElm: false,
+      runSmoketests: true,
+      targetCluster,
+      dir,
+      waitForLogin: async () => {},
+      log: (msg) => logs.push(msg),
+      pollMs: 1,
+      transitionGraceMs: 5000,
+      timeoutMs: 2000,
+    });
+
+    assert.equal(outcome, 'upgraded');
+    for (const [key, expected] of [
+      ['disable', ['Successful', 'In Progress', 'Successful']],
+      ['enable', ['Successful', 'Running', 'Successful']],
+      ['labels', ['Successful', 'In Progress', 'Successful']],
+    ]) {
+      assert.deepEqual(
+        events.filter((e) => e[0] === 'poll' && e[1] === key).map((e) => e[2]),
+        expected,
+      );
+    }
+    assert.ok(logs.some((line) => line.includes('Disable Monitoring & Logging') && line.includes('In Progress')));
+    assert.ok(logs.some((line) => line.includes('Re-enable Monitoring & Logging') && line.includes('Running')));
+    assert.ok(logs.some((line) => line.includes('Apply Configuration labels and annotations') && line.includes('In Progress')));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

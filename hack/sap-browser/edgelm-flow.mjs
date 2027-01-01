@@ -37,8 +37,14 @@ async function pollDeployment({
   timeoutMs,
   flowName,
   expectAbsent = false,
+  requireTransition = false,
+  transitionGraceMs,
+  log,
 }) {
   const startTime = Date.now();
+  const effectiveGraceMs = transitionGraceMs ?? (requireTransition && pollMs >= 1000 ? Math.min(30000, Math.max(pollMs, 15000)) : 0);
+  let sawInProgress = false;
+  let lastOp = undefined;
   for (;;) {
     if (Date.now() - startTime > timeoutMs) {
       throw new SetupError(`${flowName} for ${deployment} did not complete within timeout.`);
@@ -52,10 +58,20 @@ async function pollDeployment({
       () => steps.eicDeploymentStatus(page, { clusterName, deployment }),
       { waitForLogin, reopen: reopenNode },
     );
+    const currentOp = status?.operation ?? null;
+    if (currentOp !== lastOp) {
+      log?.(`${flowName} (${deployment}): ${currentOp ?? 'absent'}${status?.version ? ` (${status.version})` : ''}`);
+      lastOp = currentOp;
+    }
+    if (isRunningOp(status)) {
+      sawInProgress = true;
+    }
     if (expectAbsent) {
       if (status === null) return null;
     } else if (status?.operation === 'Successful' && (!targetVersion || status.version === targetVersion)) {
-      return status;
+      if (!requireTransition || sawInProgress || (Date.now() - startTime >= effectiveGraceMs)) {
+        return status;
+      }
     } else if (status && !isRunningOp(status) && status.operation !== 'Successful' && status.operation !== 'Initial' && status.operation !== 'Prepared') {
       throw new SetupError(`${flowName} for ${deployment} ended with status ${status.operation}.`);
     }
@@ -266,6 +282,7 @@ export async function runEdgelmDeployFlow(ctx) {
       pollMs,
       timeoutMs,
       flowName: 'Reference application deployment',
+      log,
     });
     log?.(`Reference application ${refApp.deploymentName} is Successful.`);
   }
@@ -333,6 +350,7 @@ export async function runEdgelmSmoketestFlow(ctx) {
         pollMs,
         timeoutMs,
         flowName: 'Edge Lifecycle Management upgrade',
+        log,
       });
       log?.(`Edge Lifecycle Management upgraded to ${elmTarget}.`);
     }
@@ -358,6 +376,7 @@ export async function runEdgelmSmoketestFlow(ctx) {
         pollMs,
         timeoutMs,
         flowName: 'Reference application upgrade',
+        log,
       });
       log?.(`Reference application ${refApp.deploymentName} upgraded to ${appTarget}.`);
     }
@@ -402,6 +421,9 @@ export async function runEdgelmSmoketestFlow(ctx) {
     pollMs,
     timeoutMs,
     flowName: 'Disable Monitoring & Logging',
+    requireTransition: true,
+    transitionGraceMs: ctx.transitionGraceMs,
+    log,
   });
   await withLogin(
     page,
@@ -431,6 +453,9 @@ export async function runEdgelmSmoketestFlow(ctx) {
     pollMs,
     timeoutMs,
     flowName: 'Re-enable Monitoring & Logging',
+    requireTransition: true,
+    transitionGraceMs: ctx.transitionGraceMs,
+    log,
   });
   await withLogin(
     page,
@@ -466,6 +491,9 @@ export async function runEdgelmSmoketestFlow(ctx) {
     pollMs,
     timeoutMs,
     flowName: 'Apply Configuration labels and annotations',
+    requireTransition: true,
+    transitionGraceMs: ctx.transitionGraceMs,
+    log,
   });
   await waitForCheck(
     () => targetClient.verifyNamespaceLabelsAndAnnotations({
@@ -581,6 +609,7 @@ export async function runEdgelmTeardownFlow(ctx) {
         timeoutMs,
         flowName: 'Reference application deletion',
         expectAbsent: true,
+        log,
       });
     }
   }
