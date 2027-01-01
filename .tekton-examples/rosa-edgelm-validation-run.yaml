@@ -68,7 +68,7 @@ spec:
     - name: sapBrowserAutoApprove
       value: "true"
     - name: sapBrowserSlackNotify
-      value: "false"
+      value: "true"
     - name: sapRefAppSolution
       value: "EdgeLM Ref App Base (dev)"
     - name: sapRefAppDeploymentName
