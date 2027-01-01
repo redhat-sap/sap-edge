@@ -4320,7 +4320,121 @@ test('modifyElmMonitoringAndLogging waits for Solution Properties and busy indic
 
     await page.goto('https://elm.example.test/#/clusters/42', { waitUntil: 'domcontentloaded' });
     await elmPages.modifyElmMonitoringAndLogging(page, { enabled: false, log: (m) => logs.push(m) });
-    assert.ok(logs.some((m) => m.includes('Modify Configuration API response: HTTP 200 (keys: components).')));
+    assert.ok(logs.some((m) => m.includes('Modify Configuration API response: HTTP 200 (keys: components, components: 1).')));
+    assert.ok(logs.some((m) => m.includes('Modification of configuration started')));
+  } finally {
+    await page.close();
+  }
+});
+
+test('modifyElmMonitoringAndLogging waits for requestUpdate metadata response before toggling', async () => {
+  const page = await browser.newPage();
+  const logs = [];
+  try {
+    await page.route('https://elm.example.test/**', async (route) => {
+      const req = route.request();
+      const url = req.url();
+      if (req.method() === 'GET' && /\/api\/v1\/instances\/42(?:\?|$)/.test(url)) {
+        await new Promise((r) => setTimeout(r, 50));
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ id: 42, name: 'Edge Lifecycle Management', solutionId: 200001, solutionVersionId: 10797 }),
+        });
+      }
+      if (req.method() === 'GET' && /\/api\/v1\/instances\/42\/requestUpdate\/200001\/version\/10797/.test(url)) {
+        await new Promise((r) => setTimeout(r, 400));
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            solutionVersion: {
+              components: [{ name: 'Edge Connector Service' }, { name: 'Image Replication Service' }, { name: 'Generic Helm Operator' }],
+            },
+          }),
+        });
+      }
+      if (req.method() === 'PUT' && url.includes('/api/v1/instances/42')) {
+        const payload = JSON.parse(req.postData() || '{}');
+        if (!Array.isArray(payload.components) || payload.components.length === 0) {
+          return route.fulfill({
+            status: 400,
+            contentType: 'application/json',
+            body: JSON.stringify({ message: "Neither 'parameters' nor 'components' provided" }),
+          });
+        }
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ status: 'started' }),
+        });
+      }
+      return route.fulfill({
+        contentType: 'text/html',
+        body: `
+          <table role="grid" aria-label="All Deployments">
+            <tbody>
+              <tr>
+                <td>Edge Lifecycle Management</td><td>1.66.0</td>
+                <td><button title="Operations" onclick="document.getElementById('menu').style.display='block'">...</button></td>
+              </tr>
+            </tbody>
+          </table>
+          <div id="menu" class="sapUiMnu" role="menu" style="display:none">
+            <div role="menuitem" class="sapUiMnuItm" onclick="openDlg()">Modify Configuration</div>
+          </div>
+          <div id="dlg1" role="dialog" style="display:none">
+            <input type="text" id="ver" value="1.66.0-rc.3" />
+            <label><input type="checkbox" id="mon-cb" checked onchange="onToggle()" />Monitoring and Logging</label>
+            <div id="props">Solution Properties</div>
+            <button id="modify-btn" onclick="document.getElementById('dlg2').style.display='block'">Modify</button>
+          </div>
+          <div id="dlg2" role="alertdialog" class="sapMMessageBox" style="display:none">
+            <button onclick="confirmMod()">Modify</button>
+          </div>
+          <div id="toast" class="sapMMessageToast" style="display:none"></div>
+          <script>
+            let loadedComponents = [];
+            function onToggle() {
+              if (loadedComponents.length === 0) {
+                window.__toggledEarly = true;
+              }
+            }
+            async function openDlg() {
+              document.getElementById('menu').style.display = 'none';
+              document.getElementById('dlg1').style.display = 'block';
+              await fetch('/api/v1/instances/42');
+              const res = await fetch('/api/v1/instances/42/requestUpdate/200001/version/10797');
+              const data = await res.json();
+              loadedComponents = data.solutionVersion.components;
+            }
+            async function confirmMod() {
+              document.getElementById('dlg2').style.display = 'none';
+              const body = {
+                name: 'Edge Lifecycle Management',
+                components: window.__toggledEarly ? [] : loadedComponents,
+              };
+              const res = await fetch('/api/v1/instances/42', {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body),
+              });
+              if (res.ok) {
+                const toast = document.getElementById('toast');
+                toast.textContent = 'Modification of configuration started';
+                toast.style.display = 'block';
+                document.getElementById('dlg1').style.display = 'none';
+              }
+            }
+          </script>
+        `,
+      });
+    });
+
+    await page.goto('https://elm.example.test/#/clusters/42', { waitUntil: 'domcontentloaded' });
+    await elmPages.modifyElmMonitoringAndLogging(page, { enabled: false, log: (m) => logs.push(m) });
+    assert.ok(logs.some((m) => m.includes('Modify Configuration metadata loaded (requestUpdate HTTP 200).')));
+    assert.ok(logs.some((m) => m.includes('Modify Configuration API response: HTTP 200 (keys: name,components, components: 3).')));
     assert.ok(logs.some((m) => m.includes('Modification of configuration started')));
   } finally {
     await page.close();
