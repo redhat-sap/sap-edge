@@ -1408,6 +1408,15 @@ export const elmPages = {
   },
 
   async checkMonitoringQuickLinks(page, { expectAvailable, checkDashboards = false, log }) {
+    const isMockPage = page.url().startsWith('about:');
+    if (!isMockPage) {
+      const headerReady = await page.getByText(/Quick Links:/i).first()
+        .waitFor({ state: 'visible', timeout: 20000 })
+        .then(() => true, () => false);
+      if (!headerReady) {
+        throw new SetupError('Quick Links section is not visible yet.');
+      }
+    }
     const monitoringLink = page.getByRole('link', { name: 'Monitoring', exact: true }).first();
     const loggingLink = page.getByRole('link', { name: 'Logging', exact: true }).first();
     const notAvailable = page.getByText('Not Available', { exact: true }).first();
@@ -1501,17 +1510,36 @@ export const elmPages = {
       await page.waitForTimeout(250);
     }
 
+    const visibleDialogs = page.locator('dialog:visible, [role="dialog"]:visible, [role="alertdialog"]:visible, .sapMDialog:visible');
+    const beforeDialogCount = await visibleDialogs.count();
     await saveBtn.click();
-    const confirmBtn = page.locator('dialog:visible, [role="dialog"]:visible, [role="alertdialog"]:visible, .sapMDialog:visible')
-      .getByRole('button', { name: /^(Yes|OK|Confirm)$/i }).first();
-    const shown = await confirmBtn.waitFor({ state: 'visible', timeout: isMockPage ? 1000 : 5000 }).then(() => true, () => false);
-    if (shown) {
-      await confirmBtn.click();
+
+    // Live ELM opens a second confirmation MessageBox whose primary button is also labeled "Modify".
+    const alertDialog = page.locator('[role="alertdialog"]:visible, .sapMMessageBox:visible').last();
+    const confirmDeadline = Date.now() + (isMockPage ? 1000 : 5000);
+    for (;;) {
+      const hasAlert = (await alertDialog.count()) > 0;
+      const currentCount = await visibleDialogs.count();
+      const confirmScope = hasAlert
+        ? alertDialog
+        : (currentCount > beforeDialogCount ? visibleDialogs.last() : null);
+      if (confirmScope) {
+        const confirmBtn = confirmScope.getByRole('button', { name: /^(Modify|Yes|OK|Confirm)$/i }).first();
+        if (await confirmBtn.isVisible().catch(() => false)) {
+          await confirmBtn.click();
+          log?.('Confirmed Modify Configuration dialog.');
+          break;
+        }
+      } else if (isMockPage) {
+        break;
+      }
+      if (Date.now() >= confirmDeadline) break;
+      await page.waitForTimeout(100);
     }
     if (!isMockPage) {
       const closed = await saveBtn.waitFor({ state: 'hidden', timeout: 15000 }).then(() => true, () => false);
       if (!closed) {
-        log?.('Warning: Modify Configuration dialog did not close within 15s after clicking Modify.');
+        throw new SetupError('Modify Configuration dialog did not close after clicking Modify.');
       }
     }
     log?.(`Submitted Modify Edge Lifecycle Management (Monitoring & Logging: ${enabled ? 'enabled' : 'disabled'}).`);
