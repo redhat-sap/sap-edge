@@ -340,28 +340,41 @@ export async function selectDropdownOption(page, trigger, value, { notOfferedMes
   await clickDropdownOption(page, dropdown, value, { notOfferedMessage });
 }
 
-async function clickDeploymentOperation(page, deployment, menuItemText, { optional = false } = {}) {
+async function clickDeploymentOperation(page, deployment, menuItemText, { optional = false, log } = {}) {
   const table = page.getByRole('grid', { name: 'All Deployments', exact: true });
   const deploymentCell = table.getByText(deployment, { exact: true }).first();
   await deploymentCell.waitFor({ state: 'visible' });
 
-  // Ignore stale hidden #sap-ui-static popovers left over from earlier Operations opens.
-  const menuItem = page.getByText(menuItemText, { exact: true }).filter({ visible: true }).first();
-  const anyMenuItem = page.locator('[role="menuitem"], .sapUiMnuItm').filter({ visible: true }).first();
+  // Scope menu detection to visible popup/menu containers so non-menu elements
+  // (such as FLP sidebar navigation [role="menuitem"]) cannot satisfy menuOpened,
+  // and prefer .last() so newly appended #sap-ui-static menus win over stale ones.
+  const openMenu = page.locator('[role="menu"], .sapUiMnu, .sapMPopover').filter({ visible: true });
+  const menuItem = openMenu.getByRole('menuitem', { name: menuItemText, exact: true }).filter({ visible: true })
+    .or(openMenu.getByText(menuItemText, { exact: true }).filter({ visible: true }))
+    .or(page.getByText(menuItemText, { exact: true }).filter({ visible: true }))
+    .last();
+  const anyMenuItem = openMenu.locator('[role="menuitem"], .sapUiMnuItm').filter({ visible: true }).first();
 
   for (let attempt = 0; attempt < 3; attempt++) {
     const row = table.locator('tr, [role="row"]').filter({ has: page.getByText(deployment, { exact: true }) }).first();
+    const pageOps = page.getByRole('button', { name: 'Operations', exact: true })
+      .or(page.getByLabel('Operations', { exact: true }))
+      .or(page.locator('button[title="Operations"]'))
+      .first();
     if (await row.count() > 0) {
-      const rowOps = row.getByLabel('Operations', { exact: true }).first();
+      const rowOps = row.getByRole('button', { name: 'Operations', exact: true })
+        .or(row.getByLabel('Operations', { exact: true }))
+        .or(row.locator('button[title="Operations"]'))
+        .first();
       if (await rowOps.count() > 0) {
         await rowOps.click();
       } else {
         await deploymentCell.click();
-        await page.getByLabel('Operations', { exact: true }).first().click();
+        await pageOps.click();
       }
     } else {
       await deploymentCell.click();
-      await page.getByLabel('Operations', { exact: true }).first().click();
+      await pageOps.click();
     }
 
     if (!optional) {
@@ -373,13 +386,17 @@ async function clickDeploymentOperation(page, deployment, menuItemText, { option
       continue;
     }
 
-    const menuOpened = await menuItem.or(anyMenuItem)
+    const menuOpened = await menuItem.or(anyMenuItem).first()
       .waitFor({ state: 'visible', timeout: 5000 })
       .then(() => true)
       .catch(() => false);
     if (!menuOpened) continue;
 
-    const visibleCount = await menuItem.count();
+    let visibleCount = await menuItem.count();
+    if (visibleCount === 0) {
+      await page.waitForTimeout(200);
+      visibleCount = await menuItem.count();
+    }
     const enabled = visibleCount > 0 && await menuItem.evaluate((el) => {
       const item = el.closest('[role="menuitem"], .sapUiMnuItm') || el;
       return item.getAttribute('aria-disabled') !== 'true'
@@ -390,6 +407,11 @@ async function clickDeploymentOperation(page, deployment, menuItemText, { option
     if (enabled) {
       await menuItem.click();
       return true;
+    }
+    if (log) {
+      const items = await openMenu.locator('[role="menuitem"], .sapUiMnuItm').filter({ visible: true }).allInnerTexts().catch(() => []);
+      const labels = items.map((t) => t.replace(/\s+/g, ' ').trim()).filter(Boolean).slice(0, 8);
+      log(`Operations menu for ${deployment} did not offer enabled "${menuItemText}" (visible items: ${labels.join(', ') || 'none'}).`);
     }
     await page.keyboard.press('Escape').catch(() => {});
     return false;
@@ -1036,7 +1058,7 @@ export const elmPages = {
       }
     }
 
-    const opened = await clickDeploymentOperation(page, deployment, 'Upgrade', { optional: true });
+    const opened = await clickDeploymentOperation(page, deployment, 'Upgrade', { optional: true, log });
     if (!opened) {
       log?.(`ELM offers no enabled Upgrade action for EIC deployment ${deployment}; skipping upgrade.`);
       return null;
@@ -1428,6 +1450,7 @@ export const elmPages = {
           results.push({ label, opened: true });
         } finally {
           await popup.close().catch(() => {});
+          await page.bringToFront?.().catch(() => {});
         }
       }
       return { available: true, dashboards: results };
@@ -1438,10 +1461,10 @@ export const elmPages = {
 
   async modifyElmMonitoringAndLogging(page, { enabled, log }) {
     const isMockPage = page.url().startsWith('about:');
-    const opened = (await clickDeploymentOperation(page, 'Edge Lifecycle Management', 'Modify Configuration', { optional: true }))
-      || (await clickDeploymentOperation(page, 'Edge Lifecycle Management', 'Modify', { optional: true }));
+    const opened = (await clickDeploymentOperation(page, 'Edge Lifecycle Management', 'Modify Configuration', { optional: true, log }))
+      || (await clickDeploymentOperation(page, 'Edge Lifecycle Management', 'Modify', { optional: true, log }));
     if (!opened) {
-      await clickDeploymentOperation(page, 'Edge Lifecycle Management', 'Edit');
+      await clickDeploymentOperation(page, 'Edge Lifecycle Management', 'Edit', { log });
     }
 
     const checkbox = await resolveLabeledCheckbox(page, 'Monitoring');

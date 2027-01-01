@@ -3810,3 +3810,79 @@ test('openEdgeNode clicks Edge Lifecycle Management tile if called from #Shell-h
     await page.close();
   }
 });
+
+test('modifyElmMonitoringAndLogging handles title-only Operations button, stray sidebar menuitem, swallowed click, and stale menu', async () => {
+  const page = await browser.newPage();
+  const logs = [];
+  try {
+    await page.setContent(`
+      <nav aria-label="Primary Navigation">
+        <div role="menuitem">Stray Nav Item</div>
+      </nav>
+      <table role="grid" aria-label="All Deployments">
+        <tbody>
+          <tr>
+            <td>Edge Lifecycle Management</td><td>1.66.0</td>
+            <td><button id="ops-btn" title="Operations" aria-haspopup="menu">...</button></td>
+          </tr>
+        </tbody>
+      </table>
+      <div id="sap-ui-static">
+        <div id="stale-menu" class="sapUiMnu" role="menu" style="display:none">
+          <div role="menuitem" class="sapUiMnuItm" aria-disabled="true">Modify Configuration</div>
+        </div>
+      </div>
+      <div id="mod" style="display:none">
+        <label><input type="checkbox" id="mon" checked />Monitoring and Logging</label>
+        <button onclick="document.getElementById('state').textContent=String(document.getElementById('mon').checked);document.getElementById('mod').style.display='none'">Modify</button>
+      </div>
+      <div id="state"></div>
+      <script>
+        let clicks = 0;
+        document.getElementById('ops-btn').onclick = () => {
+          clicks += 1;
+          if (clicks === 1) return; // Simulate first click swallowed after tab focus return
+          const m = document.createElement('div');
+          m.className = 'sapUiMnu';
+          m.setAttribute('role', 'menu');
+          m.innerHTML = '<div role="menuitem" class="sapUiMnuItm" id="live-mod">Modify Configuration</div>';
+          document.getElementById('sap-ui-static').appendChild(m);
+          document.getElementById('live-mod').onclick = () => {
+            document.getElementById('mod').style.display = 'block';
+            m.remove();
+          };
+        };
+      </script>
+    `);
+    await elmPages.modifyElmMonitoringAndLogging(page, { enabled: false, log: (m) => logs.push(m) });
+    assert.equal(await page.locator('#state').innerText(), 'false');
+    assert.equal(logs.some((m) => m.includes('did not offer enabled')), false);
+
+    // Also verify diagnostic logging when an optional menu item is disabled.
+    await page.setContent(`
+      <table role="grid" aria-label="All Deployments">
+        <tbody>
+          <tr>
+            <td>demo-app</td><td>4.3.0</td><td>Last Operation Status: Successful</td>
+            <td><button title="Operations" onclick="document.getElementById('m').style.display='block'">...</button></td>
+          </tr>
+        </tbody>
+      </table>
+      <div id="m" class="sapUiMnu" role="menu" style="display:none">
+        <div role="menuitem" class="sapUiMnuItm">Modify Configuration</div>
+        <div role="menuitem" class="sapUiMnuItm sapUiMnuItmDsbl" aria-disabled="true">Upgrade</div>
+        <div role="menuitem" class="sapUiMnuItm">Delete</div>
+      </div>
+    `);
+    const result = await elmPages.upgradeEic(page, {
+      clusterName: 'demo-elm',
+      deployment: 'demo-app',
+      version: 'auto',
+      log: (m) => logs.push(m),
+    });
+    assert.equal(result, null);
+    assert.ok(logs.some((m) => m.includes('did not offer enabled "Upgrade"') && m.includes('Modify Configuration')));
+  } finally {
+    await page.close();
+  }
+});
