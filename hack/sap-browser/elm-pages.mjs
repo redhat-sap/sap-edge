@@ -100,14 +100,14 @@ export function compareReleaseVersions(a, b) {
  * Locate a checkbox by accessible name, falling back to the first UI5 checkbox
  * following a separate label/bdi element with matching text.
  */
-async function resolveLabeledCheckbox(page, labelText) {
-  const byRole = page.getByRole('checkbox', { name: new RegExp(labelText, 'i') });
+async function resolveLabeledCheckbox(scope, labelText, { allowFallbackFirst = true } = {}) {
+  const byRole = scope.getByRole('checkbox', { name: new RegExp(labelText, 'i') });
   if (await byRole.count() > 0) {
     return byRole.first();
   }
   // In SAP UI5 forms where a separate sap.m.Label sits next to an unnamed sap.m.CheckBox,
   // find the first role="checkbox" (or input[type="checkbox"]) following the label in DOM order.
-  const label = page.locator('bdi, label').filter({ hasText: new RegExp(labelText, 'i') }).first();
+  const label = scope.locator('bdi, label').filter({ hasText: new RegExp(labelText, 'i') }).first();
   if (await label.count() > 0) {
     const followingRole = label.locator('xpath=following::*[@role="checkbox"][1]');
     if (await followingRole.count() > 0) {
@@ -118,7 +118,10 @@ async function resolveLabeledCheckbox(page, labelText) {
       return followingInput;
     }
   }
-  return page.getByRole('checkbox').first();
+  if (!allowFallbackFirst) {
+    throw new SetupError(`Checkbox "${labelText}" was not found.`);
+  }
+  return scope.getByRole('checkbox').first();
 }
 
 // UI5 sometimes renders the label in a separate form cell without a "for"
@@ -1467,12 +1470,22 @@ export const elmPages = {
       await clickDeploymentOperation(page, 'Edge Lifecycle Management', 'Edit', { log });
     }
 
-    const checkbox = await resolveLabeledCheckbox(page, 'Monitoring');
-    await checkbox.waitFor({ state: 'visible', timeout: isMockPage ? 3000 : 30000 });
+    const waitTimeout = isMockPage ? 3000 : 30000;
+    const dialog = page.locator('dialog:visible, [role="dialog"]:visible, .sapMDialog:visible').last();
+    const monByRole = page.getByRole('checkbox', { name: /Monitoring/i }).first();
+    const monByLabel = page.locator('bdi, label').filter({ hasText: /Monitoring/i }).first();
+    await dialog.or(monByRole).or(monByLabel).first().waitFor({ state: 'visible', timeout: waitTimeout });
+    const scope = (await dialog.count()) > 0 ? dialog : page;
+    await scope.getByRole('checkbox', { name: /Monitoring/i })
+      .or(scope.locator('bdi, label').filter({ hasText: /Monitoring/i }))
+      .first()
+      .waitFor({ state: 'visible', timeout: waitTimeout });
+    const checkbox = await resolveLabeledCheckbox(scope, 'Monitoring', { allowFallbackFirst: false });
+    await checkbox.waitFor({ state: 'visible', timeout: waitTimeout });
     await setBoxState(page, checkbox, 'Monitoring and Logging', Boolean(enabled));
 
-    const nextBtn = page.getByRole('button', { name: 'Next Step', exact: true }).first();
-    const saveBtn = page.getByRole('button', { name: /^(Modify|Save)$/i }).first();
+    const nextBtn = scope.getByRole('button', { name: 'Next Step', exact: true }).first();
+    const saveBtn = scope.getByRole('button', { name: /^(Modify|Save)$/i }).first();
     for (let step = 0; step < 5; step += 1) {
       const saveReady = (await saveBtn.isVisible().catch(() => false))
         && (await saveBtn.isEnabled().catch(() => false));
@@ -1489,14 +1502,17 @@ export const elmPages = {
     }
 
     await saveBtn.click();
-    const yesBtn = page.locator('dialog:visible, [role="dialog"]:visible, [role="alertdialog"]:visible, .sapMDialog:visible')
-      .getByRole('button', { name: 'Yes', exact: true }).first();
-    const shown = await yesBtn.waitFor({ state: 'visible', timeout: isMockPage ? 1000 : 5000 }).then(() => true, () => false);
+    const confirmBtn = page.locator('dialog:visible, [role="dialog"]:visible, [role="alertdialog"]:visible, .sapMDialog:visible')
+      .getByRole('button', { name: /^(Yes|OK|Confirm)$/i }).first();
+    const shown = await confirmBtn.waitFor({ state: 'visible', timeout: isMockPage ? 1000 : 5000 }).then(() => true, () => false);
     if (shown) {
-      await yesBtn.click();
+      await confirmBtn.click();
     }
     if (!isMockPage) {
-      await saveBtn.waitFor({ state: 'hidden', timeout: 15000 }).catch(() => {});
+      const closed = await saveBtn.waitFor({ state: 'hidden', timeout: 15000 }).then(() => true, () => false);
+      if (!closed) {
+        log?.('Warning: Modify Configuration dialog did not close within 15s after clicking Modify.');
+      }
     }
     log?.(`Submitted Modify Edge Lifecycle Management (Monitoring & Logging: ${enabled ? 'enabled' : 'disabled'}).`);
   },

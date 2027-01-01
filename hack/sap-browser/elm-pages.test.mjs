@@ -3886,3 +3886,51 @@ test('modifyElmMonitoringAndLogging handles title-only Operations button, stray 
     await page.close();
   }
 });
+
+test('modifyElmMonitoringAndLogging waits for async dialog and ignores background checkboxes', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.setContent(`
+      <label><input type="checkbox" id="bg-proxy" />Enable HTTP Proxy</label>
+      <table role="grid" aria-label="All Deployments">
+        <tbody>
+          <tr>
+            <td>Edge Lifecycle Management</td><td>1.66.0</td>
+            <td><button title="Operations" onclick="openMenu()">...</button></td>
+          </tr>
+        </tbody>
+      </table>
+      <div id="menu" class="sapUiMnu" role="menu" style="display:none">
+        <div role="menuitem" class="sapUiMnuItm" onclick="openDialog()">Modify Configuration</div>
+      </div>
+      <div id="dlg" role="dialog" style="display:none">
+        <div id="dlg-body">Loading...</div>
+      </div>
+      <div id="result"></div>
+      <script>
+        function openMenu() {
+          document.getElementById('menu').style.display = 'block';
+        }
+        function openDialog() {
+          document.getElementById('menu').style.display = 'none';
+          document.getElementById('dlg').style.display = 'block';
+          setTimeout(() => {
+            document.getElementById('dlg-body').innerHTML =
+              '<label><input type="checkbox" id="mon-cb" checked />Monitoring and Logging</label>' +
+              '<button onclick="submitMod()">Modify</button>';
+          }, 250);
+        }
+        function submitMod() {
+          document.getElementById('result').textContent =
+            'proxy=' + document.getElementById('bg-proxy').checked +
+            ',mon=' + document.getElementById('mon-cb').checked;
+          document.getElementById('dlg').style.display = 'none';
+        }
+      </script>
+    `);
+    await elmPages.modifyElmMonitoringAndLogging(page, { enabled: false });
+    assert.equal(await page.locator('#result').innerText(), 'proxy=false,mon=false');
+  } finally {
+    await page.close();
+  }
+});

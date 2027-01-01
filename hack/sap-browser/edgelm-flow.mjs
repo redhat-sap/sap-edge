@@ -42,7 +42,7 @@ async function pollDeployment({
   log,
 }) {
   const startTime = Date.now();
-  const effectiveGraceMs = transitionGraceMs ?? (requireTransition && pollMs >= 1000 ? Math.min(30000, Math.max(pollMs, 15000)) : 0);
+  const effectiveGraceMs = transitionGraceMs ?? (requireTransition && pollMs >= 1000 ? Math.min(60000, Math.max(pollMs * 2, 30000)) : 0);
   let sawInProgress = false;
   let lastOp = undefined;
   for (;;) {
@@ -79,7 +79,7 @@ async function pollDeployment({
   }
 }
 
-async function waitForCheck(fn, { pollMs = 10000, timeoutMs = 5 * 60 * 1000, description = 'condition', log } = {}) {
+async function waitForCheck(fn, { pollMs = 10000, timeoutMs = 5 * 60 * 1000, description = 'condition', onRetry, log } = {}) {
   const deadline = Date.now() + timeoutMs;
   let lastError;
   for (;;) {
@@ -94,6 +94,7 @@ async function waitForCheck(fn, { pollMs = 10000, timeoutMs = 5 * 60 * 1000, des
       }
       log?.(`Waiting for ${description}: ${error?.message || 'retrying'}`);
       await new Promise((resolve) => setTimeout(resolve, pollMs));
+      if (onRetry) await onRetry();
     }
   }
 }
@@ -425,11 +426,26 @@ export async function runEdgelmSmoketestFlow(ctx) {
     transitionGraceMs: ctx.transitionGraceMs,
     log,
   });
-  await withLogin(
-    page,
-    steps,
-    () => steps.checkMonitoringQuickLinks(page, { expectAvailable: false, log }),
-    { waitForLogin, reopen: reopenNode },
+  const quickLinksRetryOptions = (expectAvailable) => ({
+    pollMs: Math.min(pollMs, 15000),
+    timeoutMs: Math.min(timeoutMs, 2 * 60 * 1000),
+    description: expectAvailable ? 'Monitoring and Logging quick links visible' : 'Monitoring and Logging quick links hidden',
+    onRetry: async () => {
+      if (typeof page.reload === 'function' && !String(page.url?.() ?? '').startsWith('about:')) {
+        await withLogin(page, steps, () => page.reload({ waitUntil: 'domcontentloaded' }), { waitForLogin, reopen: reopenNode });
+      }
+    },
+    log,
+  });
+
+  await waitForCheck(
+    () => withLogin(
+      page,
+      steps,
+      () => steps.checkMonitoringQuickLinks(page, { expectAvailable: false, log }),
+      { waitForLogin, reopen: reopenNode },
+    ),
+    quickLinksRetryOptions(false),
   );
   await waitForCheck(
     () => targetClient.verifyMonitoringPvcs(mainNamespace, { expectPresent: false }),
@@ -457,11 +473,14 @@ export async function runEdgelmSmoketestFlow(ctx) {
     transitionGraceMs: ctx.transitionGraceMs,
     log,
   });
-  await withLogin(
-    page,
-    steps,
-    () => steps.checkMonitoringQuickLinks(page, { expectAvailable: true, log }),
-    { waitForLogin, reopen: reopenNode },
+  await waitForCheck(
+    () => withLogin(
+      page,
+      steps,
+      () => steps.checkMonitoringQuickLinks(page, { expectAvailable: true, log }),
+      { waitForLogin, reopen: reopenNode },
+    ),
+    quickLinksRetryOptions(true),
   );
   await waitForCheck(
     () => targetClient.verifyMonitoringPvcs(mainNamespace, { expectPresent: true }),
