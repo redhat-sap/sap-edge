@@ -4225,7 +4225,7 @@ test('modifyElmMonitoringAndLogging clicks outer sapMCb wrapper so UI5 model upd
 
     await page.goto('https://elm.example.test/#/clusters/42', { waitUntil: 'domcontentloaded' });
     await elmPages.modifyElmMonitoringAndLogging(page, { enabled: false, log: (m) => logs.push(m) });
-    assert.ok(logs.some((m) => m.includes('Modify Configuration API response: HTTP 200.')));
+    assert.ok(logs.some((m) => m.includes('Modify Configuration API response: HTTP 200')));
     assert.ok(logs.some((m) => m.includes('Modification of configuration started')));
 
     forceBadRequest = true;
@@ -4234,6 +4234,94 @@ test('modifyElmMonitoringAndLogging clicks outer sapMCb wrapper so UI5 model upd
       () => elmPages.modifyElmMonitoringAndLogging(page, { enabled: false, log: () => {} }),
       /HTTP 400/,
     );
+  } finally {
+    await page.close();
+  }
+});
+
+test('modifyElmMonitoringAndLogging waits for Solution Properties and busy indicator before toggling', async () => {
+  const page = await browser.newPage();
+  const logs = [];
+  try {
+    await page.route('https://elm.example.test/**', async (route) => {
+      const req = route.request();
+      if (req.method() === 'PUT' && req.url().includes('/api/v1/instances/42')) {
+        const payload = JSON.parse(req.postData() || '{}');
+        if (!Array.isArray(payload.components)) {
+          return route.fulfill({
+            status: 400,
+            contentType: 'application/json',
+            body: JSON.stringify({ message: "Neither 'parameters' nor 'components' provided" }),
+          });
+        }
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ status: 'started' }),
+        });
+      }
+      return route.fulfill({
+        contentType: 'text/html',
+        body: `
+          <table role="grid" aria-label="All Deployments">
+            <tbody>
+              <tr>
+                <td>Edge Lifecycle Management</td><td>1.66.0</td>
+                <td><button title="Operations" onclick="document.getElementById('menu').style.display='block'">...</button></td>
+              </tr>
+            </tbody>
+          </table>
+          <div id="menu" class="sapUiMnu" role="menu" style="display:none">
+            <div role="menuitem" class="sapUiMnuItm" onclick="openDlg()">Modify Configuration</div>
+          </div>
+          <div id="dlg1" role="dialog" style="display:none">
+            <div id="busy" class="sapUiLocalBusyIndicator">Loading...</div>
+            <input type="text" id="ver" value="1.66.0-rc.3" />
+            <label><input type="checkbox" id="mon-cb" checked />Monitoring and Logging</label>
+            <div id="props" style="display:none">Solution Properties</div>
+            <button id="modify-btn" onclick="document.getElementById('dlg2').style.display='block'">Modify</button>
+          </div>
+          <div id="dlg2" role="alertdialog" class="sapMMessageBox" style="display:none">
+            <button onclick="confirmMod()">Modify</button>
+          </div>
+          <div id="toast" class="sapMMessageToast" style="display:none"></div>
+          <script>
+            let componentsLoaded = false;
+            function openDlg() {
+              document.getElementById('menu').style.display = 'none';
+              document.getElementById('dlg1').style.display = 'block';
+              setTimeout(() => {
+                document.getElementById('busy').remove();
+                document.getElementById('props').style.display = 'block';
+                componentsLoaded = true;
+              }, 350);
+            }
+            async function confirmMod() {
+              document.getElementById('dlg2').style.display = 'none';
+              const body = componentsLoaded
+                ? { components: [{ name: 'monitoring', enabled: document.getElementById('mon-cb').checked }] }
+                : {};
+              const res = await fetch('/api/v1/instances/42', {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body),
+              });
+              if (res.ok) {
+                const toast = document.getElementById('toast');
+                toast.textContent = 'Modification of configuration started';
+                toast.style.display = 'block';
+                document.getElementById('dlg1').style.display = 'none';
+              }
+            }
+          </script>
+        `,
+      });
+    });
+
+    await page.goto('https://elm.example.test/#/clusters/42', { waitUntil: 'domcontentloaded' });
+    await elmPages.modifyElmMonitoringAndLogging(page, { enabled: false, log: (m) => logs.push(m) });
+    assert.ok(logs.some((m) => m.includes('Modify Configuration API response: HTTP 200 (keys: components).')));
+    assert.ok(logs.some((m) => m.includes('Modification of configuration started')));
   } finally {
     await page.close();
   }

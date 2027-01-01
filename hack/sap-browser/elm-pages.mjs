@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 SAP edge team
 // SPDX-License-Identifier: Apache-2.0
+// cspell:words networkidle
 
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -1499,8 +1500,8 @@ export const elmPages = {
     const checkbox = hasUi5Wrapper ? ui5Checkbox : rawCheckbox;
     await checkbox.waitFor({ state: 'visible', timeout: waitTimeout });
 
-    // On live UI5, Modify Configuration can render with the checkbox initially unchecked
-    // before the async deployment properties response binds the current state.
+    // On live UI5, Modify Configuration renders Version and the checkbox immediately
+    // while asynchronously fetching components and Solution Properties behind a busy spinner.
     if (!isMockPage) {
       const formInputs = scope.locator('input[type="text"], input:not([type])');
       const loadDeadline = Date.now() + 10000;
@@ -1511,6 +1512,18 @@ export const elmPages = {
         if (hasPopulated) break;
         await page.waitForTimeout(150);
       }
+      const busyIndicators = scope.locator('.sapUiLocalBusyIndicator')
+        .or(page.locator('#sap-ui-static .sapUiLocalBusyIndicator'))
+        .filter({ visible: true });
+      const busyDeadline = Date.now() + 15000;
+      while (Date.now() < busyDeadline) {
+        if ((await busyIndicators.count().catch(() => 0)) === 0) break;
+        await page.waitForTimeout(150);
+      }
+      await scope.getByText(/Solution Properties/i).first()
+        .waitFor({ state: 'visible', timeout: 5000 })
+        .catch(() => {});
+      await page.waitForLoadState?.('networkidle', { timeout: 5000 }).catch(() => {});
       const settleDeadline = Date.now() + 5000;
       while (Date.now() < settleDeadline) {
         if ((await checkbox.isChecked().catch(() => targetEnabled)) !== targetEnabled) break;
@@ -1663,10 +1676,28 @@ export const elmPages = {
       await page.waitForTimeout(100);
     }
 
-    const putResponse = await putResponsePromise;
+    let putResponse = null;
+    if (!isMockPage) {
+      const dialogClosedGrace = saveBtn.waitFor({ state: 'hidden', timeout: 15000 })
+        .then(() => page.waitForTimeout(1500))
+        .then(() => null)
+        .catch(() => null);
+      putResponse = await Promise.race([putResponsePromise, dialogClosedGrace]);
+    } else {
+      putResponse = await putResponsePromise;
+    }
     if (putResponse) {
       const status = putResponse.status();
-      log?.(`Modify Configuration API response: HTTP ${status}.`);
+      let reqKeys = '';
+      try {
+        const parsed = JSON.parse(putResponse.request().postData() || '{}');
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          reqKeys = Object.keys(parsed).slice(0, 12).join(',');
+        }
+      } catch {
+        // Ignore non-JSON request bodies.
+      }
+      log?.(`Modify Configuration API response: HTTP ${status}${reqKeys ? ` (keys: ${reqKeys})` : ''}.`);
       if (status >= 400) {
         const rawToast = await page.locator('.sapMMessageToast:visible, [role="alert"]:visible, .sapMMessageBox:visible')
           .first()
