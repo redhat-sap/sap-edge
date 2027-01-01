@@ -82,7 +82,7 @@ export function edgelmPipelineOptions(env) {
     clusterName: env.CLUSTER_NAME,
     mainNamespace,
     kubeconfigSecretName,
-    s3Prefix: '',
+    s3Prefix: `edgelm/${env.CLUSTER_NAME}/`,
     highAvailability: flag(env, 'HIGH_AVAILABILITY'),
     skipTeardown: flag(env, 'SKIP_TEARDOWN'),
     autoApprove: flag(env, 'SAP_BROWSER_AUTO_APPROVE', 'true'),

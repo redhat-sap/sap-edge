@@ -698,8 +698,9 @@ export const elmPages = {
       );
       await page.getByRole('button', { name: 'Next Step', exact: true }).click();
     }
-    await page.getByLabel('Browse or drop a file', { exact: true }).getByTitle('Browse or drop a file', { exact: true }).click();
-    await page.getByRole('button', { name: 'Kubeconfig File', exact: true }).setInputFiles(kubeconfigFile);
+    await passwordBox.waitFor({ state: 'visible' });
+    await page.locator('input[type="file"]').first().waitFor({ state: 'attached' });
+    await setLabeledFileInput(page, /^Kubeconfig File/i, kubeconfigFile, 'first');
     await passwordBox.fill(password);
     const [download] = await Promise.all([
       page.waitForEvent('download'),

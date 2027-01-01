@@ -3472,3 +3472,50 @@ test('extractElmNodeId and edgeNodeElmId support standalone and Fiori Launchpad 
     await page.close();
   }
 });
+
+test('setUpCloudConnector uploads kubeconfig on standard UI5 Upload layout without dropzone wrapper', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  const dir = await mkdtemp(join(tmpdir(), 'cloud-connector-upload-layout-'));
+  const kubeconfigFile = join(dir, 'target-kubeconfig.yaml');
+  await writeFile(kubeconfigFile, 'fake-kubeconfig\n');
+  try {
+    await page.setContent(`
+      <div>
+        <label><bdi>Kubeconfig File</bdi></label>
+        <input type="file" id="kube-file" />
+        <button type="button">Upload</button>
+      </div>
+      <label>Context Password<input id="password" type="password"></label>
+      <button id="download-btn">Download Bootstrapping File</button>
+      <output id="kube-name"></output>
+      <script>
+        document.getElementById('kube-file').addEventListener('change', (e) => {
+          if (e.target.files?.[0]) document.getElementById('kube-name').textContent = e.target.files[0].name;
+        });
+        document.getElementById('download-btn').onclick = () => {
+          const a = document.createElement('a');
+          a.href = 'data:application/octet-stream;base64,' + btoa('context-cfg-upload-layout');
+          a.download = 'context.cfg';
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+        };
+      </script>
+    `);
+
+    const contextPath = await elmPages.setUpCloudConnector(page, {
+      clusterName: 'demo-elm',
+      kubeconfigFile,
+      password: 'layout-password',
+      dir,
+    });
+    assert.match(contextPath, /context\.cfg$/);
+    assert.equal(await readFile(contextPath, 'utf8'), 'context-cfg-upload-layout');
+    assert.equal(await page.locator('#kube-name').innerText(), 'target-kubeconfig.yaml');
+    assert.equal(await page.locator('#password').inputValue(), 'layout-password');
+  } finally {
+    await page.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
