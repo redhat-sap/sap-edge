@@ -1356,7 +1356,65 @@ test('init_answers_live_roks_scc_prompt_and_ignores_liner_redraws', async () => 
       log: () => {},
     });
 
-    assert.deepEqual(written, ['secret', '4', 'yes', '2', 'n', '3']);
+    assert.deepEqual(written, ['secret', '4', 'y', '2', 'n', '3']);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
+test('init_skips_bare_redraw_copies_and_retries_invalid_yes_no_once', async () => {
+  const folder = await mkdtemp(join(tmpdir(), 'elm-roks-retry-'));
+  try {
+    const written = [];
+    const fakeSpawn = () => {
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.kill = () => {};
+      const emit = (text) => child.stdout.emit('data', Buffer.from(text));
+      child.stdin = new Writable({
+        write(chunk, _enc, cb) {
+          written.push(chunk.toString('utf8').trim());
+          setImmediate(() => {
+            if (written.length === 1) {
+              emit('Select the Kubernetes Provider\n   1. EKS\n > 4. Red Hat OpenShift\n  possible values [1,2...6]: ');
+            } else if (written.length === 2) {
+              // Emit a bare redraw separately so it remains in pending before the next menu.
+              emit('\r  possible values [1,2...6]: 4\r\n');
+              emit('Storage Class for Monitoring\n   1. gp2\n > 2. default-sc (default)\n   3. sc3\n   4. sc4\n   5. sc5\n   6. sc6\n  possible values [1,2...6]: ');
+            } else if (written.length === 3) {
+              emit('Approve OpenShift privileges\n   Do you allow the usage of the privileged SCC?: n\nChoose action (Back [Ctrl+B], Help [F1])\n  possible values [yes(y)/no(n)]: ');
+            } else if (written.length === 4) {
+              // First invalid option should retry once with "yes".
+              emit('invalid option\n\n   Do you allow the usage of the privileged SCC?: n\nChoose action (Back [Ctrl+B], Help [F1])\n  possible values [yes(y)/no(n)]: ');
+            } else if (written.length === 5) {
+              // A second invalid option must not loop infinitely.
+              emit('invalid option\n\n   Do you allow the usage of the privileged SCC?: n\nChoose action (Back [Ctrl+B], Help [F1])\n  possible values [yes(y)/no(n)]: ');
+              emit('elm init succeeded\n  1. Fill\n  2. Analytics\n  3. No feedback\n  possible values [1,2,3]: ');
+            } else {
+              child.emit('exit', 0, null);
+              child.emit('close', 0, null);
+            }
+          });
+          cb();
+        },
+      });
+      setImmediate(() => emit('  Enter Context Password: '));
+      return child;
+    };
+
+    await runElmInit({
+      elmPath: '/fake/elm',
+      contextFile: '/fake/context.cfg',
+      password: 'secret',
+      cwd: folder,
+      timeoutMs: 5000,
+      platform: 'linux',
+      spawnImpl: fakeSpawn,
+      log: () => {},
+    });
+
+    assert.deepEqual(written, ['secret', '4', '2', 'y', 'yes', '3']);
   } finally {
     await rm(folder, { recursive: true, force: true });
   }

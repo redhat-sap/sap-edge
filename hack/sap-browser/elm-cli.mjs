@@ -57,7 +57,7 @@ function pickDefaultMenuChoice(output) {
   return defaultChoice ?? pointerChoice ?? '1';
 }
 
-function matchDynamicPrompt(pending, fullCleanOutput, answers) {
+function matchDynamicPrompt(pending, fullCleanOutput, answers, { yesNoRetry = false } = {}) {
   // Check exact configured prompts first when custom answers are passed.
   if (answers !== ELM_INIT_ANSWERS) {
     for (const [promptText, answer] of Object.entries(answers)) {
@@ -82,22 +82,43 @@ function matchDynamicPrompt(pending, fullCleanOutput, answers) {
   }
 
   // 2. Non-restricted OpenShift privileged SCC approval prompts.
-  const yesNoMatch = pending.match(/possible values \[(yes\(y\)\/no\(n\)|yes,no|yes\/no|y,n|y\/n)\]:|\((yes\/no)\)|\[(y\/n)\]/i);
-  if (yesNoMatch && /(?:\?|allow|approve|privileged|confirm)/i.test(pending.slice(0, yesNoMatch.index))) {
+  const yesNoPattern = /possible values \[(yes\(y\)\/no\(n\)|yes,no|yes\/no|y,n|y\/n)\]:|\((yes\/no)\)|\[(y\/n)\]/gi;
+  let prevYesNoEnd = 0;
+  for (const yesNoMatch of pending.matchAll(yesNoPattern)) {
+    const segment = pending.slice(prevYesNoEnd, yesNoMatch.index);
+    const advanceTo = yesNoMatch.index + yesNoMatch[0].length;
+    prevYesNoEnd = advanceTo;
+    if (!/(?:\?|allow|approve|privileged|confirm)/i.test(segment)) {
+      continue;
+    }
     const token = (yesNoMatch[1] || yesNoMatch[2] || yesNoMatch[3] || '').toLowerCase();
+    if (token === 'yes(y)/no(n)') {
+      const sawInvalid = /invalid option/i.test(segment);
+      if (sawInvalid && yesNoRetry) {
+        continue;
+      }
+      return {
+        key: 'yes-no',
+        response: sawInvalid ? 'yes' : 'y',
+        isRetry: sawInvalid,
+        advanceTo,
+      };
+    }
     const response = token.startsWith('yes') ? 'yes' : 'y';
     return {
       key: 'yes-no',
       response,
-      advanceTo: yesNoMatch.index + yesNoMatch[0].length,
+      advanceTo,
     };
   }
 
   // 3. Classify any numbered menu by its content rather than its option count.
-  const listPromptMatch = pending.match(/possible values \[\d+(?:,\d+)*(?:\.\.\.\d+)?\]:/);
-  if (listPromptMatch) {
-    const menuText = pending.slice(0, listPromptMatch.index);
+  const listPromptPattern = /possible values \[\d+(?:,\d+)*(?:\.\.\.\d+)?\]:/g;
+  let prevListEnd = 0;
+  for (const listPromptMatch of pending.matchAll(listPromptPattern)) {
+    const menuText = pending.slice(prevListEnd, listPromptMatch.index);
     const advanceTo = listPromptMatch.index + listPromptMatch[0].length;
+    prevListEnd = advanceTo;
 
     const providerMatch = menuText.match(/^\s*>?\s*(\d+)\.\s*Red Hat OpenShift/m);
     if (providerMatch) {
@@ -116,8 +137,6 @@ function matchDynamicPrompt(pending, fullCleanOutput, answers) {
     if (/(provider|kubernetes\s+platform|cluster\s+type)/i.test(menuText)) {
       throw new SetupError('Red Hat OpenShift not found in provider list');
     }
-
-    return null;
   }
 
   return null;
@@ -219,6 +238,7 @@ export async function runElmInit({
   log = console.log,
   answers = ELM_INIT_ANSWERS,
   summaryPagerDelayMs = 2000,
+  promptWriteDelayMs = spawnImpl === spawn ? 200 : 0,
 }) {
   const env = {
     PATH: process.env.PATH,
@@ -267,14 +287,14 @@ expect {
     send "${escapedPwd}\\r"
     exp_continue
   }
-  -nocase -re {possible values \\[yes\\(y\\)/no\\(n\\)\\]:|possible values \\[yes,no\\]:|possible values \\[yes/no\\]:|\\(yes/no\\)} {
+  -nocase -re {possible values \\[yes,no\\]:|possible values \\[yes/no\\]:|\\(yes/no\\)} {
     if {!$scc_answered} {
       set scc_answered 1
       send "yes\\r"
     }
     exp_continue
   }
-  -nocase -re {possible values \\[y,n\\]:|possible values \\[y/n\\]:|\\[y/n\\]} {
+  -nocase -re {possible values \\[yes\\(y\\)/no\\(n\\)\\]:|possible values \\[y,n\\]:|possible values \\[y/n\\]:|\\[y/n\\]} {
     if {!$scc_answered} {
       set scc_answered 1
       send "y\\r"
@@ -464,6 +484,7 @@ expect {
       const answeredPrompts = new Set();
       let promptCursor = 0;
       let lastMatchedKey = null;
+      let yesNoRetried = false;
       let elmInitSucceeded = false;
       let lastActivityTime = Date.now();
       let timeoutHandle;
@@ -472,6 +493,7 @@ expect {
       let summaryPagerHandle = null;
       let summaryPagerEnters = 0;
       let summaryNextAnswered = false;
+      const pendingWriteHandles = new Set();
       let exitCode = null;
       let exitSignal = null;
 
@@ -480,6 +502,22 @@ expect {
         if (killHandle) clearTimeout(killHandle);
         if (unknownPromptHandle) clearTimeout(unknownPromptHandle);
         if (summaryPagerHandle) clearTimeout(summaryPagerHandle);
+        for (const handle of pendingWriteHandles) {
+          clearTimeout(handle);
+        }
+        pendingWriteHandles.clear();
+      };
+
+      const writeAnswer = (value) => {
+        if (promptWriteDelayMs > 0) {
+          const handle = setTimeout(() => {
+            pendingWriteHandles.delete(handle);
+            child.stdin.write(value + '\n');
+          }, promptWriteDelayMs);
+          pendingWriteHandles.add(handle);
+        } else {
+          child.stdin.write(value + '\n');
+        }
       };
 
       const fail = (error) => {
@@ -540,7 +578,7 @@ expect {
           // Then match known / repeatable prompts strictly after the last answered prompt.
           pending = cleanOutput.slice(promptCursor);
           while (answeredPrompts.has('password')) {
-            const match = matchDynamicPrompt(pending, cleanOutput, answers);
+            const match = matchDynamicPrompt(pending, cleanOutput, answers, { yesNoRetry: yesNoRetried });
             if (!match) break;
             const segment = pending.slice(0, match.advanceTo);
             promptCursor += match.advanceTo;
@@ -550,13 +588,16 @@ expect {
               continue;
             }
             lastMatchedKey = match.key;
+            if (match.isRetry) {
+              yesNoRetried = true;
+            }
             answeredPrompts.add(match.key);
             if (match.key === 'Choose action (Back [b], Next [n], Help [F1]):'
                 && cleanOutput.includes('Starting step "Show Summary"')) {
               summaryNextAnswered = true;
             }
             matchedPrompt = true;
-            child.stdin.write(match.response + '\n');
+            writeAnswer(match.response);
             if (unknownPromptHandle) clearTimeout(unknownPromptHandle);
             unknownPromptHandle = null;
           }
