@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 SAP edge team
 // SPDX-License-Identifier: Apache-2.0
-// cspell:words networkidle
+// cspell:words requestfailed
 
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -1475,61 +1475,132 @@ export const elmPages = {
   async modifyElmMonitoringAndLogging(page, { enabled, storageClass, log }) {
     const targetEnabled = Boolean(enabled);
     const isMockPage = page.url().startsWith('about:');
-    const opened = (await clickDeploymentOperation(page, 'Edge Lifecycle Management', 'Modify Configuration', { optional: true, log }))
-      || (await clickDeploymentOperation(page, 'Edge Lifecycle Management', 'Modify', { optional: true, log }));
-    if (!opened) {
-      await clickDeploymentOperation(page, 'Edge Lifecycle Management', 'Edit', { log });
+    const trackMeta = !isMockPage && typeof page.on === 'function' && typeof page.off === 'function';
+    const metaUrlPattern = /\/api\/v1\/instances\/\d+(?:\/requestUpdate\/[^?#]+)?(?:[?#]|$)/i;
+    const requestUpdatePattern = /\/requestUpdate\//i;
+    let sawInstanceMeta = false;
+    let sawRequestUpdate = false;
+    let requestUpdateDone = false;
+    let requestUpdateStatus = null;
+    let inFlightMeta = 0;
+    const isTrackedMetaGet = (req) => req?.method?.() === 'GET'
+      && (metaUrlPattern.test(req.url()) || requestUpdatePattern.test(req.url()));
+    const onMetaRequest = (req) => {
+      if (!isTrackedMetaGet(req)) return;
+      sawInstanceMeta = true;
+      if (requestUpdatePattern.test(req.url())) sawRequestUpdate = true;
+      inFlightMeta += 1;
+    };
+    const onMetaResponse = (res) => {
+      const req = res?.request?.();
+      if (!isTrackedMetaGet(req)) return;
+      inFlightMeta = Math.max(0, inFlightMeta - 1);
+      if (requestUpdatePattern.test(res.url())) {
+        requestUpdateStatus = res.status();
+        if (requestUpdateStatus >= 200 && requestUpdateStatus < 400) {
+          requestUpdateDone = true;
+        }
+      }
+    };
+    const onMetaFailed = (req) => {
+      if (!isTrackedMetaGet(req)) return;
+      inFlightMeta = Math.max(0, inFlightMeta - 1);
+    };
+    if (trackMeta) {
+      page.on('request', onMetaRequest);
+      page.on('response', onMetaResponse);
+      page.on('requestfailed', onMetaFailed);
     }
 
-    const waitTimeout = isMockPage ? 3000 : 30000;
-    const dialog = page.locator('dialog:visible, [role="dialog"]:visible, .sapMDialog:visible').last();
-    const monByRole = page.getByRole('checkbox', { name: /Monitoring/i }).first();
-    const monByLabel = page.locator('bdi, label').filter({ hasText: /Monitoring/i }).first();
-    await dialog.or(monByRole).or(monByLabel).first().waitFor({ state: 'visible', timeout: waitTimeout });
-    const scope = (await dialog.count()) > 0 ? dialog : page;
-    await scope.getByRole('checkbox', { name: /Monitoring/i })
-      .or(scope.locator('bdi, label').filter({ hasText: /Monitoring/i }))
-      .first()
-      .waitFor({ state: 'visible', timeout: waitTimeout });
-    const rawCheckbox = await resolveLabeledCheckbox(scope, 'Monitoring', { allowFallbackFirst: false });
-    // Prefer the outer SAP UI5 .sapMCb control so clicking fires its tap handler and updates the
-    // UI5 model, rather than flipping only the nested <input type="checkbox">.
-    const ui5Checkbox = rawCheckbox
-      .locator('xpath=ancestor-or-self::*[contains(concat(" ", normalize-space(@class), " "), " sapMCb ")][1]');
-    const hasUi5Wrapper = (await ui5Checkbox.count()) > 0;
-    const checkbox = hasUi5Wrapper ? ui5Checkbox : rawCheckbox;
-    await checkbox.waitFor({ state: 'visible', timeout: waitTimeout });
+    let scope;
+    let checkbox;
+    let hasUi5Wrapper = false;
+    try {
+      const opened = (await clickDeploymentOperation(page, 'Edge Lifecycle Management', 'Modify Configuration', { optional: true, log }))
+        || (await clickDeploymentOperation(page, 'Edge Lifecycle Management', 'Modify', { optional: true, log }));
+      if (!opened) {
+        await clickDeploymentOperation(page, 'Edge Lifecycle Management', 'Edit', { log });
+      }
 
-    // On live UI5, Modify Configuration renders Version and the checkbox immediately
-    // while asynchronously fetching components and Solution Properties behind a busy spinner.
-    if (!isMockPage) {
-      const formInputs = scope.locator('input[type="text"], input:not([type])');
-      const loadDeadline = Date.now() + 10000;
-      while (Date.now() < loadDeadline) {
-        const hasPopulated = await formInputs
-          .evaluateAll((els) => els.some((el) => (el.value || '').trim().length > 0))
-          .catch(() => false);
-        if (hasPopulated) break;
-        await page.waitForTimeout(150);
+      const waitTimeout = isMockPage ? 3000 : 30000;
+      const dialog = page.locator('dialog:visible, [role="dialog"]:visible, .sapMDialog:visible').last();
+      const monByRole = page.getByRole('checkbox', { name: /Monitoring/i }).first();
+      const monByLabel = page.locator('bdi, label').filter({ hasText: /Monitoring/i }).first();
+      await dialog.or(monByRole).or(monByLabel).first().waitFor({ state: 'visible', timeout: waitTimeout });
+      scope = (await dialog.count()) > 0 ? dialog : page;
+      await scope.getByRole('checkbox', { name: /Monitoring/i })
+        .or(scope.locator('bdi, label').filter({ hasText: /Monitoring/i }))
+        .first()
+        .waitFor({ state: 'visible', timeout: waitTimeout });
+      const rawCheckbox = await resolveLabeledCheckbox(scope, 'Monitoring', { allowFallbackFirst: false });
+      // Prefer the outer SAP UI5 .sapMCb control so clicking fires its tap handler and updates the
+      // UI5 model, rather than flipping only the nested <input type="checkbox">.
+      const ui5Checkbox = rawCheckbox
+        .locator('xpath=ancestor-or-self::*[contains(concat(" ", normalize-space(@class), " "), " sapMCb ")][1]');
+      hasUi5Wrapper = (await ui5Checkbox.count()) > 0;
+      checkbox = hasUi5Wrapper ? ui5Checkbox : rawCheckbox;
+      await checkbox.waitFor({ state: 'visible', timeout: waitTimeout });
+
+      // On live UI5, Modify Configuration renders Version and the checkbox immediately
+      // while asynchronously fetching /instances/<id> and /requestUpdate/... metadata.
+      if (!isMockPage) {
+        const formInputs = scope.locator('input[type="text"], input:not([type])');
+        const loadDeadline = Date.now() + 10000;
+        while (Date.now() < loadDeadline) {
+          const hasPopulated = await formInputs
+            .evaluateAll((els) => els.some((el) => (el.value || '').trim().length > 0))
+            .catch(() => false);
+          if (hasPopulated) break;
+          await page.waitForTimeout(150);
+        }
+        const busyIndicators = scope.locator('.sapUiLocalBusyIndicator')
+          .or(page.locator('#sap-ui-static .sapUiLocalBusyIndicator'))
+          .filter({ visible: true });
+        const busyDeadline = Date.now() + 15000;
+        while (Date.now() < busyDeadline) {
+          if ((await busyIndicators.count().catch(() => 0)) === 0) break;
+          await page.waitForTimeout(150);
+        }
+        if (trackMeta) {
+          if (!sawInstanceMeta) {
+            const detectDeadline = Date.now() + 1000;
+            while (!sawInstanceMeta && Date.now() < detectDeadline) {
+              await page.waitForTimeout(100);
+            }
+          }
+          if (sawInstanceMeta) {
+            const metaDeadline = Date.now() + 20000;
+            while (!(requestUpdateDone && inFlightMeta === 0) && Date.now() < metaDeadline) {
+              await page.waitForTimeout(150);
+            }
+            if (requestUpdateDone) {
+              log?.(`Modify Configuration metadata loaded (requestUpdate HTTP ${requestUpdateStatus}).`);
+            } else {
+              log?.(`Modify Configuration metadata wait timed out (sawRequestUpdate=${sawRequestUpdate}, status=${requestUpdateStatus ?? 'none'}, inFlight=${inFlightMeta}).`);
+            }
+          }
+        }
+        await scope.getByText(/No available solution properties|Solution Properties/i).first()
+          .waitFor({ state: 'visible', timeout: 5000 })
+          .catch(() => {});
+        const postMetaBusyDeadline = Date.now() + 5000;
+        while (Date.now() < postMetaBusyDeadline) {
+          if ((await busyIndicators.count().catch(() => 0)) === 0) break;
+          await page.waitForTimeout(150);
+        }
+        const settleDeadline = Date.now() + 5000;
+        while (Date.now() < settleDeadline) {
+          if ((await checkbox.isChecked().catch(() => targetEnabled)) !== targetEnabled) break;
+          await page.waitForTimeout(150);
+        }
+        await page.waitForTimeout(400);
       }
-      const busyIndicators = scope.locator('.sapUiLocalBusyIndicator')
-        .or(page.locator('#sap-ui-static .sapUiLocalBusyIndicator'))
-        .filter({ visible: true });
-      const busyDeadline = Date.now() + 15000;
-      while (Date.now() < busyDeadline) {
-        if ((await busyIndicators.count().catch(() => 0)) === 0) break;
-        await page.waitForTimeout(150);
+    } finally {
+      if (trackMeta) {
+        page.off('request', onMetaRequest);
+        page.off('response', onMetaResponse);
+        page.off('requestfailed', onMetaFailed);
       }
-      await scope.getByText(/Solution Properties/i).first()
-        .waitFor({ state: 'visible', timeout: 5000 })
-        .catch(() => {});
-      await page.waitForLoadState?.('networkidle', { timeout: 5000 }).catch(() => {});
-      const settleDeadline = Date.now() + 5000;
-      while (Date.now() < settleDeadline) {
-        if ((await checkbox.isChecked().catch(() => targetEnabled)) !== targetEnabled) break;
-        await page.waitForTimeout(150);
-      }
-      await page.waitForTimeout(400);
     }
 
     const beforeChecked = await checkbox.isChecked();
@@ -1688,16 +1759,20 @@ export const elmPages = {
     }
     if (putResponse) {
       const status = putResponse.status();
-      let reqKeys = '';
+      let payloadSummary = '';
       try {
         const parsed = JSON.parse(putResponse.request().postData() || '{}');
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          reqKeys = Object.keys(parsed).slice(0, 12).join(',');
+          const reqKeys = Object.keys(parsed).slice(0, 12).join(',');
+          const parts = [];
+          if (reqKeys) parts.push(`keys: ${reqKeys}`);
+          if (Array.isArray(parsed.components)) parts.push(`components: ${parsed.components.length}`);
+          payloadSummary = parts.join(', ');
         }
       } catch {
         // Ignore non-JSON request bodies.
       }
-      log?.(`Modify Configuration API response: HTTP ${status}${reqKeys ? ` (keys: ${reqKeys})` : ''}.`);
+      log?.(`Modify Configuration API response: HTTP ${status}${payloadSummary ? ` (${payloadSummary})` : ''}.`);
       if (status >= 400) {
         const rawToast = await page.locator('.sapMMessageToast:visible, [role="alert"]:visible, .sapMMessageBox:visible')
           .first()
