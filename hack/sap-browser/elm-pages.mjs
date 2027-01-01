@@ -1038,7 +1038,7 @@ export const elmPages = {
         let operation = labeled?.[1].trim();
         if (!labeled) {
           const columns = rowText.slice(versionMatch.index + versionMatch[0].length);
-          operation = columns.match(/\b(Initial|Prepared|Successful|In Progress|Running|Failed)\b/i)?.[1];
+          operation = columns.match(/\b(Initial|Prepared|Pending|Successful|In Progress|Running|Failed)\b/i)?.[1];
           // Older ELM layouts expose only the initial preparation state.
           if (!operation && (runtime === 'Initial' || runtime === 'Prepared')) operation = runtime;
         }
@@ -1471,7 +1471,8 @@ export const elmPages = {
     return { available: true };
   },
 
-  async modifyElmMonitoringAndLogging(page, { enabled, log }) {
+  async modifyElmMonitoringAndLogging(page, { enabled, storageClass, log }) {
+    const targetEnabled = Boolean(enabled);
     const isMockPage = page.url().startsWith('about:');
     const opened = (await clickDeploymentOperation(page, 'Edge Lifecycle Management', 'Modify Configuration', { optional: true, log }))
       || (await clickDeploymentOperation(page, 'Edge Lifecycle Management', 'Modify', { optional: true, log }));
@@ -1491,10 +1492,114 @@ export const elmPages = {
       .waitFor({ state: 'visible', timeout: waitTimeout });
     const checkbox = await resolveLabeledCheckbox(scope, 'Monitoring', { allowFallbackFirst: false });
     await checkbox.waitFor({ state: 'visible', timeout: waitTimeout });
-    await setBoxState(page, checkbox, 'Monitoring and Logging', Boolean(enabled));
+
+    // On live UI5, Modify Configuration can render with the checkbox initially unchecked
+    // before the async deployment properties response binds the current state.
+    if (!isMockPage) {
+      const formInputs = scope.locator('input[type="text"], input:not([type])');
+      const loadDeadline = Date.now() + 10000;
+      while (Date.now() < loadDeadline) {
+        const hasPopulated = await formInputs
+          .evaluateAll((els) => els.some((el) => (el.value || '').trim().length > 0))
+          .catch(() => false);
+        if (hasPopulated) break;
+        await page.waitForTimeout(150);
+      }
+      const settleDeadline = Date.now() + 5000;
+      while (Date.now() < settleDeadline) {
+        if ((await checkbox.isChecked().catch(() => targetEnabled)) !== targetEnabled) break;
+        await page.waitForTimeout(150);
+      }
+      await page.waitForTimeout(400);
+    }
+
+    const beforeChecked = await checkbox.isChecked();
+    log?.(`Monitoring and Logging checkbox before toggle: ${beforeChecked} (target: ${targetEnabled}).`);
+    await setBoxState(page, checkbox, 'Monitoring and Logging', targetEnabled);
+
+    if (!isMockPage) {
+      await page.waitForTimeout(400);
+      if ((await checkbox.isChecked()) !== targetEnabled) {
+        await setBoxState(page, checkbox, 'Monitoring and Logging', targetEnabled);
+        if ((await checkbox.isChecked()) !== targetEnabled) {
+          throw new SetupError(`Monitoring and Logging checkbox reverted from ${targetEnabled}.`);
+        }
+      }
+    }
+    log?.(`Monitoring and Logging checkbox ready for Modify: ${await checkbox.isChecked()}.`);
 
     const nextBtn = scope.getByRole('button', { name: 'Next Step', exact: true }).first();
     const saveBtn = scope.getByRole('button', { name: /^(Modify|Save)$/i }).first();
+
+    // Re-enabling Monitoring & Logging reveals a required Storage Class dropdown
+    // and POSIX compliance Check button that must pass before Modify becomes enabled.
+    if (targetEnabled) {
+      const storageClassPattern = /^Storage Class[\s:*]*$/i;
+      const scCombo = scope.getByRole('combobox', { name: storageClassPattern })
+        .or(scope.locator('.sapUiFormResGridLbl, label, bdi').filter({ hasText: storageClassPattern })
+          .locator('xpath=following::*[@role="combobox" or self::input[not(@type="hidden")]][1]'))
+        .filter({ visible: true })
+        .first();
+      const checkBtn = scope.getByRole('button', { name: 'Check', exact: true }).first();
+      const hasSc = await scCombo.waitFor({ state: 'visible', timeout: isMockPage ? 300 : 3000 })
+        .then(() => true, () => false);
+      if (hasSc) {
+        const currentSc = (await scCombo.inputValue().catch(() => scCombo.innerText().catch(() => ''))).trim();
+        const needsSelect = !currentSc || (storageClass && !currentSc.startsWith(storageClass));
+        if (needsSelect) {
+          const siblingArrow = scCombo
+            .locator('xpath=ancestor::*[contains(@class,"sapMInputBase") or contains(@class,"sapMSlt")][1]')
+            .locator('[id$="-arrow"], .sapMInputBaseIcon, .sapMSltArrow')
+            .first();
+          const trigger = (await siblingArrow.count()) > 0 ? siblingArrow : scCombo;
+          const dropdown = await openDropdown(page, trigger);
+          if (storageClass) {
+            await clickDropdownOption(page, dropdown, storageClass, {
+              notOfferedMessage: `Storage Class ${storageClass} is not offered by ELM.`,
+              matchPrefixToken: true,
+            });
+          } else {
+            const listRoot = dropdown.list ?? page;
+            const defaultOpt = listRoot.locator('[role="option"], li')
+              .filter({ hasText: /Default Storage Class/i })
+              .first();
+            if (await defaultOpt.count() > 0) {
+              await defaultOpt.click();
+            } else {
+              await listRoot.locator('[role="option"], li').first().click();
+            }
+          }
+          await page.waitForTimeout(isMockPage ? 100 : 500);
+        }
+
+        if ((await checkBtn.isVisible().catch(() => false)) && !(await saveBtn.isEnabled().catch(() => false))) {
+          const enableDeadline = Date.now() + (isMockPage ? 2000 : 15000);
+          while (Date.now() < enableDeadline) {
+            if (await checkBtn.isEnabled().catch(() => false)) break;
+            await page.waitForTimeout(150);
+          }
+          await checkBtn.click();
+          log?.('Checking POSIX compliance of selected Monitoring & Logging storage class.');
+
+          const checkDeadline = Date.now() + (isMockPage ? 5000 : 5 * 60 * 1000);
+          const checkPollMs = isMockPage ? 100 : 2000;
+          for (;;) {
+            if (await saveBtn.isEnabled().catch(() => false)) break;
+            const failedVisible = await scope.getByText(/Not\s+Compliant|Non-?Compliant|Failed/i)
+              .first().isVisible().catch(() => false);
+            if (failedVisible && (await checkBtn.isEnabled().catch(() => false))) {
+              throw new SetupError('Selected Monitoring & Logging storage class failed POSIX compliance check.');
+            }
+            if (Date.now() >= checkDeadline) {
+              throw new SetupError('Modify button remained disabled after Storage Class compliance check.');
+            }
+            await page.waitForTimeout(checkPollMs);
+          }
+          log?.('Storage class POSIX compliance check passed.');
+        }
+      }
+    }
+
     for (let step = 0; step < 5; step += 1) {
       const saveReady = (await saveBtn.isVisible().catch(() => false))
         && (await saveBtn.isEnabled().catch(() => false));

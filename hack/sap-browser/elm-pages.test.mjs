@@ -4017,3 +4017,129 @@ test('checkMonitoringQuickLinks waits for Quick Links section after reload befor
     await page.close();
   }
 });
+
+test('modifyElmMonitoringAndLogging waits for async form load before unchecking', async () => {
+  const page = await browser.newPage();
+  const logs = [];
+  try {
+    await page.route('https://elm.example.test/**', (route) => route.fulfill({
+      contentType: 'text/html',
+      body: `
+        <table role="grid" aria-label="All Deployments">
+          <tbody>
+            <tr>
+              <td>Edge Lifecycle Management</td><td>1.66.0</td>
+              <td><button title="Operations" onclick="document.getElementById('menu').style.display='block'">...</button></td>
+            </tr>
+          </tbody>
+        </table>
+        <div id="menu" class="sapUiMnu" role="menu" style="display:none">
+          <div role="menuitem" class="sapUiMnuItm" onclick="openDlg()">Modify Configuration</div>
+        </div>
+        <div id="dlg1" role="dialog" style="display:none">
+          <input type="text" id="ver" value="" />
+          <label><input type="checkbox" id="mon-cb" />Monitoring and Logging</label>
+          <button onclick="document.getElementById('dlg2').style.display='block'">Modify</button>
+        </div>
+        <div id="dlg2" role="alertdialog" class="sapMMessageBox" style="display:none">
+          <button onclick="confirmMod()">Modify</button>
+          <button onclick="document.getElementById('dlg2').style.display='none'">Cancel</button>
+        </div>
+        <div id="submitted"></div>
+        <script>
+          function openDlg() {
+            document.getElementById('menu').style.display = 'none';
+            document.getElementById('dlg1').style.display = 'block';
+            setTimeout(() => {
+              document.getElementById('ver').value = '1.66.0-rc.3';
+              document.getElementById('mon-cb').checked = true;
+            }, 300);
+          }
+          function confirmMod() {
+            document.getElementById('submitted').textContent = 'confirmed:' + document.getElementById('mon-cb').checked;
+            document.getElementById('dlg2').style.display = 'none';
+            document.getElementById('dlg1').style.display = 'none';
+          }
+        </script>
+      `,
+    }));
+    await page.goto('https://elm.example.test/#/clusters/42', { waitUntil: 'domcontentloaded' });
+    await elmPages.modifyElmMonitoringAndLogging(page, { enabled: false, log: (m) => logs.push(m) });
+    assert.equal(await page.locator('#submitted').innerText(), 'confirmed:false');
+    assert.ok(logs.some((m) => m.includes('before toggle: true')));
+    assert.ok(logs.some((m) => m.includes('ready for Modify: false')));
+  } finally {
+    await page.close();
+  }
+});
+
+test('modifyElmMonitoringAndLogging selects Default Storage Class and runs Check when re-enabling', async () => {
+  const page = await browser.newPage();
+  const logs = [];
+  try {
+    await page.setContent(`
+      <table role="grid" aria-label="All Deployments">
+        <tbody>
+          <tr>
+            <td>Edge Lifecycle Management</td><td>1.66.0</td>
+            <td><button title="Operations" onclick="document.getElementById('menu').style.display='block'">...</button></td>
+          </tr>
+        </tbody>
+      </table>
+      <div id="menu" class="sapUiMnu" role="menu" style="display:none">
+        <div role="menuitem" class="sapUiMnuItm" onclick="document.getElementById('menu').style.display='none';document.getElementById('dlg1').style.display='block'">Modify Configuration</div>
+      </div>
+      <div id="dlg1" role="dialog" style="display:none">
+        <input type="text" id="ver" value="1.66.0-rc.3" />
+        <label><input type="checkbox" id="mon-cb" onchange="toggleSc()" />Monitoring and Logging</label>
+        <div id="sc-section" style="display:none">
+          <label for="sc-combo">Storage Class:</label>
+          <input id="sc-combo" role="combobox" aria-label="Storage Class" readonly
+            onclick="document.getElementById('sc-list').style.display='block'" />
+          <div id="sc-list" role="listbox" style="display:none">
+            <div role="option" onclick="pickSc('sc-default')">sc-default Default Storage Class</div>
+            <div role="option" onclick="pickSc('sc-other')">sc-other</div>
+          </div>
+          <div id="comp-status">Unknown</div>
+          <button id="check-btn" disabled onclick="runCheck()">Check</button>
+        </div>
+        <button id="modify-btn" onclick="document.getElementById('dlg2').style.display='block'">Modify</button>
+      </div>
+      <div id="dlg2" role="alertdialog" class="sapMMessageBox" style="display:none">
+        <button onclick="confirmMod()">Modify</button>
+      </div>
+      <div id="submitted"></div>
+      <script>
+        function toggleSc() {
+          const on = document.getElementById('mon-cb').checked;
+          document.getElementById('sc-section').style.display = on ? 'block' : 'none';
+          document.getElementById('modify-btn').disabled = on;
+        }
+        function pickSc(val) {
+          document.getElementById('sc-combo').value = val;
+          document.getElementById('sc-list').style.display = 'none';
+          document.getElementById('check-btn').disabled = false;
+        }
+        function runCheck() {
+          document.getElementById('check-btn').disabled = true;
+          setTimeout(() => {
+            document.getElementById('comp-status').textContent = 'POSIX-Compliant';
+            document.getElementById('check-btn').disabled = false;
+            document.getElementById('modify-btn').disabled = false;
+          }, 150);
+        }
+        function confirmMod() {
+          document.getElementById('submitted').textContent =
+            'confirmed:' + document.getElementById('mon-cb').checked + ':' + document.getElementById('sc-combo').value;
+          document.getElementById('dlg2').style.display = 'none';
+          document.getElementById('dlg1').style.display = 'none';
+        }
+      </script>
+    `);
+    await elmPages.modifyElmMonitoringAndLogging(page, { enabled: true, log: (m) => logs.push(m) });
+    assert.equal(await page.locator('#submitted').innerText(), 'confirmed:true:sc-default');
+    assert.ok(logs.some((m) => m.includes('POSIX compliance check passed.')));
+  } finally {
+    await page.close();
+  }
+});

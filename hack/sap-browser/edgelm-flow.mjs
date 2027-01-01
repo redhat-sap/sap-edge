@@ -10,7 +10,11 @@ import { SetupError } from './inputs.mjs';
 import { createTargetClusterClient } from './target-cluster.mjs';
 
 const VALID_STATES = ['absent', 'added', 'initialized', 'eic-deployed'];
-const isRunningOp = (status) => status && (status.operation === 'Running' || status.operation === 'In Progress');
+const isRunningOp = (status) => status && (
+  status.operation === 'Running'
+  || status.operation === 'In Progress'
+  || status.operation === 'Pending'
+);
 
 function normalizeId(id) {
   return String(id).trim().toLowerCase();
