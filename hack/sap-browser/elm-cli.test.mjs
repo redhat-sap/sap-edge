@@ -1210,3 +1210,98 @@ test('init_answers_non_restricted_openshift_and_repeatable_prompts', async () =>
     await rm(folder, { recursive: true, force: true });
   }
 });
+
+test('init_classifies_six_item_storage_class_menu_and_eight_item_provider_menu', async () => {
+  const folder = await mkdtemp(join(tmpdir(), 'elm-menu-classify-'));
+  try {
+    const written = [];
+    const fakeSpawn = () => {
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.kill = () => {};
+      const emit = (text) => child.stdout.emit('data', Buffer.from(text));
+      child.stdin = new Writable({
+        write(chunk, _enc, cb) {
+          written.push(chunk.toString('utf8').trim());
+          setImmediate(() => {
+            if (written.length === 1) {
+              emit('Storage Class for Monitoring\n  1. sc-a\n  2. sc-b\n > 3. ibmc-vpc-block-10iops-tier (default)\n  4. sc-d\n  5. sc-e\n  6. sc-f\n  possible values [1,2...6]: ');
+            } else if (written.length === 2) {
+              emit('Choose provider\n  1. A\n  2. B\n  3. C\n  4. D\n  5. E\n  6. F\n  7. Red Hat OpenShift\n  8. Other\n  possible values [1,2...8]: ');
+            } else if (written.length === 3) {
+              emit('elm init succeeded\n  1. Fill\n  2. Analytics\n  3. No feedback\n  possible values [1,2,3]: ');
+            } else {
+              child.emit('exit', 0, null);
+              child.emit('close', 0, null);
+            }
+          });
+          cb();
+        },
+      });
+      setImmediate(() => emit('Context Password: '));
+      return child;
+    };
+
+    await runElmInit({
+      elmPath: '/fake/elm',
+      contextFile: '/fake/context.cfg',
+      password: 'secret',
+      cwd: folder,
+      timeoutMs: 5000,
+      platform: 'linux',
+      spawnImpl: fakeSpawn,
+      log: () => {},
+    });
+
+    assert.deepEqual(written, ['secret', '3', '7', '3']);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
+test('init_rejects_missing_openshift_provider_cleanly_after_logging_menu', async () => {
+  const folder = await mkdtemp(join(tmpdir(), 'elm-missing-provider-'));
+  try {
+    const logs = [];
+    const fakeSpawn = () => {
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.kill = () => {
+        setImmediate(() => {
+          child.emit('exit', null, 'SIGTERM');
+          child.emit('close', null, 'SIGTERM');
+        });
+      };
+      const emit = (text) => child.stdout.emit('data', Buffer.from(text));
+      child.stdin = new Writable({
+        write(_chunk, _enc, cb) {
+          setImmediate(() => {
+            emit('Choose Kubernetes platform provider\n  1. Generic\n  2. AKS\n  possible values [1,2]: ');
+          });
+          cb();
+        },
+      });
+      setImmediate(() => emit('Context Password: '));
+      return child;
+    };
+
+    await assert.rejects(
+      runElmInit({
+        elmPath: '/fake/elm',
+        contextFile: '/fake/context.cfg',
+        password: 'secret',
+        cwd: folder,
+        timeoutMs: 5000,
+        platform: 'linux',
+        spawnImpl: fakeSpawn,
+        log: (line) => logs.push(line),
+      }),
+      (err) => err.name === 'SetupError' && /Red Hat OpenShift not found in provider list/.test(err.message),
+    );
+    assert.ok(logs.some((line) => line.includes('Generic')));
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+});
