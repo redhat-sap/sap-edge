@@ -4143,3 +4143,98 @@ test('modifyElmMonitoringAndLogging selects Default Storage Class and runs Check
     await page.close();
   }
 });
+
+test('modifyElmMonitoringAndLogging clicks outer sapMCb wrapper so UI5 model updates and verifies PUT response', async () => {
+  const page = await browser.newPage();
+  const logs = [];
+  let forceBadRequest = false;
+  try {
+    await page.route('https://elm.example.test/**', async (route) => {
+      const req = route.request();
+      if (req.method() === 'PUT' && req.url().includes('/api/v1/instances/42')) {
+        const payload = JSON.parse(req.postData() || '{}');
+        if (forceBadRequest || payload.monitoring !== false) {
+          return route.fulfill({
+            status: 400,
+            contentType: 'application/json',
+            body: JSON.stringify({ message: 'Invalid configuration' }),
+          });
+        }
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ status: 'started' }),
+        });
+      }
+      return route.fulfill({
+        contentType: 'text/html',
+        body: `
+          <table role="grid" aria-label="All Deployments">
+            <tbody>
+              <tr>
+                <td>Edge Lifecycle Management</td><td>1.66.0</td>
+                <td><button title="Operations" onclick="document.getElementById('menu').style.display='block'">...</button></td>
+              </tr>
+            </tbody>
+          </table>
+          <div id="menu" class="sapUiMnu" role="menu" style="display:none">
+            <div role="menuitem" class="sapUiMnuItm" onclick="document.getElementById('menu').style.display='none';document.getElementById('dlg1').style.display='block'">Modify Configuration</div>
+          </div>
+          <div id="dlg1" role="dialog" style="display:none">
+            <input type="text" id="ver" value="1.66.0-rc.3" />
+            <div id="cb-wrap" class="sapMCb" role="checkbox" aria-checked="true" onclick="toggleModel(event)" style="position:relative;display:inline-block;padding:8px;width:24px;height:24px;cursor:pointer">
+              <div class="sapMCbBg">
+                <input id="mon-cb" type="checkbox" checked onclick="event.stopPropagation()" style="position:absolute;top:0;left:0;width:1px;height:1px" />
+              </div>
+            </div>
+            <label for="mon-cb">Monitoring and Logging</label>
+            <button id="modify-btn" onclick="document.getElementById('dlg2').style.display='block'">Modify</button>
+          </div>
+          <div id="dlg2" role="alertdialog" class="sapMMessageBox" style="display:none">
+            <button onclick="confirmMod()">Modify</button>
+          </div>
+          <div id="toast" class="sapMMessageToast" style="display:none"></div>
+          <script>
+            const model = { monitoring: true };
+            function toggleModel() {
+              model.monitoring = !model.monitoring;
+              document.getElementById('cb-wrap').setAttribute('aria-checked', String(model.monitoring));
+              document.getElementById('mon-cb').checked = model.monitoring;
+            }
+            async function confirmMod() {
+              document.getElementById('dlg2').style.display = 'none';
+              const res = await fetch('/api/v1/instances/42', {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(model),
+              });
+              const toast = document.getElementById('toast');
+              if (res.ok) {
+                toast.textContent = 'Modification of configuration started';
+                toast.style.display = 'block';
+                document.getElementById('dlg1').style.display = 'none';
+              } else {
+                toast.textContent = 'Modification rejected';
+                toast.style.display = 'block';
+              }
+            }
+          </script>
+        `,
+      });
+    });
+
+    await page.goto('https://elm.example.test/#/clusters/42', { waitUntil: 'domcontentloaded' });
+    await elmPages.modifyElmMonitoringAndLogging(page, { enabled: false, log: (m) => logs.push(m) });
+    assert.ok(logs.some((m) => m.includes('Modify Configuration API response: HTTP 200.')));
+    assert.ok(logs.some((m) => m.includes('Modification of configuration started')));
+
+    forceBadRequest = true;
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await assert.rejects(
+      () => elmPages.modifyElmMonitoringAndLogging(page, { enabled: false, log: () => {} }),
+      /HTTP 400/,
+    );
+  } finally {
+    await page.close();
+  }
+});
