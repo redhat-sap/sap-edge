@@ -177,13 +177,22 @@ function logDetails(error, logError) {
   if (details) logError(details);
 }
 
-async function openElmTileIfOnLaunchpad(targetPage, log) {
+async function openElmTileIfOnLaunchpad(targetPage, log, { waitMs = 0 } = {}) {
   const currentUrl = typeof targetPage.url === 'function' ? targetPage.url() : '';
   if (!/#Shell-home(?:[/?&#]|$)/i.test(currentUrl)) return false;
   const tile = targetPage.getByText('Edge Lifecycle Management', { exact: true }).first();
+  if (waitMs > 0 && typeof tile.waitFor === 'function') {
+    await tile.waitFor({ state: 'visible', timeout: waitMs }).catch(() => {});
+  }
   if (await tile.isVisible?.().catch(() => false)) {
     log?.('SAP login landed on the Fiori Launchpad; opening Edge Lifecycle Management.');
     await tile.click();
+    if (typeof targetPage.waitForURL === 'function') {
+      await targetPage.waitForURL(
+        (url) => !/#Shell-home(?:[/?&#]|$)/i.test(url.href),
+        { timeout: Math.max(waitMs, 10000) },
+      ).catch(() => {});
+    }
     return true;
   }
   return false;
@@ -437,9 +446,13 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
   let elmHomeUrl = options.url;
   const updateElmHomeUrl = (candidateUrl) => {
     try {
-      if (new URL(candidateUrl).origin === origin && !/#Shell-home/i.test(candidateUrl) && !extractElmNodeId(candidateUrl)) {
-        elmHomeUrl = candidateUrl;
+      if (new URL(candidateUrl).origin !== origin || /#Shell-home(?:[/?&#]|$)/i.test(candidateUrl)) {
+        return;
       }
+      const normalized = candidateUrl
+        .replace(/([#&]\/clusters)\/\d+(?=[/?#&]|$)/, '$1')
+        .replace(/([?&]clusterId)=[1-9]\d*(?=[&#]|$)/, '$1=0');
+      elmHomeUrl = normalized;
     } catch {
       // Ignore non-URL strings (e.g. about:blank in unit tests).
     }
@@ -447,9 +460,17 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
 
   const checkElmReady = async (targetPage, timeoutMs) => {
     await targetPage.waitForURL((url) => url.origin === origin, { timeout: timeoutMs, waitUntil: 'domcontentloaded' });
-    await openElmTileIfOnLaunchpad(targetPage, log);
+    await openElmTileIfOnLaunchpad(targetPage, log, { waitMs: Math.min(timeoutMs, 10000) });
     await targetPage.getByRole('heading', { name: 'Edge Nodes', exact: true }).waitFor({ state: 'visible', timeout: timeoutMs });
-    const currentUrl = targetPage.url();
+    let currentUrl = targetPage.url();
+    if (/#Shell-home(?:[/?&#]|$)/i.test(currentUrl)) {
+      await openElmTileIfOnLaunchpad(targetPage, log, { waitMs: Math.min(timeoutMs, 15000) });
+      await targetPage.getByRole('heading', { name: 'Edge Nodes', exact: true }).waitFor({ state: 'visible', timeout: timeoutMs });
+      currentUrl = targetPage.url();
+      if (/#Shell-home(?:[/?&#]|$)/i.test(currentUrl)) {
+        return false;
+      }
+    }
     if (new URL(currentUrl).origin === origin) {
       updateElmHomeUrl(currentUrl);
       return true;
@@ -654,14 +675,18 @@ async function runSession(env, deps, profile, log, logError, partOutcomes) {
 
     const returnToElm = async () => {
       await page.bringToFront?.();
+      if (/#Shell-home(?:[/?&#]|$)/i.test(elmHomeUrl)) {
+        updateElmHomeUrl(typeof page.url === 'function' ? page.url() : '');
+      }
       try {
         await page.goto(elmHomeUrl, { waitUntil: 'domcontentloaded' });
       } catch {
         throw new SetupError('Chromium could not open the ELM URL.');
       }
       try {
-        await openElmTileIfOnLaunchpad(page, log);
-        await checkElmReady(page, keepAliveCheckTimeoutMs);
+        await openElmTileIfOnLaunchpad(page, log, { waitMs: Math.min(keepAliveCheckTimeoutMs, 15000) });
+        const ready = await checkElmReady(page, keepAliveCheckTimeoutMs);
+        if (!ready) throw new Error('ELM Edge Nodes page not ready');
       } catch {
         await waitForUnboundedLogin(page);
       }

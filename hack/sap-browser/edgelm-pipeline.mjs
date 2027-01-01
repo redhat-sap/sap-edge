@@ -88,6 +88,7 @@ export function edgelmPipelineOptions(env) {
     autoApprove: flag(env, 'SAP_BROWSER_AUTO_APPROVE', 'true'),
     upgradeElm: flag(env, 'UPGRADE_ELM'),
     runSmoketests: flag(env, 'RUN_SMOKETESTS', 'true'),
+    installVersion: env.REF_APP_INSTALL_VERSION ?? 'auto',
     refApp: {
       solution: refAppSolution,
       deploymentName: refAppDeploymentName,

@@ -40,6 +40,7 @@ test('edgelmPipelineOptions validates platforms and works without bucket env', (
   assert.equal(opts.runSmoketests, true);
   assert.equal(opts.upgradeElm, false);
   assert.equal(opts.autoApprove, true);
+  assert.equal(opts.installVersion, 'auto');
   assert.equal(opts.refApp.installVersion, 'auto');
 
   assert.throws(() => edgelmPipelineOptions(baseEnv({ SAP_BROWSER_PLATFORM: 'invalid' })), SetupError);
@@ -270,6 +271,139 @@ test('edgelm main clicks Edge Lifecycle Management tile when landing on Fiori La
     assert.equal(outcome, 'edge-node-deleted');
     assert.equal(tileClicks, 1);
     assert.ok(logs.some((m) => /Fiori Launchpad/.test(m)));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('edgelm main normalizes cluster URL, survives delayed Shell-home redirect, and passes auto upgrade spec on rerun', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'edgelm-flp-rerun-'));
+  try {
+    const resultPath = join(dir, 'outcome');
+    const gotoUrls = [];
+    const seenUpgradeVersions = [];
+    let currentUrl = 'https://elm.example.test/cp.portal/site/#Shell-home';
+    let tileClicks = 0;
+    let bouncedToShellHome = false;
+    let tileReady = true;
+
+    const mockPage = {
+      url: () => currentUrl,
+      async goto(url) {
+        gotoUrls.push(url);
+        if (!bouncedToShellHome && url.includes('&/clusters') && !url.includes('#Shell-home')) {
+          // Simulate FLP bouncing back to #Shell-home with a delayed tile render
+          // and a stale Edge Nodes heading still present briefly.
+          bouncedToShellHome = true;
+          tileReady = false;
+          currentUrl = 'https://elm.example.test/cp.portal/site/#Shell-home';
+          return;
+        }
+        currentUrl = url;
+      },
+      async waitForURL(matcher) {
+        if (typeof matcher === 'function') {
+          const parsed = new URL(currentUrl);
+          if (!matcher(parsed)) {
+            const err = new Error('URL mismatch');
+            err.name = 'TimeoutError';
+            throw err;
+          }
+        }
+      },
+      async bringToFront() {},
+      isClosed: () => false,
+      getByText(text) {
+        assert.equal(text, 'Edge Lifecycle Management');
+        return {
+          first: () => ({
+            waitFor: async () => {
+              if (!tileReady && currentUrl.includes('#Shell-home')) {
+                await new Promise((resolve) => setTimeout(resolve, 25));
+                tileReady = true;
+              }
+            },
+            isVisible: async () => tileReady && currentUrl.includes('#Shell-home'),
+            click: async () => {
+              tileClicks += 1;
+              if (tileClicks === 1) {
+                currentUrl = 'https://elm.example.test/cp.portal/site/#welcome-display?sap-ui-app-id-hint=com.sap.clm.edgelm&/clusters/8728';
+              } else {
+                currentUrl = 'https://elm.example.test/cp.portal/site/#welcome-display?sap-ui-app-id-hint=com.sap.clm.edgelm&/clusters';
+              }
+            },
+          }),
+        };
+      },
+      getByRole(role, opts) {
+        assert.equal(role, 'heading');
+        assert.equal(opts.name, 'Edge Nodes');
+        return {
+          waitFor: async () => {
+            // Simulate stale Edge Nodes heading briefly visible even while on #Shell-home.
+          },
+        };
+      },
+    };
+    const mockContext = {
+      setDefaultTimeout() {},
+      setDefaultNavigationTimeout() {},
+      async newPage() { return mockPage; },
+    };
+    const mockBrowser = {
+      on() {},
+      async newContext() { return mockContext; },
+      async close() {},
+    };
+
+    const env = baseEnv({
+      SAP_ELM_URL: 'https://elm.example.test/cp.portal/site/#Shell-home',
+      SAP_BROWSER_SESSION_DIR: dir,
+      SAP_BROWSER_RESULT_PATH: resultPath,
+      SAP_BROWSER_DEPLOY_OUTCOME_PATH: join(dir, 'deploy'),
+      SAP_BROWSER_UPGRADE_OUTCOME_PATH: join(dir, 'upgrade'),
+      SAP_BROWSER_TEARDOWN_OUTCOME_PATH: join(dir, 'teardown'),
+    });
+
+    const outcome = await main(env, {
+      client: {
+        async get(kind, name) {
+          if (kind === 'pipelinerun') {
+            return { metadata: { name, uid: env.PIPELINE_RUN_UID }, status: { conditions: [{ type: 'Succeeded', status: 'Unknown' }] } };
+          }
+          if (kind === 'secret') {
+            return { data: { kubeconfig: Buffer.from('server: https://api.example.test\ntoken: t\n').toString('base64') } };
+          }
+          return {};
+        },
+      },
+      openRoute: async () => ({ url: 'https://route.example.test', close: async () => {} }),
+      launchBrowser: async () => mockBrowser,
+      waitForApprovalGate: async (_read, { approvalTaskName }) => (
+        approvalTaskName === 'manual-approval-teardown' ? 'approved' : 'pending'
+      ),
+      approveApprovalGate: async () => 'approved',
+      flows: {
+        // Simulate rerun where ref app is already deployed so onResolvedUpgradeVersion is NOT called.
+        deploy: async () => 'deployed',
+        upgrade: async ({ version, page }) => {
+          seenUpgradeVersions.push(version);
+          assert.equal(page.url().includes('#Shell-home'), false);
+          return 'upgraded';
+        },
+        teardown: async () => 'edge-node-deleted',
+      },
+      pollMs: 1,
+      loginPollMs: 1,
+      keepAliveCheckTimeoutMs: 500,
+      log: () => {},
+      logError: () => {},
+    });
+
+    assert.equal(outcome, 'edge-node-deleted');
+    assert.equal(gotoUrls[1], 'https://elm.example.test/cp.portal/site/#welcome-display?sap-ui-app-id-hint=com.sap.clm.edgelm&/clusters');
+    assert.equal(tileClicks, 2);
+    assert.deepEqual(seenUpgradeVersions, ['auto']);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

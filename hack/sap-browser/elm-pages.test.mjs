@@ -3771,3 +3771,42 @@ test('reconcileEdgeNode waits for delayed UI5 render and parses multiline Reconc
     await page.close();
   }
 });
+
+test('openEdgeNode clicks Edge Lifecycle Management tile if called from #Shell-home', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.route('https://elm.example.test/**', (route) => route.fulfill({
+      contentType: 'text/html',
+      body: `
+        <div id="home">
+          <div id="tile" onclick="openElm()">Edge Lifecycle Management</div>
+        </div>
+        <div id="elm" style="display:none">
+          <table role="grid" aria-label="All Edge Nodes">
+            <tbody>
+              <tr><td onclick="openNode()">demo-elm</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div id="opened"></div>
+        <script>
+          function openElm() {
+            location.hash = 'welcome-display?sap-ui-app-id-hint=com.sap.clm.edgelm&/clusters';
+            document.getElementById('home').style.display = 'none';
+            document.getElementById('elm').style.display = 'block';
+          }
+          function openNode() {
+            location.hash = 'welcome-display?sap-ui-app-id-hint=com.sap.clm.edgelm&/clusters/42';
+            document.getElementById('opened').textContent = 'demo-elm';
+          }
+        </script>
+      `,
+    }));
+    await page.goto('https://elm.example.test/cp.portal/site#Shell-home', { waitUntil: 'domcontentloaded' });
+    await elmPages.openEdgeNode(page, 'demo-elm');
+    assert.equal(await page.locator('#opened').innerText(), 'demo-elm');
+    assert.match(page.url(), /#welcome-display\?sap-ui-app-id-hint=com\.sap\.clm\.edgelm&\/clusters\/42$/);
+  } finally {
+    await page.close();
+  }
+});

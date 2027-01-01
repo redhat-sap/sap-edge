@@ -626,7 +626,18 @@ export const elmPages = {
   },
 
   async openEdgeNode(page, clusterName) {
+    if (/#Shell-home(?:[/?&#]|$)/i.test(page.url())) {
+      const tile = page.getByText('Edge Lifecycle Management', { exact: true }).first();
+      if (await tile.waitFor({ state: 'visible', timeout: 15000 }).then(() => true, () => false)) {
+        await tile.click();
+        await page.waitForURL((url) => !/#Shell-home(?:[/?&#]|$)/i.test(url.href), { timeout: 15000 }).catch(() => {});
+      }
+    }
     const table = page.getByRole('grid', { name: 'All Edge Nodes', exact: true });
+    if (!page.url().startsWith('about:')) {
+      await table.waitFor({ state: 'visible', timeout: 30000 });
+    }
+    await waitForEdgeNodesTableLoaded(page, table, clusterName);
     await table.getByText(clusterName, { exact: true }).first().click();
   },
 
