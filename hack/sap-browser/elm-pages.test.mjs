@@ -3934,3 +3934,86 @@ test('modifyElmMonitoringAndLogging waits for async dialog and ignores backgroun
     await page.close();
   }
 });
+
+test('modifyElmMonitoringAndLogging confirms second Modify Configuration MessageBox', async () => {
+  const page = await browser.newPage();
+  const logs = [];
+  try {
+    await page.setContent(`
+      <table role="grid" aria-label="All Deployments">
+        <tbody>
+          <tr>
+            <td>Edge Lifecycle Management</td><td>1.66.0</td>
+            <td><button title="Operations" onclick="document.getElementById('menu').style.display='block'">...</button></td>
+          </tr>
+        </tbody>
+      </table>
+      <div id="menu" class="sapUiMnu" role="menu" style="display:none">
+        <div role="menuitem" class="sapUiMnuItm" onclick="document.getElementById('menu').style.display='none';document.getElementById('dlg1').style.display='block'">Modify Configuration</div>
+      </div>
+      <div id="dlg1" role="dialog" style="display:none">
+        <label><input type="checkbox" id="mon-cb" checked />Monitoring and Logging</label>
+        <button onclick="document.getElementById('dlg2').style.display='block'">Modify</button>
+        <button onclick="document.getElementById('dlg1').style.display='none'">Cancel</button>
+      </div>
+      <div id="dlg2" role="alertdialog" class="sapMMessageBox" style="display:none">
+        <p>Modify configuration for solution deployment Edge Lifecycle Management?</p>
+        <button onclick="confirmMod()">Modify</button>
+        <button onclick="document.getElementById('dlg2').style.display='none'">Cancel</button>
+      </div>
+      <div id="submitted"></div>
+      <script>
+        function confirmMod() {
+          document.getElementById('submitted').textContent = 'confirmed:' + document.getElementById('mon-cb').checked;
+          document.getElementById('dlg2').style.display = 'none';
+          document.getElementById('dlg1').style.display = 'none';
+        }
+      </script>
+    `);
+    await elmPages.modifyElmMonitoringAndLogging(page, { enabled: false, log: (m) => logs.push(m) });
+    assert.equal(await page.locator('#submitted').innerText(), 'confirmed:false');
+    assert.ok(logs.some((m) => m.includes('Confirmed Modify Configuration dialog.')));
+  } finally {
+    await page.close();
+  }
+});
+
+test('checkMonitoringQuickLinks waits for Quick Links section after reload before asserting hidden', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.route('https://elm.example.test/**', (route) => route.fulfill({
+      contentType: 'text/html',
+      body: `
+        <div id="root"></div>
+        <script>
+          setTimeout(() => {
+            document.getElementById('root').innerHTML =
+              '<div>Quick Links: <a href="#m">Monitoring</a>, <a href="#l">Logging</a></div>';
+          }, 250);
+        </script>
+      `,
+    }));
+    await page.goto('https://elm.example.test/#/clusters/42', { waitUntil: 'domcontentloaded' });
+    await assert.rejects(
+      () => elmPages.checkMonitoringQuickLinks(page, { expectAvailable: false }),
+      /Expected Monitoring and Logging quick links to be hidden/,
+    );
+
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    await page.route('https://elm.example.test/**', (route) => route.fulfill({
+      contentType: 'text/html',
+      body: `
+        <div id="root"></div>
+        <script>
+          setTimeout(() => {
+            document.getElementById('root').innerHTML = '<div>Quick Links: <span>Not Available</span></div>';
+          }, 250);
+        </script>
+      `,
+    }));
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    assert.deepEqual(await elmPages.checkMonitoringQuickLinks(page, { expectAvailable: false }), { available: false });
+  } finally {
+    await page.close();
+  }
+});
