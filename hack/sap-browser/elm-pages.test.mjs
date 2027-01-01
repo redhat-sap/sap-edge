@@ -3519,3 +3519,255 @@ test('setUpCloudConnector uploads kubeconfig on standard UI5 Upload layout witho
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('waitForEdgeNodeAvailable waits for delayed UI5 render after reload and logs status', async () => {
+  const page = await browser.newPage();
+  const logs = [];
+  let loads = 0;
+  try {
+    await page.route('https://elm.example.test/**', (route) => {
+      loads += 1;
+      return route.fulfill({
+        contentType: 'text/html',
+        body: `
+          <div id="root"></div>
+          <script>
+            setTimeout(() => {
+              document.getElementById('root').innerHTML =
+                '<div>Status:</div><div>Available</div>' +
+                '<table role="grid" aria-label="All Deployments"><tbody>' +
+                '<tr><td>Edge Lifecycle Management</td><td>1.66.0-rc.3</td></tr>' +
+                '<tr class="sapMListTblSubRow"><td>Last Operation Status</td><td>Successful</td></tr>' +
+                '</tbody></table>';
+            }, 250);
+          </script>
+        `,
+      });
+    });
+    await page.goto('https://elm.example.test/#/clusters/42', { waitUntil: 'domcontentloaded' });
+    const status = await elmPages.waitForEdgeNodeAvailable(page, {
+      clusterName: 'demo-cluster',
+      pollMs: 200,
+      timeoutMs: 5000,
+      log: (msg) => logs.push(msg),
+    });
+    assert.deepEqual(status, { operation: 'Successful', status: 'Successful', version: '1.66.0' });
+    assert.equal(loads, 1);
+    assert.ok(logs.some((line) => line.includes('Available') && line.includes('1.66.0')));
+  } finally {
+    await page.close();
+  }
+});
+
+test('deploySimpleSolution waits for solution switch, reads dated versions, fills Tag Title, and deploys', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.route('https://elm.example.test/**', (route) => route.fulfill({
+      contentType: 'text/html',
+      body: `
+        <button onclick="document.getElementById('dlg').style.display='block'">Deploy Solution</button>
+        <div id="dlg" style="display:none">
+          <label for="sol">Solution</label>
+          <input id="sol" role="combobox" aria-label="Solution" readonly value="Default Solution"
+            onclick="document.getElementById('sol-list').style.display='block'" />
+          <div id="sol-list" role="listbox" style="display:none">
+            <div role="option" onclick="selectRefApp()">EdgeLM Ref App Base (dev)</div>
+          </div>
+          <label for="ver">Version</label>
+          <input id="ver" role="combobox" aria-label="Version" readonly value="9.9.9"
+            onclick="document.getElementById('ver-list').style.display='block'" />
+          <div id="ver-list" role="listbox" style="display:none">
+            <div role="option">9.9.9\n2025-01-01</div>
+          </div>
+          <label for="name">Deployment Name</label>
+          <input id="name" value="default-app" />
+          <div id="topology" style="display:none">
+            <span class="sapUiFormResGridLbl">Tag Title: *</span>
+            <input id="tag-title" oninput="updateDeployBtn()" />
+          </div>
+          <button id="deploy" disabled onclick="submitDeploy()">Deploy</button>
+        </div>
+        <div id="result"></div>
+        <script>
+          function updateDeployBtn() {
+            const ready = document.getElementById('sol').value === 'EdgeLM Ref App Base (dev)'
+              && document.getElementById('tag-title').value.trim().length > 0;
+            document.getElementById('deploy').disabled = !ready;
+          }
+          function selectRefApp() {
+            document.getElementById('sol').value = 'EdgeLM Ref App Base (dev)';
+            document.getElementById('sol-list').style.display = 'none';
+            setTimeout(() => {
+              document.getElementById('name').value = 'EdgeLM Ref App Base';
+              const list = document.getElementById('ver-list');
+              list.innerHTML =
+                '<div role="option" data-ver="4.4.0" onclick="pickVer(this)">4.4.0 2022-06-24</div>' +
+                '<div role="option" data-ver="4.3.0" onclick="pickVer(this)">4.3.0 2022-07-28</div>';
+              document.getElementById('ver').value = '4.4.0';
+              document.getElementById('topology').style.display = 'block';
+              updateDeployBtn();
+            }, 250);
+          }
+          function pickVer(el) {
+            document.getElementById('ver').value = el.dataset.ver;
+            document.getElementById('ver-list').style.display = 'none';
+          }
+          function submitDeploy() {
+            document.getElementById('result').textContent =
+              document.getElementById('sol').value + '@' +
+              document.getElementById('ver').value + ':' +
+              document.getElementById('name').value + ':' +
+              document.getElementById('tag-title').value;
+            document.getElementById('dlg').style.display = 'none';
+          }
+        </script>
+      `,
+    }));
+    await page.goto('https://elm.example.test/#/clusters/42', { waitUntil: 'domcontentloaded' });
+    const resolved = await elmPages.deploySimpleSolution(page, {
+      solution: 'EdgeLM Ref App Base (dev)',
+      version: 'auto',
+      deploymentName: 'edgelm-smoketest',
+    });
+    assert.deepEqual(resolved, { installVersion: '4.3.0', upgradeVersion: '4.4.0' });
+    assert.equal(
+      await page.locator('#result').innerText(),
+      'EdgeLM Ref App Base (dev)@4.3.0:edgelm-smoketest:Smoke Test',
+    );
+  } finally {
+    await page.close();
+  }
+});
+
+test('modifyElmMonitoringAndLogging uses live Modify Configuration menu item', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.setContent(`
+      <table role="grid" aria-label="All Deployments">
+        <tbody>
+          <tr>
+            <td>Edge Lifecycle Management</td><td>1.66.0-rc.3</td>
+            <td><button aria-label="Operations" onclick="document.getElementById('menu').style.display='block'">...</button></td>
+          </tr>
+        </tbody>
+      </table>
+      <div id="menu" role="menu" style="display:none">
+        <div role="menuitem" onclick="document.getElementById('mod').style.display='block';this.parentElement.style.display='none'">Modify Configuration</div>
+        <div role="menuitem">Delete</div>
+      </div>
+      <div id="mod" style="display:none">
+        <label><input type="checkbox" id="mon" checked />Monitoring and Logging</label>
+        <button onclick="document.getElementById('state').textContent=String(document.getElementById('mon').checked);document.getElementById('mod').style.display='none'">Modify</button>
+      </div>
+      <div id="state"></div>
+    `);
+    await elmPages.modifyElmMonitoringAndLogging(page, { enabled: false });
+    assert.equal(await page.locator('#state').innerText(), 'false');
+  } finally {
+    await page.close();
+  }
+});
+
+test('setConfigurationLabelsAndAnnotations uses live Add Label and Add Annotation dialogs', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.setContent(`
+      <div role="tablist">
+        <button role="tab" onclick="document.getElementById('cfg').style.display='block'">Configuration</button>
+      </div>
+      <div id="cfg" style="display:none">
+        <button id="edit-btn" onclick="this.style.display='none';document.getElementById('edit-bar').style.display='block';document.getElementById('tables').style.display='block'">Edit</button>
+        <div id="edit-bar" style="display:none">
+          <button onclick="saveAll()">Save</button>
+          <button>Cancel</button>
+        </div>
+        <div id="tables" style="display:none">
+          <h3>Labels</h3>
+          <button aria-label="Labels Add" onclick="openDlg('label')">Add</button>
+          <div id="labels-list"></div>
+          <h3>Annotations</h3>
+          <button aria-label="Annotations Add" onclick="openDlg('annotation')">Add</button>
+          <div id="annotations-list"></div>
+        </div>
+      </div>
+      <div id="add-dlg" role="dialog" style="display:none">
+        <h4 id="dlg-title"></h4>
+        <label for="dlg-key">Key: *</label>
+        <input id="dlg-key" />
+        <label for="dlg-val">Value:</label>
+        <textarea id="dlg-val"></textarea>
+        <button onclick="commitDlg()">Add</button>
+        <button onclick="document.getElementById('add-dlg').style.display='none'">Cancel</button>
+      </div>
+      <div id="saved"></div>
+      <script>
+        let kind = '';
+        const items = { label: [], annotation: [] };
+        function openDlg(nextKind) {
+          kind = nextKind;
+          document.getElementById('dlg-title').textContent = nextKind === 'label' ? 'Add Label' : 'Add Annotation';
+          document.getElementById('dlg-key').value = '';
+          document.getElementById('dlg-val').value = '';
+          document.getElementById('add-dlg').style.display = 'block';
+        }
+        function commitDlg() {
+          const k = document.getElementById('dlg-key').value;
+          const v = document.getElementById('dlg-val').value;
+          items[kind].push(k + '=' + v);
+          document.getElementById('add-dlg').style.display = 'none';
+        }
+        function saveAll() {
+          document.getElementById('edit-bar').style.display = 'none';
+          document.getElementById('tables').style.display = 'none';
+          document.getElementById('edit-btn').style.display = 'inline';
+          document.getElementById('saved').textContent = items.label.join(',') + ';' + items.annotation.join(',');
+        }
+      </script>
+    `);
+    await elmPages.setConfigurationLabelsAndAnnotations(page, {
+      labelKey: 'labels.example', labelValue: 'true',
+      annotationKey: 'annotation.kubernetes.io/example', annotationValue: 'true',
+    });
+    assert.equal(await page.locator('#saved').innerText(), 'labels.example=true;annotation.kubernetes.io/example=true');
+  } finally {
+    await page.close();
+  }
+});
+
+test('reconcileEdgeNode waits for delayed UI5 render and parses multiline Reconcile Status', async () => {
+  const page = await browser.newPage();
+  const logs = [];
+  let loads = 0;
+  try {
+    await page.route('https://elm.example.test/**', (route) => {
+      loads += 1;
+      const status = loads === 1 ? 'Not Available' : loads === 2 ? 'In Progress' : 'Successful';
+      return route.fulfill({
+        contentType: 'text/html',
+        body: `
+          <button>Reconcile</button>
+          <div id="status-box"></div>
+          <script>
+            setTimeout(() => {
+              document.getElementById('status-box').innerHTML =
+                '<div>Reconcile Status:</div><div>${status}</div><div>Last Modified On:</div><div>Not Available</div>';
+            }, 150);
+          </script>
+        `,
+      });
+    });
+    await page.goto('https://elm.example.test/#/clusters/42', { waitUntil: 'domcontentloaded' });
+    const result = await elmPages.reconcileEdgeNode(page, {
+      pollMs: 100,
+      timeoutMs: 5000,
+      log: (msg) => logs.push(msg),
+    });
+    assert.equal(result, 'Successful');
+    assert.ok(loads >= 3);
+    assert.ok(logs.some((line) => line.includes('Not Available')));
+    assert.ok(logs.some((line) => line.includes('In Progress')));
+    assert.ok(logs.some((line) => line.includes('Successful')));
+  } finally {
+    await page.close();
+  }
+});

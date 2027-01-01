@@ -1218,17 +1218,27 @@ export const elmPages = {
   async waitForEdgeNodeAvailable(page, { clusterName, pollMs = 20000, timeoutMs = 15 * 60 * 1000, log }) {
     const deadline = Date.now() + timeoutMs;
     const isMockPage = page.url().startsWith('about:');
+    let lastStatusKey = null;
     for (;;) {
+      const table = page.getByRole('grid', { name: 'All Deployments', exact: true });
+      if (!isMockPage) {
+        await table.waitFor({ state: 'visible', timeout: Math.min(20000, Math.max(1000, deadline - Date.now())) }).catch(() => {});
+        await table.getByText(/\d+\.\d+\.\d+/).first().waitFor({ state: 'visible', timeout: Math.min(10000, Math.max(1000, deadline - Date.now())) }).catch(() => {});
+      }
       const available = await page.getByText(/Status:\s*Available/i).first().isVisible().catch(() => false)
         || (await page.locator('div, section, td').filter({ hasText: /^Status\b/i }).filter({ hasText: /\bAvailable\b/i }).first().isVisible().catch(() => false))
         || (await page.getByText('Available', { exact: true }).first().isVisible().catch(() => false));
-      const table = page.getByRole('grid', { name: 'All Deployments', exact: true });
       const elmStatus = (await table.isVisible().catch(() => false))
         ? await elmPages.readDeploymentRow(table, 'Edge Lifecycle Management').catch(() => undefined)
         : undefined;
       if (available && elmStatus?.operation === 'Successful') {
         log?.(`Edge Node ${clusterName} is Available (Edge Lifecycle Management ${elmStatus.version}).`);
         return elmStatus;
+      }
+      const statusKey = `available=${available}, elm=${elmStatus?.operation ?? 'pending'}`;
+      if (statusKey !== lastStatusKey) {
+        log?.(`Waiting for Edge Node ${clusterName} to become Available (${statusKey}).`);
+        lastStatusKey = statusKey;
       }
       if (Date.now() >= deadline) {
         throw new SetupError(`Edge Node ${clusterName} did not reach Available with a Successful Edge Lifecycle Management deployment within timeout.`);
@@ -1240,16 +1250,41 @@ export const elmPages = {
     }
   },
 
-  async deploySimpleSolution(page, { solution, version = 'auto', deploymentName, log }) {
+  async deploySimpleSolution(page, { solution, version = 'auto', deploymentName, tagTitle = 'Smoke Test', log }) {
     await page.getByRole('button', { name: 'Deploy Solution', exact: true }).click();
     const isMockPage = page.url().startsWith('about:');
     const waitTimeout = isMockPage ? 3000 : 30000;
+    const nameBox = page.getByRole('textbox', { name: /^(Deployment Name|Title)[\s:*]*$/i }).first();
+    const tagTitlePattern = /^Tag Title[\s:*]*$/i;
+    const tagTitleBox = page.getByRole('textbox', { name: tagTitlePattern })
+      .or(page.locator('.sapUiFormResGridLbl, label, bdi').filter({ hasText: tagTitlePattern })
+        .locator('xpath=following::input[not(@type="hidden")][1]'))
+      .filter({ visible: true })
+      .first();
+
+    const initialName = (await nameBox.isVisible().catch(() => false))
+      ? await nameBox.inputValue().catch(() => '')
+      : '';
 
     if (solution) {
       const solutionCombo = await resolveComboTrigger(page, '[id$="--solutionsList-arrow"]', 'Solution');
       await selectDropdownOption(page, solutionCombo, solution, {
         notOfferedMessage: `Solution ${solution} is not offered by ELM.`,
       });
+      if (!isMockPage) {
+        const settleDeadline = Date.now() + 10000;
+        const fallbackUntil = Date.now() + 1500;
+        while (Date.now() < settleDeadline) {
+          if (await tagTitleBox.isVisible().catch(() => false)) break;
+          const currentName = (await nameBox.isVisible().catch(() => false))
+            ? await nameBox.inputValue().catch(() => '')
+            : '';
+          if (currentName && currentName !== initialName) break;
+          if (Date.now() >= fallbackUntil) break;
+          await page.waitForTimeout(150);
+        }
+        await page.waitForTimeout(300);
+      }
     }
 
     let resolvedVersions = { installVersion: version || '', upgradeVersion: '' };
@@ -1277,12 +1312,18 @@ export const elmPages = {
           matchPrefixToken: true,
         });
       }
+      if (!isMockPage) await page.waitForTimeout(300);
     }
 
-    const nameBox = page.getByRole('textbox', { name: /^(Deployment Name|Title)[\s:*]*$/i }).first();
     if (deploymentName && await nameBox.isVisible().catch(() => false)) {
       await nameBox.fill(deploymentName);
       await nameBox.press('Tab').catch(() => {});
+    }
+
+    if (tagTitle && await tagTitleBox.isVisible().catch(() => false)) {
+      await tagTitleBox.click();
+      await tagTitleBox.fill(tagTitle);
+      await tagTitleBox.press('Tab').catch(() => {});
     }
 
     const nextBtn = page.getByRole('button', { name: 'Next Step', exact: true }).first();
@@ -1307,6 +1348,9 @@ export const elmPages = {
 
     await deployBtn.waitFor({ state: 'visible', timeout: waitTimeout });
     await deployBtn.click();
+    if (!isMockPage) {
+      await deployBtn.waitFor({ state: 'hidden', timeout: 15000 }).catch(() => {});
+    }
     return resolvedVersions;
   },
 
@@ -1383,7 +1427,8 @@ export const elmPages = {
 
   async modifyElmMonitoringAndLogging(page, { enabled, log }) {
     const isMockPage = page.url().startsWith('about:');
-    const opened = await clickDeploymentOperation(page, 'Edge Lifecycle Management', 'Modify', { optional: true });
+    const opened = (await clickDeploymentOperation(page, 'Edge Lifecycle Management', 'Modify Configuration', { optional: true }))
+      || (await clickDeploymentOperation(page, 'Edge Lifecycle Management', 'Modify', { optional: true }));
     if (!opened) {
       await clickDeploymentOperation(page, 'Edge Lifecycle Management', 'Edit');
     }
@@ -1416,10 +1461,14 @@ export const elmPages = {
     if (shown) {
       await yesBtn.click();
     }
+    if (!isMockPage) {
+      await saveBtn.waitFor({ state: 'hidden', timeout: 15000 }).catch(() => {});
+    }
     log?.(`Submitted Modify Edge Lifecycle Management (Monitoring & Logging: ${enabled ? 'enabled' : 'disabled'}).`);
   },
 
   async setConfigurationLabelsAndAnnotations(page, { labelKey, labelValue, annotationKey, annotationValue, log }) {
+    const isMockPage = page.url().startsWith('about:');
     const configTab = page.getByRole('tab', { name: 'Configuration', exact: true }).first();
     if (await configTab.isVisible().catch(() => false)) {
       await configTab.click();
@@ -1427,6 +1476,9 @@ export const elmPages = {
     const editBtn = page.getByRole('button', { name: 'Edit', exact: true }).first();
     await editBtn.waitFor({ state: 'visible', timeout: 30000 });
     await editBtn.click();
+
+    const saveBtn = page.getByRole('button', { name: 'Save', exact: true }).first();
+    await saveBtn.waitFor({ state: 'visible', timeout: isMockPage ? 3000 : 15000 });
 
     const fillPair = async (sectionLabel, key, value) => {
       const section = page.locator('section, fieldset, [role="region"], .sapUiForm, div[data-section]')
@@ -1454,10 +1506,34 @@ export const elmPages = {
       }
     };
 
-    await fillPair('Label', labelKey, labelValue);
-    await fillPair('Annotation', annotationKey, annotationValue);
+    const addKeyValuePair = async (pluralSection, singularSection, key, value) => {
+      const modalAddTrigger = page.getByRole('button', { name: new RegExp(`^${pluralSection}\\s+Add$`, 'i') }).first();
+      if (await modalAddTrigger.isVisible().catch(() => false)) {
+        await modalAddTrigger.click();
+        const dialog = page.locator('dialog:visible, [role="dialog"]:visible, [role="alertdialog"]:visible, .sapMDialog:visible').last();
+        await dialog.waitFor({ state: 'visible', timeout: isMockPage ? 3000 : 15000 });
+        const keyInput = dialog.getByRole('textbox', { name: /^Key[\s:*]*$/i })
+          .or(dialog.locator('input:not([type="hidden"])'))
+          .first();
+        const valueInput = dialog.getByRole('textbox', { name: /^Value[\s:*]*$/i })
+          .or(dialog.locator('textarea'))
+          .first();
+        await keyInput.waitFor({ state: 'visible', timeout: isMockPage ? 3000 : 15000 });
+        await keyInput.fill(key);
+        await keyInput.press('Tab').catch(() => {});
+        await valueInput.waitFor({ state: 'visible', timeout: isMockPage ? 3000 : 15000 });
+        await valueInput.fill(value);
+        await valueInput.press('Tab').catch(() => {});
+        await dialog.getByRole('button', { name: 'Add', exact: true }).first().click();
+        await dialog.waitFor({ state: 'hidden', timeout: isMockPage ? 3000 : 15000 });
+        return;
+      }
+      await fillPair(singularSection, key, value);
+    };
 
-    const saveBtn = page.getByRole('button', { name: 'Save', exact: true }).first();
+    await addKeyValuePair('Labels', 'Label', labelKey, labelValue);
+    await addKeyValuePair('Annotations', 'Annotation', annotationKey, annotationValue);
+
     await saveBtn.click();
     const yesBtn = page.locator('dialog:visible, [role="dialog"]:visible, [role="alertdialog"]:visible, .sapMDialog:visible')
       .getByRole('button', { name: 'Yes', exact: true }).first();
@@ -1477,17 +1553,28 @@ export const elmPages = {
       await confirmBtn.click();
     }
 
-    const deadline = Date.now() + timeoutMs;
+    const startTime = Date.now();
+    const deadline = startTime + timeoutMs;
     let sawInProgress = false;
+    let lastStatus = null;
     for (;;) {
+      if (!isMockPage) {
+        await page.getByText(/Reconcile\s+Status/i).first()
+          .waitFor({ state: 'visible', timeout: Math.min(20000, Math.max(1000, deadline - Date.now())) })
+          .catch(() => {});
+      }
       const text = await page.locator('body').innerText().catch(() => '');
-      const statusMatch = text.match(/Reconcile\s+Status\s*:?\s*([^\r\n]+)/i);
+      const statusMatch = text.match(/Reconcile\s+Status\s*:?[ \t]*\r?\n?[ \t]*([^\r\n]+)/i);
       const status = (statusMatch?.[1] ?? '').trim();
+      if (status !== lastStatus) {
+        log?.(`Edge Node reconcile status: ${status || 'pending'}.`);
+        lastStatus = status;
+      }
       if (/In\s+Progress|Running|Pending/i.test(status)) {
         sawInProgress = true;
       } else if (/Failed|Error/i.test(status)) {
         throw new SetupError(`Edge Node reconcile failed (status: ${status}).`);
-      } else if (/Successful/i.test(status) && (sawInProgress || isMockPage || Date.now() > deadline - timeoutMs + Math.min(pollMs, 5000))) {
+      } else if (/Successful/i.test(status) && (sawInProgress || isMockPage || Date.now() - startTime >= Math.min(pollMs, 5000))) {
         log?.('Edge Node reconcile completed (Successful).');
         return 'Successful';
       }
