@@ -58,7 +58,7 @@ function pickDefaultMenuChoice(output) {
 }
 
 function matchDynamicPrompt(pending, fullCleanOutput, answers) {
-  // Check exact configured prompts first.
+  // Check exact configured prompts first when custom answers are passed.
   if (answers !== ELM_INIT_ANSWERS) {
     for (const [promptText, answer] of Object.entries(answers)) {
       const idx = pending.indexOf(promptText);
@@ -70,15 +70,18 @@ function matchDynamicPrompt(pending, fullCleanOutput, answers) {
     return null;
   }
 
-  for (const [promptText, answer] of Object.entries(answers)) {
+  // 1. Action prompts (repeatable across wizard steps).
+  for (const promptText of [
+    'Choose action (Back [b], Next [n], Help [F1]):',
+    'Choose action (Next [n], Help [F1]):',
+  ]) {
     const idx = pending.indexOf(promptText);
     if (idx !== -1) {
-      const response = typeof answer === 'function' ? answer(pending) : answer;
-      return { key: promptText, response, advanceTo: idx + promptText.length };
+      return { key: promptText, response: 'n', advanceTo: idx + promptText.length };
     }
   }
 
-  // Non-restricted OpenShift privileged SCC approval prompts.
+  // 2. Non-restricted OpenShift privileged SCC approval prompts.
   const yesNoMatch = pending.match(/possible values \[(yes,no|y,n)\]:|\((yes\/no)\)|\[(y\/n)\]/i);
   if (yesNoMatch) {
     const token = (yesNoMatch[1] || yesNoMatch[2] || yesNoMatch[3] || '').toLowerCase();
@@ -90,15 +93,31 @@ function matchDynamicPrompt(pending, fullCleanOutput, answers) {
     };
   }
 
-  // Non-restricted OpenShift Storage Class for Monitoring Edge Lifecycle Management.
+  // 3. Classify any numbered menu by its content rather than its option count.
   const listPromptMatch = pending.match(/possible values \[\d+(?:,\d+)*(?:\.\.\.\d+)?\]:/);
-  if (listPromptMatch && /(storage\s*class|monitoring)/i.test(pending.slice(0, listPromptMatch.index))) {
-    const response = pickDefaultMenuChoice(pending.slice(0, listPromptMatch.index));
-    return {
-      key: 'storage-class',
-      response,
-      advanceTo: listPromptMatch.index + listPromptMatch[0].length,
-    };
+  if (listPromptMatch) {
+    const menuText = pending.slice(0, listPromptMatch.index);
+    const advanceTo = listPromptMatch.index + listPromptMatch[0].length;
+
+    const providerMatch = menuText.match(/^\s*>?\s*(\d+)\.\s*Red Hat OpenShift/m);
+    if (providerMatch) {
+      return { key: 'provider', response: providerMatch[1], advanceTo };
+    }
+
+    const feedbackMatch = menuText.match(/^\s*>?\s*(\d+)\.\s*No feedback/m);
+    if (feedbackMatch) {
+      return { key: 'feedback', response: feedbackMatch[1], advanceTo };
+    }
+
+    if (/(storage\s*class|monitoring)/i.test(menuText)) {
+      return { key: 'storage-class', response: pickDefaultMenuChoice(menuText), advanceTo };
+    }
+
+    if (/(provider|kubernetes\s+platform|cluster\s+type)/i.test(menuText)) {
+      throw new SetupError('Red Hat OpenShift not found in provider list');
+    }
+
+    return null;
   }
 
   return null;
@@ -255,21 +274,17 @@ expect {
     send "y\\r"
     exp_continue
   }
-  -re {possible values \\[1,2\\.\\.\\.6\\]:} {
-    if {!$provider_answered} {
-      set provider_answered 1
-      # Extract the number for "Red Hat OpenShift" from the buffer
-      if {[regexp {([0-9]+)\\.[^\\n]*Red Hat OpenShift} $expect_out(buffer) -> provider_num]} {
-        send "$provider_num\\r"
-        exp_continue
-      } else {
-        puts "elm init asks something unexpected; continue by hand"
-        exit 1
-      }
-    }
-    exp_continue
-  }
   -re {possible values \\[[0-9,.]+\\]:} {
+    if {!$provider_answered && [regexp {([0-9]+)\\.[^\\n]*Red Hat OpenShift} $expect_out(buffer) -> provider_num]} {
+      set provider_answered 1
+      send "$provider_num\\r"
+      exp_continue
+    }
+    if {!$feedback_answered && [regexp {([0-9]+)\\.[^\\n]*No feedback} $expect_out(buffer) -> feedback_num]} {
+      set feedback_answered 1
+      send "$feedback_num\\r"
+      exp_continue
+    }
     if {[regexp -nocase {storage\\s*class|monitoring} $expect_out(buffer)]} {
       if {[regexp {>\\s*([0-9]+)\\.} $expect_out(buffer) -> sc_num]} {
         send "$sc_num\\r"
@@ -278,10 +293,9 @@ expect {
       }
       exp_continue
     }
-    if {!$feedback_answered && [regexp {([0-9]+)\\.[^\\n]*No feedback} $expect_out(buffer) -> feedback_num]} {
-      set feedback_answered 1
-      send "$feedback_num\\r"
-      exp_continue
+    if {[regexp -nocase {provider|kubernetes\\s+platform|cluster\\s+type} $expect_out(buffer)]} {
+      puts "elm init asks something unexpected; continue by hand"
+      exit 1
     }
     exp_continue
   }
@@ -449,6 +463,7 @@ expect {
       let unknownPromptHandle;
       let summaryPagerHandle = null;
       let summaryPagerEnters = 0;
+      let summaryNextAnswered = false;
       let exitCode = null;
       let exitSignal = null;
 
@@ -489,34 +504,55 @@ expect {
           elmInitSucceeded = true;
         }
 
+        // Flush complete lines first so prompt menus are visible in logs even if matching throws.
+        const lines = lineBuffer.split('\n');
+        lineBuffer = lines.pop() || '';
+        for (const line of lines) {
+          const masked = line.split(password).join('***');
+          log(masked);
+        }
+
         // Try to match prompts
         const cleanOutput = stripEscapes(fullOutput);
+        let matchedPrompt = false;
+        let pending = '';
+        try {
+          // First, check for password prompt (wait for "Password:" rather than the header banner)
+          if (!answeredPrompts.has('password')) {
+            const passwordMatch = cleanOutput.match(/password\s*:/i);
+            if (passwordMatch) {
+              answeredPrompts.add('password');
+              promptCursor = Math.max(promptCursor, passwordMatch.index + passwordMatch[0].length);
+              child.stdin.write(password + '\n');
+              if (unknownPromptHandle) clearTimeout(unknownPromptHandle);
+              unknownPromptHandle = null;
+            }
+          }
 
-        // First, check for password prompt (wait for "Password:" rather than the header banner)
-        if (!answeredPrompts.has('password')) {
-          const passwordMatch = cleanOutput.match(/password\s*:/i);
-          if (passwordMatch) {
-            answeredPrompts.add('password');
-            promptCursor = Math.max(promptCursor, passwordMatch.index + passwordMatch[0].length);
-            child.stdin.write(password + '\n');
+          // Then match known / repeatable prompts strictly after the last answered prompt.
+          pending = cleanOutput.slice(promptCursor);
+          while (answeredPrompts.has('password')) {
+            const match = matchDynamicPrompt(pending, cleanOutput, answers);
+            if (!match) break;
+            answeredPrompts.add(match.key);
+            if (match.key === 'Choose action (Back [b], Next [n], Help [F1]):'
+                && cleanOutput.includes('Starting step "Show Summary"')) {
+              summaryNextAnswered = true;
+            }
+            promptCursor += match.advanceTo;
+            pending = cleanOutput.slice(promptCursor);
+            matchedPrompt = true;
+            child.stdin.write(match.response + '\n');
             if (unknownPromptHandle) clearTimeout(unknownPromptHandle);
             unknownPromptHandle = null;
           }
-        }
-
-        // Then match known / repeatable prompts strictly after the last answered prompt.
-        let pending = cleanOutput.slice(promptCursor);
-        let matchedPrompt = false;
-        while (answeredPrompts.has('password')) {
-          const match = matchDynamicPrompt(pending, cleanOutput, answers);
-          if (!match) break;
-          answeredPrompts.add(match.key);
-          promptCursor += match.advanceTo;
-          pending = cleanOutput.slice(promptCursor);
-          matchedPrompt = true;
-          child.stdin.write(match.response + '\n');
-          if (unknownPromptHandle) clearTimeout(unknownPromptHandle);
-          unknownPromptHandle = null;
+        } catch (err) {
+          if (lineBuffer) {
+            log(lineBuffer.split(password).join('***'));
+            lineBuffer = '';
+          }
+          fail(err);
+          return;
         }
 
         // Detect potential unknown prompts (lines ending with : or ?)
@@ -530,15 +566,6 @@ expect {
           }
         }
 
-        // Process complete lines
-        const lines = lineBuffer.split('\n');
-        lineBuffer = lines.pop() || '';
-
-        for (const line of lines) {
-          const masked = line.split(password).join('***');
-          log(masked);
-        }
-
         // Show Summary can pause output mid-summary for a pager key before
         // reaching "Choose action (Back [b], Next [n], Help [F1]):".
         if (summaryPagerHandle) {
@@ -546,7 +573,7 @@ expect {
           summaryPagerHandle = null;
         }
         if (cleanOutput.includes('Starting step "Show Summary"')
-            && !answeredPrompts.has('Choose action (Back [b], Next [n], Help [F1]):')
+            && !summaryNextAnswered
             && summaryPagerEnters < 20) {
           summaryPagerHandle = setTimeout(() => {
             summaryPagerHandle = null;
