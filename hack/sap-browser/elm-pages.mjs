@@ -1490,7 +1490,13 @@ export const elmPages = {
       .or(scope.locator('bdi, label').filter({ hasText: /Monitoring/i }))
       .first()
       .waitFor({ state: 'visible', timeout: waitTimeout });
-    const checkbox = await resolveLabeledCheckbox(scope, 'Monitoring', { allowFallbackFirst: false });
+    const rawCheckbox = await resolveLabeledCheckbox(scope, 'Monitoring', { allowFallbackFirst: false });
+    // Prefer the outer SAP UI5 .sapMCb control so clicking fires its tap handler and updates the
+    // UI5 model, rather than flipping only the nested <input type="checkbox">.
+    const ui5Checkbox = rawCheckbox
+      .locator('xpath=ancestor-or-self::*[contains(concat(" ", normalize-space(@class), " "), " sapMCb ")][1]');
+    const hasUi5Wrapper = (await ui5Checkbox.count()) > 0;
+    const checkbox = hasUi5Wrapper ? ui5Checkbox : rawCheckbox;
     await checkbox.waitFor({ state: 'visible', timeout: waitTimeout });
 
     // On live UI5, Modify Configuration can render with the checkbox initially unchecked
@@ -1519,9 +1525,17 @@ export const elmPages = {
 
     if (!isMockPage) {
       await page.waitForTimeout(400);
-      if ((await checkbox.isChecked()) !== targetEnabled) {
+      const innerInput = hasUi5Wrapper ? checkbox.locator('input[type="checkbox"]').first() : null;
+      const matchesTarget = async () => {
+        if ((await checkbox.isChecked()) !== targetEnabled) return false;
+        if (innerInput && (await innerInput.count()) > 0) {
+          return (await innerInput.isChecked()) === targetEnabled;
+        }
+        return true;
+      };
+      if (!(await matchesTarget())) {
         await setBoxState(page, checkbox, 'Monitoring and Logging', targetEnabled);
-        if ((await checkbox.isChecked()) !== targetEnabled) {
+        if (!(await matchesTarget())) {
           throw new SetupError(`Monitoring and Logging checkbox reverted from ${targetEnabled}.`);
         }
       }
@@ -1615,6 +1629,13 @@ export const elmPages = {
       await page.waitForTimeout(250);
     }
 
+    const putResponsePromise = !isMockPage && typeof page.waitForResponse === 'function'
+      ? page.waitForResponse(
+          (res) => ['PUT', 'PATCH', 'POST'].includes(res.request().method()) && /\/instances\b/i.test(res.url()),
+          { timeout: 20000 },
+        ).catch(() => null)
+      : Promise.resolve(null);
+
     const visibleDialogs = page.locator('dialog:visible, [role="dialog"]:visible, [role="alertdialog"]:visible, .sapMDialog:visible');
     const beforeDialogCount = await visibleDialogs.count();
     await saveBtn.click();
@@ -1641,11 +1662,36 @@ export const elmPages = {
       if (Date.now() >= confirmDeadline) break;
       await page.waitForTimeout(100);
     }
+
+    const putResponse = await putResponsePromise;
+    if (putResponse) {
+      const status = putResponse.status();
+      log?.(`Modify Configuration API response: HTTP ${status}.`);
+      if (status >= 400) {
+        const rawToast = await page.locator('.sapMMessageToast:visible, [role="alert"]:visible, .sapMMessageBox:visible')
+          .first()
+          .innerText({ timeout: 1000 })
+          .catch(() => '');
+        const sanitizedToast = rawToast
+          .replace(/https?:\/\/\S+/gi, '[url]')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 160);
+        throw new SetupError(`Modify Configuration request failed (HTTP ${status})${sanitizedToast ? `: ${sanitizedToast}` : '.'}`);
+      }
+    }
+
     if (!isMockPage) {
       const closed = await saveBtn.waitFor({ state: 'hidden', timeout: 15000 }).then(() => true, () => false);
       if (!closed) {
         throw new SetupError('Modify Configuration dialog did not close after clicking Modify.');
       }
+      const toastText = await page.locator('.sapMMessageToast:visible').first().innerText({ timeout: 1000 }).catch(() => '');
+      const cleanToast = toastText.replace(/https?:\/\/\S+/gi, '[url]').replace(/\s+/g, ' ').trim().slice(0, 160);
+      if (cleanToast) {
+        log?.(`Modify Configuration toast: ${cleanToast}`);
+      }
+      await page.waitForTimeout(500);
     }
     log?.(`Submitted Modify Edge Lifecycle Management (Monitoring & Logging: ${enabled ? 'enabled' : 'disabled'}).`);
   },
